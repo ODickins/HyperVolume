@@ -316,6 +316,79 @@ public sealed class AuthCommandTests : IDisposable
         Assert.Equal(AuthCommand.ExitFailure, Auth("rotate-key", "--confirm").ExitCode);
         Assert.Equal("garbage", File.ReadAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder))));
     }
+
+    /// <summary>Makes a folder refuse new files: chmod 555 on Linux, a Deny ACE for the current user on Windows.</summary>
+    private static Action DenyNewFiles(string folder)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new DirectoryInfo(folder);
+            var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.CreateFiles, AccessControlType.Deny);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(rule);
+            info.SetAccessControl(security);
+            return () =>
+            {
+                var restored = info.GetAccessControl();
+                restored.RemoveAccessRule(rule);
+                info.SetAccessControl(restored);
+            };
+        }
+
+        var mode = File.GetUnixFileMode(folder);
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        return () =>
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(folder, mode);
+            }
+        };
+    }
+
+    [Fact]
+    public void RotateKey_WhenTheNewKeyCantBeWritten_SaysTheKeyIsUnchanged_AndNeverToRemoveTheFile()
+    {
+        // R2-003: a failed write was reported as "the key file is unreadable ... fix or remove it by hand"; removing it
+        // makes the agent mint a new key and locks the whole pool out.
+        Assert.Equal(AuthCommand.ExitSuccess, Auth("init").ExitCode);
+        var poolPath = PoolPath(PoolNames.DefaultFolder);
+        var key = TestKeys.KeyIn(poolPath);
+        var before = File.ReadAllText(PoolKeyFiles.PathFor(poolPath));
+
+        var restore = DenyNewFiles(poolPath);
+        CommandRun run;
+        try
+        {
+            run = Auth("rotate-key", "--confirm");
+        }
+        finally
+        {
+            restore();
+        }
+
+        Assert.Equal(AuthCommand.ExitFailure, run.ExitCode);
+        Assert.DoesNotContain("unreadable", run.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("remove", run.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("NOT rotated", run.Error, StringComparison.Ordinal);
+        Assert.Contains("intact", run.Error, StringComparison.Ordinal);
+        Assert.Equal(key, TestKeys.KeyIn(poolPath));
+        Assert.Equal(before, File.ReadAllText(PoolKeyFiles.PathFor(poolPath)));
+        Assert.DoesNotContain(run.LogMessages, m => m.Contains("rotated", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void UnreadableKeyFile_AdviceNeverSaysToRemoveIt()
+    {
+        Directory.CreateDirectory(PoolPath(PoolNames.DefaultFolder));
+        File.WriteAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder)), "garbage");
+
+        foreach (var run in new[] { Auth("init"), Auth("rotate-key", "--confirm") })
+        {
+            Assert.DoesNotContain("remove", run.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Don't delete it", run.Error, StringComparison.Ordinal);
+        }
+    }
 }
 
 /// <summary>Real Windows ACLs: these need Windows (PlatformNotSupportedException elsewhere).</summary>

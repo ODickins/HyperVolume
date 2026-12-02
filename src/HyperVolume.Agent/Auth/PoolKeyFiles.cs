@@ -35,7 +35,13 @@ public sealed record PoolKeyUnreadable(string Reason);
 /// <summary>Another process (another host rotating or creating the key) holds the file open; try again shortly.</summary>
 public sealed record PoolKeyBusy(string Reason);
 
-public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy);
+/// <summary>
+/// A new key file couldn't be written (temp file write, disk full, access denied on the pool folder, a failed move).
+/// The existing key file, if any, is unchanged and still valid: never a reason to remove it.
+/// </summary>
+public sealed record PoolKeyWriteFailed(string Reason);
+
+public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyWriteFailed);
 
 /// <summary>
 /// Rotation refused: the previous key is still accepted until <see cref="PreviousExpiresUtc"/>. Rotating again would
@@ -43,7 +49,7 @@ public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, Pool
 /// </summary>
 public sealed record PoolKeyPreviousInGrace(DateTimeOffset PreviousExpiresUtc);
 
-public union PoolKeyRotateResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyPreviousInGrace);
+public union PoolKeyRotateResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyPreviousInGrace, PoolKeyWriteFailed);
 
 /// <summary>
 /// <c>&lt;VhdRoot&gt;\&lt;pool folder&gt;\_pool.json</c>: <c>{authKey, authKeyCreatedUtc, previousAuthKey, previousAuthKeyExpiresUtc}</c>.
@@ -180,7 +186,11 @@ public static class PoolKeyFiles
             var temp = TempPathFor(poolPath);
             try
             {
-                WriteNew(temp, key);
+                if (WriteTemp(temp, key, path) is { } writeFailed)
+                {
+                    return writeFailed;
+                }
+
                 beforeCommit?.Invoke();
                 File.Move(temp, path, overwrite: false);
                 return new PoolKeyFound(key, Created: true);
@@ -189,18 +199,14 @@ public static class PoolKeyFiles
             {
                 return new PoolKeyMissing();
             }
-            catch (UnauthorizedAccessException ex)
-            {
-                return new PoolKeyUnreadable($"cannot create '{path}': {ex.Message}");
-            }
             catch (IOException) when (File.Exists(path))
             {
                 // Created meanwhile by something that doesn't take the lock: never replaced, use it.
                 return Read(poolPath);
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return new PoolKeyUnreadable($"cannot create '{path}': {ex.Message}");
+                return new PoolKeyWriteFailed($"cannot create '{path}': {ex.Message}");
             }
             finally
             {
@@ -222,7 +228,8 @@ public static class PoolKeyFiles
         Rotate(poolPath, now, grace, force, beforeCommit: null);
 
     /// <param name="beforeCommit">Test hook: runs after the temp file is written, before it replaces the key file.</param>
-    internal static PoolKeyRotateResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace, bool force, Action? beforeCommit)
+    /// <param name="move">Test hook: replaces the key file with the temp file (default: <see cref="File.Move(string, string, bool)"/> with overwrite).</param>
+    internal static PoolKeyRotateResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace, bool force, Action? beforeCommit, Action<string, string>? move = null)
     {
         var path = PathFor(poolPath);
         if (!File.Exists(path))
@@ -252,43 +259,60 @@ public static class PoolKeyFiles
             var temp = TempPathFor(poolPath);
             try
             {
-                WriteNew(temp, rotated);
+                if (WriteTemp(temp, rotated, path) is { } writeFailed)
+                {
+                    return writeFailed;
+                }
+
                 beforeCommit?.Invoke();
                 for (var attempt = 1; ; attempt++)
                 {
                     try
                     {
-                        File.Move(temp, path, overwrite: true);
+                        (move ?? MoveReplacing)(temp, path);
                         return new PoolKeyFound(rotated);
                     }
-                    catch (IOException ex) when (ex is not (FileNotFoundException or DirectoryNotFoundException))
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                     {
-                        // A reader without FileShare.Delete (another host) has it open: retry, then report busy.
+                        return new PoolKeyMissing();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // A reader without FileShare.Delete (another host, antivirus, backup) has it open: Windows reports
+                        // that as a sharing violation or as access denied. Retry, then report busy (the old key is intact).
                         if (attempt >= Attempts)
                         {
-                            return new PoolKeyBusy($"'{path}' is open elsewhere ({ex.Message})");
+                            return new PoolKeyBusy($"'{path}' could not be replaced; it is open elsewhere or access was denied ({ex.Message})");
                         }
 
                         Backoff(attempt);
                     }
                 }
             }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            catch (DirectoryNotFoundException)
             {
                 return new PoolKeyMissing();
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                return new PoolKeyUnreadable($"cannot update '{path}': {ex.Message}");
-            }
-            catch (IOException ex)
-            {
-                return new PoolKeyUnreadable($"cannot update '{path}': {ex.Message}");
             }
             finally
             {
                 DeleteQuietly(temp);
             }
+        }
+    }
+
+    private static void MoveReplacing(string source, string destination) => File.Move(source, destination, overwrite: true);
+
+    /// <summary>Writes the temp file; a failure there is a <see cref="PoolKeyWriteFailed"/> (the key file is untouched).</summary>
+    private static PoolKeyWriteFailed? WriteTemp(string temp, PoolKey key, string path)
+    {
+        try
+        {
+            WriteNew(temp, key);
+            return null;
+        }
+        catch (Exception ex) when (ex is (IOException or UnauthorizedAccessException) and not DirectoryNotFoundException)
+        {
+            return new PoolKeyWriteFailed($"cannot write a new version of '{path}': {ex.Message}");
         }
     }
 
@@ -298,6 +322,7 @@ public static class PoolKeyFiles
         PoolKeyMissing missing => missing,
         PoolKeyBusy busy => busy,
         PoolKeyUnreadable unreadable => unreadable,
+        PoolKeyWriteFailed writeFailed => writeFailed,
         _ => new PoolKeyUnreadable("unexpected key file result"),
     };
 

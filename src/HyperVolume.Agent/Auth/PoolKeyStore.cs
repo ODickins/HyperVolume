@@ -172,6 +172,11 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
             case PoolKeyUnreadable unreadable:
                 ReportUnreadable(PoolKeyFiles.PathFor(poolPath), DateTime.MinValue, pool, unreadable);
                 break;
+            case PoolKeyWriteFailed writeFailed:
+                logger.LogError(
+                    "Could not create the key file of pool {Pool}: {Reason}. That pool's requests get poolKeyUnavailable until it can be created.",
+                    pool, writeFailed.Reason);
+                break;
         }
 
         return result;

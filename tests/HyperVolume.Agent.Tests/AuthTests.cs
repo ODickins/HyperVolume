@@ -363,6 +363,74 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.Equal(key, TestKeys.KeyIn(poolPath));
     }
 
+    [Theory]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    [InlineData(typeof(IOException))]
+    public void Rotate_RetriesAReplaceThatIsDeniedOrShared_ThenSucceeds(Type failure)
+    {
+        // R2-003: Windows reports a reader without FILE_SHARE_DELETE as access denied on the replace; that was never retried.
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        var attempts = 0;
+
+        var result = PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5), force: false, beforeCommit: null, move: (from, to) =>
+        {
+            if (++attempts < 3)
+            {
+                throw (Exception)Activator.CreateInstance(failure, "simulated")!;
+            }
+
+            File.Move(from, to, overwrite: true);
+        });
+
+        var rotated = Assert.IsType<PoolKeyFound>(result.Value).Key;
+        Assert.Equal(3, attempts);
+        Assert.Equal(key, rotated.PreviousAuthKey);
+        Assert.Equal(rotated.AuthKey, TestKeys.KeyIn(poolPath));
+        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    [InlineData(typeof(IOException))]
+    public void Rotate_WhoseReplaceKeepsFailing_IsBusy_AndLeavesTheOldKeyAndNoTempFile(Type failure)
+    {
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        var attempts = 0;
+
+        var result = PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5), force: false, beforeCommit: null,
+            move: (_, _) => throw (Exception)Activator.CreateInstance(failure, "simulated " + ++attempts)!);
+
+        Assert.IsType<PoolKeyBusy>(result.Value);
+        Assert.True(attempts > 1);
+        Assert.Equal(key, TestKeys.KeyIn(poolPath));
+        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
+    }
+
+    [Fact]
+    public void Rotate_WhoseTempFileCantBeWritten_IsWriteFailed_NotUnreadable()
+    {
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        // A directory squatting on every temp name isn't possible (they're unique), so make the folder refuse new files.
+        if (!OperatingSystem.IsWindows())
+        {
+            var mode = File.GetUnixFileMode(poolPath);
+            File.SetUnixFileMode(poolPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            try
+            {
+                Assert.IsType<PoolKeyWriteFailed>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero).Value);
+            }
+            finally
+            {
+                File.SetUnixFileMode(poolPath, mode);
+            }
+
+            Assert.Equal(key, TestKeys.KeyIn(poolPath));
+        }
+    }
+
     [Fact]
     public void Rotate_WhileAnotherHandleHoldsTheFileExclusively_IsBusy()
     {

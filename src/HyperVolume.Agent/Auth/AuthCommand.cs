@@ -147,10 +147,14 @@ public static class AuthCommand
                 context.Output.WriteLine($"Pool {pool} already has a key (created {Format(key.AuthKeyCreatedUtc)}); nothing changed.");
                 return ExitSuccess;
             case PoolKeyUnreadable unreadable:
-                context.Error.WriteLine($"Pool {pool}: the key file is unreadable ({unreadable.Reason}). It is never replaced automatically: fix or remove it by hand.");
+                context.Error.WriteLine($"Pool {pool}: the existing key file is unreadable ({unreadable.Reason}). Nothing changed: it is never replaced automatically.");
+                WriteUnreadableAdvice(context.Error);
                 return ExitFailure;
             case PoolKeyBusy busy:
-                context.Error.WriteLine($"Pool {pool}: {busy.Reason}. Try again.");
+                context.Error.WriteLine($"Pool {pool}: {busy.Reason}. Nothing changed; try again.");
+                return ExitFailure;
+            case PoolKeyWriteFailed writeFailed:
+                context.Error.WriteLine($"Pool {pool}: the key file could not be written ({writeFailed.Reason}). Nothing changed. Fix the cause (free space, the pool folder's permissions) and try again.");
                 return ExitFailure;
             default:
                 context.Error.WriteLine($"Pool {pool}: the pool folder '{poolPath}' is missing.");
@@ -218,10 +222,16 @@ public static class AuthCommand
                 context.Error.WriteLine($"Pool {pool} has no key to rotate. Run 'HyperVolume.Agent.exe auth init{PoolArgument(pool)}'.");
                 return ExitFailure;
             case PoolKeyUnreadable unreadable:
-                context.Error.WriteLine($"Pool {pool}: the key file is unreadable ({unreadable.Reason}). Nothing changed; fix or remove it by hand.");
+                context.Error.WriteLine($"Pool {pool}: the existing key file is unreadable ({unreadable.Reason}). Nothing changed.");
+                WriteUnreadableAdvice(context.Error);
                 return ExitFailure;
             case PoolKeyBusy busy:
-                context.Error.WriteLine($"Pool {pool}: {busy.Reason}. Nothing changed; try again.");
+                context.Error.WriteLine($"Pool {pool}: {busy.Reason}.");
+                context.Error.WriteLine("The key was NOT rotated: the current key file is intact and the current key still works. Try again.");
+                return ExitFailure;
+            case PoolKeyWriteFailed writeFailed:
+                context.Error.WriteLine($"Pool {pool}: the new key could not be written ({writeFailed.Reason}).");
+                context.Error.WriteLine("The key was NOT rotated: the current key file is intact and the current key still works. Fix the cause (free space, the pool folder's permissions) and try again.");
                 return ExitFailure;
             default:
                 return ExitFailure;
@@ -253,6 +263,7 @@ public static class AuthCommand
                 PoolKeyMissing => "no key (created on first use, or run 'auth init')",
                 PoolKeyUnreadable unreadable => $"UNREADABLE: {unreadable.Reason}",
                 PoolKeyBusy busy => $"busy: {busy.Reason}",
+                PoolKeyWriteFailed writeFailed => $"write failed: {writeFailed.Reason}",
                 _ => "unknown",
             };
             context.Output.WriteLine($"{pool,-24} {status}");
@@ -260,6 +271,13 @@ public static class AuthCommand
 
         return ExitSuccess;
     }
+
+    /// <summary>
+    /// For a key file that really can't be parsed. Never "remove it": a missing key file in a pool in use means a new
+    /// key, and every node of that cluster refused until its Secret is updated.
+    /// </summary>
+    private static void WriteUnreadableAdvice(TextWriter error) =>
+        error.WriteLine("Check the agent log, then repair the file or restore it from a backup. Don't delete it: the pool's nodes would be refused until a new key is created and the cluster's Secret updated.");
 
     private static string DescribeAcl(string path, AuthCommandContext context) => context.Acl.Verify(path).Value switch
     {
