@@ -226,18 +226,32 @@ public static class PoolKeyFiles
         }
     }
 
-    /// <summary>Parses the file's JSON. Problems are described without quoting content.</summary>
+    private static readonly JsonDocumentOptions StrictJson = new() { AllowDuplicateProperties = false };
+
+    /// <summary>
+    /// Parses the file's JSON. Problems are described without quoting content. Never throws for bad content: a duplicate
+    /// property (e.g. a hand-edit that left two <c>authKey</c>s) is unreadable like any other bad file.
+    /// </summary>
     public static PoolKeyResult Parse(string text, string path)
     {
-        JsonObject obj;
         try
         {
-            obj = JsonNode.Parse(text.TrimStart('﻿')) as JsonObject ?? throw new JsonException();
+            return ParseObject(text, path);
         }
         catch (JsonException ex)
         {
             return new PoolKeyUnreadable($"'{path}' is not a valid JSON object (line {ex.LineNumber + 1})");
         }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            // JsonObject materialises lazily: a duplicate property can surface on first access instead of at parse time.
+            return new PoolKeyUnreadable($"'{path}' is not a valid JSON object (duplicate property)");
+        }
+    }
+
+    private static PoolKeyResult ParseObject(string text, string path)
+    {
+        var obj = JsonNode.Parse(text.TrimStart('﻿'), documentOptions: StrictJson) as JsonObject ?? throw new JsonException();
 
         if (ReadKey(obj, "authKey") is not { } current)
         {

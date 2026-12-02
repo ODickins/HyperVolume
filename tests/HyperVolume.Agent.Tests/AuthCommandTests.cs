@@ -200,6 +200,39 @@ public sealed class AuthCommandTests : IDisposable
         Assert.Equal(AuthCommand.ExitUsage, Auth(args).ExitCode);
     }
 
+    private const string DuplicateKeyFile = """{ "authKey": "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", "authKey": "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2b", "authKeyCreatedUtc": "2026-12-02T12:00:00Z" }""";
+
+    [Fact]
+    public void List_WithAPoolWhoseKeyFileHasADuplicateProperty_ListsEveryPool()
+    {
+        Auth("init", "--pool", "good");
+        Directory.CreateDirectory(PoolPath("bad"));
+        File.WriteAllText(PoolKeyFiles.PathFor(PoolPath("bad")), DuplicateKeyFile);
+
+        var run = Auth("list");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        var lines = run.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Contains(lines, l => l.StartsWith("bad", StringComparison.Ordinal) && l.Contains("UNREADABLE", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("good", StringComparison.Ordinal) && l.Contains("key created", StringComparison.Ordinal));
+        Assert.DoesNotContain("0f3c2a9e", run.Output + run.Error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("show-key")]
+    [InlineData("rotate-key", "--confirm")]
+    public void ShowAndRotate_OnADuplicatePropertyKeyFile_FailCleanly_AndChangeNothing(params string[] args)
+    {
+        Directory.CreateDirectory(PoolPath(PoolNames.DefaultFolder));
+        File.WriteAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder)), DuplicateKeyFile);
+
+        var run = Auth(args);
+
+        Assert.Equal(AuthCommand.ExitFailure, run.ExitCode);
+        Assert.Contains("unreadable", run.Error, StringComparison.Ordinal);
+        Assert.Equal(DuplicateKeyFile, File.ReadAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder))));
+    }
+
     [Fact]
     public void Init_OnUnreadableKey_FailsAndNeverReplacesIt()
     {

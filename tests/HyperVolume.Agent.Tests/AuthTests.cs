@@ -97,6 +97,8 @@ public sealed class PoolKeyFileTests : IDisposable
     [InlineData("""{ "authKey": "abc" }""")]
     [InlineData("""{ "authKey": "abc", "authKeyCreatedUtc": "2026-12-02T12:00:00Z", "previousAuthKey": "def" }""")]
     [InlineData("")]
+    [InlineData("""{ "authKey": "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", "authKey": "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2b", "authKeyCreatedUtc": "2026-12-02T12:00:00Z" }""")]
+    [InlineData("""{ "authKey": "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", "AUTHKEY": "x", "authKeyCreatedUtc": "2026-12-02T12:00:00Z", "authKeyCreatedUtc": "2026-12-02T12:00:00Z" }""")]
     public async Task UnreadableKeyFile_GivesPoolKeyUnavailable_IsLoggedOnce_AndIsNeverOverwritten(string content)
     {
         var pool = AuthTestFixture.Pool("broken");
