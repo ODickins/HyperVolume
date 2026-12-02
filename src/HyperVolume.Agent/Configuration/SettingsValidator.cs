@@ -32,6 +32,11 @@ public static class SettingsValidator
             errors.Add($"Agent:ClusterConfigPollSeconds must be between 1 and {MaxPollIntervalSeconds} (got {agent.ClusterConfigPollSeconds}).");
         }
 
+        if (agent.MaxConnectionsPerVm is < 1 or > Sockets.ConnectionAdmission.MaxConcurrentConnections)
+        {
+            errors.Add($"Agent:MaxConnectionsPerVm must be between 1 and {Sockets.ConnectionAdmission.MaxConcurrentConnections} (got {agent.MaxConnectionsPerVm}).");
+        }
+
         if (string.IsNullOrWhiteSpace(logging.Directory) || !IsAbsolutePath(logging.Directory))
         {
             errors.Add($"Logging:Directory must be an absolute path (got '{logging.Directory}').");

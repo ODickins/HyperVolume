@@ -161,6 +161,8 @@ vsock isn't network-namespaced: any process in a node VM that can open an `AF_VS
 
 Each pool folder holds its key in `_pool.json` (`<VhdRoot>\_default\_pool.json` for the default pool), created with the folder and readable only by SYSTEM and Administrators. A key from one pool never works for a VM in another. Wrong or missing keys get an `unauthorized` reply; after more than 5 failures in a minute, a VM's failing requests get `rateLimited` for a minute (requests with the right key keep working, so a pod without the key can't lock its node's CSI pods out). Keys are compared in constant time and are never logged.
 
+Each VM can hold at most 16 connections to its host's agent at once (`Agent:MaxConnectionsPerVm` in `agent.json`, 1–128; the host-wide limit is 128), so one node can't use up every connection on the host. A connection that hasn't sent a request with a valid key (only `ping`s, blank lines or failures) is closed 30 seconds after it opened; any connection is closed after 30 seconds without a request.
+
 ### Onboarding a cluster
 
 On any Hyper-V host that mounts the VHDX root, from an elevated prompt (`--pool` is optional; leave it out for the default pool: `--pool _default` and `--pool default` are refused):

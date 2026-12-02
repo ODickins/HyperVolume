@@ -5,6 +5,9 @@ using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Handlers;
 
+/// <summary>The reply to one request line. <see cref="Authorised"/>: the request passed the key check.</summary>
+public sealed record DispatchResult(AgentResponse Response, bool Authorised);
+
 /// <summary>
 /// Turns one request line into exactly one response. Never throws (except on shutdown cancellation). Every request
 /// except <c>ping</c> goes through <see cref="RequestAuthoriser"/> first (VM identity → pool, and that pool's key).
@@ -15,43 +18,51 @@ public sealed class RequestDispatcher(
     ILogger<RequestDispatcher> logger)
 {
     public Task<AgentResponse> DispatchAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
+        ResponseOf(DispatchRequestAsync(line, caller, cancellationToken));
+
+    /// <summary>Like <see cref="DispatchAsync"/>, and says whether the request passed authorisation (connection lifetime).</summary>
+    public Task<DispatchResult> DispatchRequestAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
         ProtocolCodec.DecodeRequest(line) switch
         {
             AgentRequest request => HandleAsync(request, caller, cancellationToken),
-            ProtocolError error => Task.FromResult<AgentResponse>(Reject(error, caller)),
+            ProtocolError error => Task.FromResult(new DispatchResult(Reject(error, caller), Authorised: false)),
         };
 
-    private async Task<AgentResponse> HandleAsync(AgentRequest request, CallerContext caller, CancellationToken cancellationToken)
+    private static async Task<AgentResponse> ResponseOf(Task<DispatchResult> result) => (await result.ConfigureAwait(false)).Response;
+
+    private async Task<DispatchResult> HandleAsync(AgentRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
+        var authorised = false;
         try
         {
             if (request.Value is PingRequest)
             {
-                return new PongResponse { AgentVersion = AgentInfo.Version };
+                return new DispatchResult(new PongResponse { AgentVersion = AgentInfo.Version }, Authorised: false);
             }
 
             var key = (request.Value as IAuthenticatedRequest)?.AuthKey;
             switch ((await authoriser.AuthoriseAsync(key, caller.VmId, cancellationToken).ConfigureAwait(false)).Value)
             {
-                case Authorised authorised:
-                    caller = caller with { AuthorisedPool = authorised.Pool.Name };
+                case Authorised ok:
+                    caller = caller with { AuthorisedPool = ok.Pool.Name };
+                    authorised = true;
                     break;
                 case PoolRefused refused:
                     // No pool: the existing refusal (handshakeRefused for a handshake, poolRefused otherwise), built from
                     // the authoriser's own result. Never hand a handler an unauthorised context: the inventory may have
                     // changed since, and a handler would read it again.
-                    return request.Value is HandshakeRequest
+                    return new DispatchResult(request.Value is HandshakeRequest
                         ? handshake.Refused(refused, caller)
-                        : new ErrorResponse { Code = ErrorCode.PoolRefused, Message = HandshakeHandler.RefusalMessage };
+                        : new ErrorResponse { Code = ErrorCode.PoolRefused, Message = HandshakeHandler.RefusalMessage }, Authorised: false);
                 case ErrorResponse error:
-                    return error;
+                    return new DispatchResult(error, Authorised: false);
                 case UnauthorizedResponse unauthorized:
-                    return unauthorized;
+                    return new DispatchResult(unauthorized, Authorised: false);
                 default:
-                    return new ErrorResponse { Code = ErrorCode.InternalError, Message = "Unexpected authorisation result." };
+                    return new DispatchResult(new ErrorResponse { Code = ErrorCode.InternalError, Message = "Unexpected authorisation result." }, Authorised: false);
             }
 
-            return request switch
+            AgentResponse response = request switch
             {
                 PingRequest => new PongResponse { AgentVersion = AgentInfo.Version },
                 HandshakeRequest handshakeRequest => handshake.Handle(handshakeRequest, caller),
@@ -63,6 +74,7 @@ public sealed class RequestDispatcher(
                 CapacityRequest capacity => await pools.CapacityAsync(capacity, caller, cancellationToken).ConfigureAwait(false),
                 ListVolumesRequest list => await pools.ListVolumesAsync(list, caller, cancellationToken).ConfigureAwait(false),
             };
+            return new DispatchResult(response, authorised);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -71,7 +83,7 @@ public sealed class RequestDispatcher(
         catch (Exception ex)
         {
             logger.LogError(ex, "Request from VM {VmId} failed", caller.VmId);
-            return new ErrorResponse { Code = ErrorCode.InternalError, Message = "The agent could not process the request; see the agent log." };
+            return new DispatchResult(new ErrorResponse { Code = ErrorCode.InternalError, Message = "The agent could not process the request; see the agent log." }, authorised);
         }
     }
 

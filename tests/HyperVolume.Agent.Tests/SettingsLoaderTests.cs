@@ -102,6 +102,16 @@ public class SettingsLoaderTests
     }
 
     [Fact]
+    public void MaxConnectionsPerVm_DefaultsTo16_AndIsValidated()
+    {
+        // R2-001: the per-VM connection cap is configurable, within the host-wide limit.
+        Assert.Equal(16, Assert.IsType<SettingsLoaded>(Load("{}").Value).Settings.Agent.MaxConnectionsPerVm);
+        Assert.Equal(4, Assert.IsType<SettingsLoaded>(Load("""{ "Agent": { "MaxConnectionsPerVm": 4 } }""").Value).Settings.Agent.MaxConnectionsPerVm);
+        Assert.Contains(Errors("""{ "Agent": { "MaxConnectionsPerVm": 0 } }"""), e => e.Contains("Agent:MaxConnectionsPerVm", StringComparison.Ordinal));
+        Assert.Contains(Errors("""{ "Agent": { "MaxConnectionsPerVm": 129 } }"""), e => e.Contains("Agent:MaxConnectionsPerVm", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void LegacyClusterSections_AreNoted_NotValidated_AndBecomeASeedDocument()
     {
         var loaded = Assert.IsType<SettingsLoaded>(Load("""

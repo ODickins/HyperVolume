@@ -20,6 +20,14 @@ public sealed class AgentOptions
     /// <summary>How often <c>&lt;VhdRoot&gt;\_config\cluster.json</c> is checked for changes.</summary>
     public int ClusterConfigPollSeconds { get; set; } = 30;
 
+    public const int DefaultMaxConnectionsPerVm = 16;
+
+    /// <summary>
+    /// Open connections one VM may hold at once (1..<see cref="Sockets.ConnectionAdmission.MaxConcurrentConnections"/>,
+    /// the host-wide limit), so one VM can't take every connection slot on the host.
+    /// </summary>
+    public int MaxConnectionsPerVm { get; set; } = DefaultMaxConnectionsPerVm;
+
     public string? VhdRootOrNull => string.IsNullOrWhiteSpace(VhdRoot) ? null : VhdRoot;
 }
 

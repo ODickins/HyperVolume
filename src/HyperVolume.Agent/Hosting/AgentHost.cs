@@ -152,6 +152,7 @@ public static class AgentHost
         services.AddSingleton<RequestDispatcher>();
         services.AddSingleton(ConnectionLimits.Default);
         services.AddSingleton<ConnectionSession>();
+        services.AddSingleton<ConnectionAdmission>();
         services.AddHostedService<HyperVSocketListener>();
     }
 }

@@ -53,6 +53,59 @@ public sealed class ConnectionSessionTests : IDisposable
         public override void SetLength(long value) => throw new NotSupportedException();
     }
 
+    /// <summary>Sends <c>first</c> (if any) at once, then one <c>line</c> every <c>every</c> for ever; records output.</summary>
+    private sealed class TrickleStream(string? first, string line, TimeSpan every) : Stream
+    {
+        private readonly byte[] _line = Encoding.UTF8.GetBytes(line);
+        private byte[]? _first = first is null ? null : Encoding.UTF8.GetBytes(first);
+
+        public MemoryStream Output { get; } = new();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_first is { } first)
+            {
+                _first = null;
+                first.CopyTo(buffer);
+                return first.Length;
+            }
+
+            await Task.Delay(every, cancellationToken);
+            _line.CopyTo(buffer);
+            return _line.Length;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            lock (Output)
+            {
+                Output.Write(buffer.Span);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        public int LinesWritten()
+        {
+            lock (Output)
+            {
+                return Encoding.UTF8.GetString(Output.ToArray()).Count(c => c == '\n');
+            }
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
     private readonly AuthTestFixture _fixture = new();
     private readonly string _key;
 
@@ -216,6 +269,77 @@ public sealed class ConnectionSessionTests : IDisposable
 
         Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))));
         Assert.Single(await run);
+    }
+
+    [Fact]
+    public async Task BlankLines_DontResetTheIdleTimer()
+    {
+        // R2-001: a bare "\n" every so often used to keep a connection open for ever.
+        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromMilliseconds(300), ProtocolInfo.MaxMessageBytes)
+        {
+            UnauthenticatedLifetime = TimeSpan.FromMinutes(10),
+        });
+        var stream = new TrickleStream(first: null, "\n", TimeSpan.FromMilliseconds(50));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var run = session.RunAsync(stream, new CallerContext(CallerVmId), stop.Token);
+
+        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5))));
+        Assert.False(stop.IsCancellationRequested);
+        Assert.Equal(0, stream.LinesWritten());
+    }
+
+    [Fact]
+    public async Task KeylessPings_CantHoldAConnectionPastItsUnauthenticatedLifetime()
+    {
+        // R2-001: every ping reset the idle timer, so a keyless pod could hold a connection slot for ever.
+        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromMilliseconds(300), ProtocolInfo.MaxMessageBytes)
+        {
+            UnauthenticatedLifetime = TimeSpan.FromMilliseconds(800),
+        });
+        var stream = new TrickleStream(first: null, "{\"type\":\"ping\"}\n", TimeSpan.FromMilliseconds(50));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var run = session.RunAsync(stream, new CallerContext(CallerVmId), stop.Token);
+
+        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5))));
+        Assert.False(stop.IsCancellationRequested);
+        Assert.InRange(stream.LinesWritten(), 1, 40); // pings were answered until the lifetime ended
+    }
+
+    [Fact]
+    public async Task FailingRequests_DontExtendTheUnauthenticatedLifetime_Either()
+    {
+        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromMilliseconds(300), ProtocolInfo.MaxMessageBytes, MaxRateLimitedResponses: 1000)
+        {
+            UnauthenticatedLifetime = TimeSpan.FromMilliseconds(800),
+        });
+        var stream = new TrickleStream(first: null, AuthTestFixture.WithKey("capacity", null) + "\n", TimeSpan.FromMilliseconds(50));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var run = session.RunAsync(stream, new CallerContext(CallerVmId), stop.Token);
+
+        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5))));
+        Assert.False(stop.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task AfterAnAuthorisedRequest_OnlyTheIdleTimeoutApplies()
+    {
+        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromSeconds(1), ProtocolInfo.MaxMessageBytes)
+        {
+            UnauthenticatedLifetime = TimeSpan.FromMilliseconds(200),
+        });
+        var stream = new TrickleStream(Handshake + "\n", "{\"type\":\"ping\"}\n", TimeSpan.FromMilliseconds(50));
+        using var stop = new CancellationTokenSource();
+
+        var run = session.RunAsync(stream, new CallerContext(CallerVmId), stop.Token);
+        await Task.Delay(TimeSpan.FromMilliseconds(1000));
+
+        Assert.False(run.IsCompleted);
+        await stop.CancelAsync();
+        await run;
+        Assert.True(stream.LinesWritten() > 5);
     }
 
     [Fact]
