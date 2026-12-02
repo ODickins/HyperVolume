@@ -1,0 +1,484 @@
+using System.Text.Json;
+using HyperVolume.Agent.Auth;
+using HyperVolume.Agent.Handlers;
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Reconciliation;
+using HyperVolume.Agent.Volumes;
+using HyperVolume.Protocol;
+using Microsoft.Extensions.Logging;
+
+namespace HyperVolume.Agent.Tests;
+
+public sealed class PoolKeyFileTests : IDisposable
+{
+    private readonly AuthTestFixture _f = new();
+
+    public void Dispose() => _f.Dispose();
+
+    [Fact]
+    public void KeyFile_IsCreatedWithThePoolFolder_AsALowercaseUuid_AndItsAclChecked()
+    {
+        var pool = AuthTestFixture.Pool("team-a");
+
+        var ready = Assert.IsType<PoolFolderReady>(_f.Folders.Ensure(pool).Value);
+
+        Assert.True(ready.Created);
+        var path = PoolKeyFiles.PathFor(ready.Path);
+        var key = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(ready.Path).Value).Key;
+        Assert.Matches("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", key.AuthKey);
+        Assert.Equal(_f.Clock.GetUtcNow(), key.AuthKeyCreatedUtc);
+        Assert.Null(key.PreviousAuthKey);
+        Assert.Equal([path], _f.Acl.Checked);
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        Assert.Equal(["authKey", "authKeyCreatedUtc", "previousAuthKey", "previousAuthKeyExpiresUtc"], doc.RootElement.EnumerateObject().Select(p => p.Name));
+    }
+
+    [Fact]
+    public void ExistingPoolFolderWithoutKey_GetsOneOnFirstUse()
+    {
+        var pool = AuthTestFixture.Pool("legacy");
+        Directory.CreateDirectory(_f.PoolPath(pool));
+
+        Assert.IsType<PoolFolderReady>(_f.Folders.Ensure(pool).Value);
+
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(_f.PoolPath(pool)).Value);
+    }
+
+    [Fact]
+    public void NoKeyFile_IsCreated_WhileTheRootIsUnavailable()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("team-a"));
+        _f.RootState.Available = false;
+
+        Assert.Equal(ErrorCode.VhdRootUnavailable, Assert.IsType<ErrorResponse>(_f.Authoriser.Authorise(new AuthKey("x"), vm).Value).Code);
+        Assert.False(Directory.Exists(_f.PoolPath(AuthTestFixture.Pool("team-a"))));
+    }
+
+    [Fact]
+    public async Task RacingAgents_EndUpWithExactlyOneKey()
+    {
+        var poolPath = _f.PoolPath(AuthTestFixture.Pool("race"));
+        Directory.CreateDirectory(poolPath);
+        using var start = new ManualResetEventSlim();
+
+        var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+        {
+            start.Wait();
+            return PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch);
+        })).ToList();
+        start.Set();
+        var results = await Task.WhenAll(tasks);
+
+        var found = results.Select(r => Assert.IsType<PoolKeyFound>(r.Value)).ToList();
+        Assert.Single(found, f => f.Created);
+        Assert.Single(found.Select(f => f.Key.AuthKey).Distinct());
+        Assert.Equal(found[0].Key.AuthKey, TestKeys.KeyIn(poolPath));
+    }
+
+    [Fact]
+    public void ExistingKey_IsNeverReplaced_ExceptByRotation()
+    {
+        var pool = AuthTestFixture.Pool("team-a");
+        var key = _f.KeyFor(pool);
+
+        Assert.False(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(_f.PoolPath(pool), DateTimeOffset.UnixEpoch).Value).Created);
+        _f.Folders.Ensure(pool);
+        _f.Keys.Ensure(_f.PoolPath(pool), pool.Name);
+
+        Assert.Equal(key, TestKeys.KeyIn(_f.PoolPath(pool)));
+        var rotated = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5)).Value).Key;
+        Assert.NotEqual(key, rotated.AuthKey);
+        Assert.Equal(key, rotated.PreviousAuthKey);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{ "authKey": "" , "authKeyCreatedUtc": "2026-12-02T12:00:00Z" }""")]
+    [InlineData("""{ "authKey": "abc" }""")]
+    [InlineData("""{ "authKey": "abc", "authKeyCreatedUtc": "2026-12-02T12:00:00Z", "previousAuthKey": "def" }""")]
+    [InlineData("")]
+    public async Task UnreadableKeyFile_GivesPoolKeyUnavailable_IsLoggedOnce_AndIsNeverOverwritten(string content)
+    {
+        var pool = AuthTestFixture.Pool("broken");
+        var vm = _f.AddVm("node-1", pool);
+        Directory.CreateDirectory(_f.PoolPath(pool));
+        var path = PoolKeyFiles.PathFor(_f.PoolPath(pool));
+        File.WriteAllText(path, content);
+
+        for (var i = 0; i < 3; i++)
+        {
+            var response = await _f.SendAsync(AuthTestFixture.WithKey("capacity", "abc"), vm);
+            var error = Assert.IsType<ErrorResponse>(response.Value);
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, error.Code);
+        }
+
+        _f.Folders.Ensure(pool);
+        Assert.IsType<PoolKeyUnreadable>(PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.Zero).Value);
+        Assert.Equal(content, File.ReadAllText(path));
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+        Assert.False(_f.Tracker.IsRateLimited(vm));
+    }
+
+    [Fact]
+    public void KeyReadableByOthers_IsLoggedAsError()
+    {
+        _f.Acl.Result = new PoolKeyAclTooOpen(["BUILTIN\\Users"]);
+
+        _f.Folders.Ensure(AuthTestFixture.Pool("team-a"));
+
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("BUILTIN\\Users", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ReservedFiles_AreExplicit()
+    {
+        Assert.True(VolumeFiles.IsReservedFile("_pool.json"));
+        Assert.True(VolumeFiles.IsReservedFile("_quota.lock"));
+        Assert.False(VolumeFiles.IsReservedFile("pvc-a.vhdx"));
+        Assert.Equal(VolumeFiles.PoolKeyFileName, PoolKeyFiles.FileName);
+    }
+
+    [Fact]
+    public async Task KeyFile_IsIgnored_ByListingAndQuotaUsage()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+
+        var list = Assert.IsType<VolumeListResponse>((await _f.SendAsync(AuthTestFixture.WithKey("listVolumes", key), vm)).Value);
+        var capacity = Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+
+        Assert.Empty(list.Volumes);
+        Assert.Equal(0, capacity.UsedVirtualBytes);
+        Assert.Equal(0, capacity.UsedFileBytes);
+    }
+
+    [Fact]
+    public void Rotate_WithZeroGrace_DropsThePreviousKeyWhenWritten()
+    {
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        _f.KeyFor(AuthTestFixture.DefaultPool);
+
+        var rotated = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero).Value).Key;
+
+        Assert.Null(rotated.PreviousAuthKey);
+        Assert.Null(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key.PreviousAuthKey);
+    }
+
+    [Fact]
+    public void Rotate_WhileAnotherHandleHoldsTheFileExclusively_IsBusy()
+    {
+        // Needs real share-mode enforcement (Windows, the CSV). Linux only emulates it with advisory locks.
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        using (new FileStream(PoolKeyFiles.PathFor(poolPath), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.IsType<PoolKeyBusy>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero).Value);
+        }
+
+        Assert.Equal(key, TestKeys.KeyIn(poolPath));
+    }
+}
+
+public sealed class RequestAuthorisationTests : IDisposable
+{
+    private readonly AuthTestFixture _f = new();
+
+    public void Dispose() => _f.Dispose();
+
+    public static TheoryData<string, string> Requests => new()
+    {
+        { "handshake", "" },
+        { "createVolume", ",\"name\":\"pvc-a\",\"sizeBytes\":1073741824" },
+        { "attachVolume", ",\"name\":\"pvc-a\"" },
+        { "detachVolume", ",\"name\":\"pvc-a\"" },
+        { "resizeVolume", ",\"name\":\"pvc-a\",\"sizeBytes\":2147483648" },
+        { "deleteVolume", ",\"name\":\"pvc-a\"" },
+        { "capacity", "" },
+        { "listVolumes", "" },
+    };
+
+    private static UnauthorizedResponse Unauthorized(AgentResponse response) => Assert.IsType<UnauthorizedResponse>(response.Value);
+
+    [Fact]
+    public async Task Ping_NeedsNoKey_EvenForAnUnknownOrRateLimitedVm()
+    {
+        var known = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        for (var i = 0; i < 6; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), known);
+        }
+
+        foreach (var vm in new[] { Guid.NewGuid(), known })
+        {
+            var pong = Assert.IsType<PongResponse>((await _f.SendAsync("""{"type":"ping"}""", vm)).Value);
+            Assert.True(pong.AuthRequired);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Requests))]
+    public async Task EveryOtherRequest_IsRejectedWithoutTheKey_AndAcceptedWithIt(string type, string fields)
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        var wrong = Guid.NewGuid().ToString();
+
+        Assert.Equal(UnauthorizedReason.MissingKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey(type, null, fields), vm)).Reason);
+        Assert.Equal(UnauthorizedReason.MissingKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey(type, "", fields), vm)).Reason);
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey(type, wrong, fields), vm)).Reason);
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey(type, key.ToUpperInvariant(), fields), vm)).Reason);
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey(type, key + "x", fields), vm)).Reason);
+
+        var accepted = await _f.SendAsync(AuthTestFixture.WithKey(type, key, fields), vm);
+        Assert.IsNotType<UnauthorizedResponse>(accepted.Value);
+        Assert.False(accepted.Value is ErrorResponse { Code: ErrorCode.PoolKeyUnavailable or ErrorCode.PoolRefused });
+    }
+
+    [Fact]
+    public async Task UnauthorizedMessage_PointsAtTheSecret_ButNamesNoPool()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("secret-pool"));
+        _f.KeyFor(AuthTestFixture.Pool("other-pool"));
+
+        var response = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", "wrong"), vm));
+
+        Assert.Contains("hypervolume-auth", response.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-pool", response.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("other-pool", response.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task KeyFromAnotherPool_IsRejected()
+    {
+        var a = AuthTestFixture.Pool("cluster-a");
+        var b = AuthTestFixture.Pool("cluster-b");
+        var vmA = _f.AddVm("a-node", a);
+        var vmB = _f.AddVm("b-node", b);
+        var keyA = _f.KeyFor(a);
+        var keyB = _f.KeyFor(b);
+
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyA), vmB)).Reason);
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyB), vmA)).Reason);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyB), vmB)).Value);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyA), vmA)).Value);
+    }
+
+    [Fact]
+    public async Task UnknownVm_IsNotReady_RefusedVm_GetsTheExistingRefusal()
+    {
+        var refused = Guid.NewGuid();
+        _f.AddVm(refused, "stray", new PoolRefused(PoolRefusalReason.NoPool, "no pool (test)"));
+
+        var unknown = Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("handshake", "x"), Guid.NewGuid())).Value);
+        var handshake = Assert.IsType<HandshakeRefusedResponse>((await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), refused)).Value);
+        var create = Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("createVolume", null, ",\"name\":\"pvc-a\",\"sizeBytes\":1073741824"), refused)).Value);
+
+        Assert.Equal(ErrorCode.NotReady, unknown.Code);
+        Assert.Equal(PoolRefusalReason.NoPool, handshake.Reason);
+        Assert.Equal(ErrorCode.PoolRefused, create.Code);
+    }
+
+    [Fact]
+    public async Task PreviousKey_IsAcceptedDuringGrace_LoggedOnce_AndRejectedAfter()
+    {
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("a-node", pool);
+        var old = _f.KeyFor(pool);
+        var current = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(60)).Value).Key.AuthKey;
+
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm)).Value);
+        var info = Assert.Single(_f.AuthoriserLog.Entries, e => e.Level == LogLevel.Information);
+        Assert.Contains("a-node", info.Message, StringComparison.Ordinal);
+
+        _f.Clock.Advance(TimeSpan.FromMinutes(60));
+
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Reason);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm)).Value);
+    }
+
+    [Fact]
+    public async Task RotatingOnePool_DoesNotAffectAnother()
+    {
+        var a = AuthTestFixture.Pool("cluster-a");
+        var b = AuthTestFixture.Pool("cluster-b");
+        var vmB = _f.AddVm("b-node", b);
+        _f.KeyFor(a);
+        var keyB = _f.KeyFor(b);
+
+        PoolKeyFiles.Rotate(_f.PoolPath(a), _f.Clock.GetUtcNow(), TimeSpan.Zero);
+
+        Assert.Equal(keyB, TestKeys.KeyIn(_f.PoolPath(b)));
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyB), vmB)).Value);
+    }
+
+    [Fact]
+    public async Task KeyChangedByAnotherHost_IsPickedUpWithoutRestart()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var old = _f.KeyFor(AuthTestFixture.DefaultPool);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value); // cached now
+
+        // Another host rewrites the file (rotation with no grace).
+        var path = PoolKeyFiles.PathFor(_f.PoolPath(AuthTestFixture.DefaultPool));
+        var replacement = new PoolKey(PoolKeyFiles.NewKey(), _f.Clock.GetUtcNow(), null, null);
+        File.WriteAllText(path, PoolKeyFiles.Serialise(replacement));
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(5));
+
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Reason);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", replacement.AuthKey), vm)).Value);
+    }
+
+    [Fact]
+    public async Task SixFailuresInAMinute_RateLimitThatVmOnly_ForAMinute()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var other = _f.AddVm("node-2", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
+            _f.Clock.Advance(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value); // 5 failures: not yet
+        Assert.Equal(UnauthorizedReason.MissingKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm)).Reason); // 6th
+
+        var limited = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", key), vm));
+        Assert.Equal(UnauthorizedReason.RateLimited, limited.Reason);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), other)).Value);
+
+        _f.Clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Reason);
+        _f.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+    }
+
+    [Fact]
+    public async Task FailuresOutsideTheWindow_DontAddUp()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+
+        for (var i = 0; i < 12; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+            _f.Clock.Advance(TimeSpan.FromSeconds(15)); // 4 per minute
+        }
+
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+    }
+
+    [Fact]
+    public async Task FailedAuthorisation_IsLoggedAtMostOncePerMinutePerVm_WithASuppressedCount()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+
+        for (var i = 0; i < 3; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+        }
+
+        var first = Assert.Single(_f.TrackerLog.Entries);
+        Assert.Equal(LogLevel.Warning, first.Level);
+        Assert.Contains("node-1", first.Message, StringComparison.Ordinal);
+        Assert.Contains(vm.ToString(), first.Message, StringComparison.Ordinal);
+        Assert.Contains("cluster-a", first.Message, StringComparison.Ordinal);
+
+        _f.Clock.Advance(TimeSpan.FromMinutes(1));
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+
+        Assert.Equal(2, _f.TrackerLog.Entries.Count);
+        Assert.Contains("2 similar", _f.TrackerLog.Entries[1].Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(_f.AuthoriserLog.Entries, e => e.Level == LogLevel.Information); // success isn't logged per request
+    }
+
+    [Fact]
+    public async Task NoKey_EverAppearsInTheLogs()
+    {
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var old = _f.KeyFor(pool);
+        var current = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(60)).Value).Key.AuthKey;
+        var nearMiss = current[..^1] + (current[^1] == '0' ? '1' : '0');
+
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm);                       // previous key (Information)
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm);
+        for (var i = 0; i < 7; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", nearMiss), vm);              // failures, rate limit
+        }
+
+        await _f.SendAsync("{\"type\":\"capacity\",\"authKey\":" + JsonSerializer.Serialize(current) + ",\"bogus\":", vm); // invalid JSON
+        await _f.SendAsync("{\"type\":\"createVolume\",\"authKey\":" + JsonSerializer.Serialize(current) + ",\"name\":7}", vm); // invalid message
+
+        // An unreadable key file holding a key-like value.
+        var broken = AuthTestFixture.Pool("broken");
+        var brokenVm = _f.AddVm("node-2", broken);
+        Directory.CreateDirectory(_f.PoolPath(broken));
+        File.WriteAllText(PoolKeyFiles.PathFor(_f.PoolPath(broken)), "{ \"authKey\": \"" + current + "\" ");
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), brokenVm);
+
+        var logs = _f.AllLogMessages.ToList();
+        Assert.NotEmpty(logs);
+        foreach (var secret in new[] { old, current, nearMiss })
+        {
+            for (var i = 0; i + 8 <= secret.Length; i++)
+            {
+                var part = secret.Substring(i, 8);
+                Assert.DoesNotContain(logs, m => m.Contains(part, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+    }
+
+    [Fact]
+    public void KeysAreRedacted_WhenRequestsOrKeyRecordsAreFormatted()
+    {
+        var secret = PoolKeyFiles.NewKey();
+
+        Assert.DoesNotContain(secret, new CreateVolumeRequest { Name = "pvc-a", SizeBytes = 1, AuthKey = new AuthKey(secret) }.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, new AgentRequest(new HandshakeRequest { AuthKey = new AuthKey(secret) }).ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, new PoolKey(secret, DateTimeOffset.UnixEpoch, secret, DateTimeOffset.UnixEpoch).ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PoolChangedAfterAuthorisation_IsNotReady()
+    {
+        var a = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", a);
+        var pools = new CallerPools(_f.Inventory, _f.RootState, _f.Folders);
+
+        var result = pools.Resolve(new CallerContext(vm, AuthorisedPool: "cluster-b"));
+
+        Assert.Equal(ErrorCode.NotReady, Assert.IsType<ErrorResponse>(result.Value).Code);
+        Assert.IsType<CallerPool>(pools.Resolve(new CallerContext(vm, AuthorisedPool: "cluster-a")).Value);
+        await Task.CompletedTask;
+    }
+}
+
+public class KeyComparerTests
+{
+    [Theory]
+    [InlineData("0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", true)]
+    [InlineData("0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2b", false)]
+    [InlineData("0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", "0F3C2A9E-1B4D-4C5E-8F6A-7B8C9D0E1F2A", false)]
+    [InlineData("0f3c2a9e", "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", false)]
+    [InlineData("0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a-and-more", "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", false)]
+    [InlineData("", "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", false)]
+    [InlineData("é", "é", true)]
+    public void Matches_OnlyIdenticalUtf8(string presented, string expected, bool match)
+    {
+        Assert.Equal(match, KeyComparer.Matches(presented, expected));
+    }
+
+    [Fact]
+    public void Null_NeverMatches()
+    {
+        Assert.False(KeyComparer.Matches(null, "a"));
+        Assert.False(KeyComparer.Matches("a", null));
+        Assert.False(KeyComparer.Matches(null, null));
+    }
+}

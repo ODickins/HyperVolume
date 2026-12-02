@@ -26,6 +26,8 @@ public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoo
                 return Error(ErrorCode.NotReady, "The agent's inventory doesn't include this VM yet; retry shortly.");
             case PoolRefused refused:
                 return Error(ErrorCode.PoolRefused, refused.Message);
+            case PoolAssigned assigned when !caller.IsAuthorisedFor(assigned.Pool.Name):
+                return Error(ErrorCode.NotReady, "This VM's pool assignment changed during the request; retry.");
             case PoolAssigned assigned:
                 pool = assigned.Pool;
                 break;

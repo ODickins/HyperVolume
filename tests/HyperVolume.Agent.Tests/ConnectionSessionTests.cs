@@ -15,7 +15,7 @@ using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Tests;
 
-public class ConnectionSessionTests
+public sealed class ConnectionSessionTests : IDisposable
 {
     private static readonly Guid CallerVmId = Guid.Parse("11111111-2222-3333-4444-555555555555");
 
@@ -53,22 +53,26 @@ public class ConnectionSessionTests
         public override void SetLength(long value) => throw new NotSupportedException();
     }
 
-    private static ConnectionSession CreateSession(bool rootAvailable = true, ConnectionLimits? limits = null)
+    private readonly AuthTestFixture _fixture = new();
+    private readonly string _key;
+
+    public ConnectionSessionTests()
     {
-        var root = new FakeRootState(@"C:\ClusterStorage\Volume1\hypervolume", rootAvailable);
-        var folders = new PoolFolders(root, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>());
-        var handshake = new HandshakeHandler(root, new VolumeInventory(), folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
-        var hyperV = new FakeHyperVHost();
-        var leases = new LeaseStore(root, Opt.Of(new LeasesOptions()), new HostIdentity(), TimeProvider.System, new ListLogger<LeaseStore>());
-        var volumes = new VolumeRequestHandler(root, new VolumeInventory(), folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(),
-            new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), new VirtualDiskSizeCache(hyperV)), Opt.Of(new CapacityOptions()), TestCluster.Configured, TimeProvider.System, new ListLogger<VolumeRequestHandler>());
-        var pools = new PoolRequestHandler(new CallerPools(new VolumeInventory(), root, folders), new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), new VirtualDiskSizeCache(hyperV)),
-            leases, new VirtualDiskSizeCache(hyperV), new CheckpointInspector(hyperV), TimeProvider.System, new ListLogger<PoolRequestHandler>());
-        var dispatcher = new RequestDispatcher(handshake, volumes, pools, new ListLogger<RequestDispatcher>());
-        return new ConnectionSession(dispatcher, limits ?? ConnectionLimits.Default, new ListLogger<ConnectionSession>());
+        _fixture.AddVm(CallerVmId, "k8s-node-1", new PoolAssigned(AuthTestFixture.DefaultPool, PoolSource.Default));
+        _key = _fixture.KeyFor(AuthTestFixture.DefaultPool);
     }
 
-    private static async Task<List<JsonElement>> Converse(string input, ConnectionSession? session = null, bool hangAtEnd = false)
+    public void Dispose() => _fixture.Dispose();
+
+    private string Handshake => AuthTestFixture.WithKey("handshake", _key);
+
+    private ConnectionSession CreateSession(bool rootAvailable = true, ConnectionLimits? limits = null)
+    {
+        _fixture.RootState.Available = rootAvailable;
+        return _fixture.Session(limits);
+    }
+
+    private async Task<List<JsonElement>> Converse(string input, ConnectionSession? session = null, bool hangAtEnd = false)
     {
         var stream = new ScriptedDuplexStream(Encoding.UTF8.GetBytes(input), hangAtEnd);
 
@@ -84,7 +88,7 @@ public class ConnectionSessionTests
     [Fact]
     public async Task Handshake_ReturnsHostAndCallerDetails()
     {
-        var response = Assert.Single(await Converse("{\"type\":\"handshake\"}\n"));
+        var response = Assert.Single(await Converse(Handshake + "\n"));
 
         Assert.Equal("handshake", response.GetProperty("type").GetString());
         Assert.Equal(ProtocolInfo.Version, response.GetProperty("protocolVersion").GetInt32());
@@ -93,25 +97,76 @@ public class ConnectionSessionTests
         Assert.False(string.IsNullOrEmpty(response.GetProperty("hostFqdn").GetString()));
         Assert.Equal(CallerVmId, response.GetProperty("callerVmId").GetGuid());
         Assert.False(response.TryGetProperty("vhdRoot", out _));
-        Assert.False(response.GetProperty("inventoryReady").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, response.GetProperty("pool").ValueKind);
+        Assert.True(response.GetProperty("inventoryReady").GetBoolean());
+        Assert.Equal("_default", response.GetProperty("pool").GetProperty("name").GetString());
         Assert.True(response.GetProperty("vhdRootAvailable").GetBoolean());
         Assert.Equal(0, response.GetProperty("attachedDisks").GetArrayLength());
     }
 
     [Fact]
-    public async Task Handshake_ReportsRootUnavailable()
+    public async Task RootUnavailable_IsVhdRootUnavailable_NotUnauthorized_WithOrWithoutAKey()
     {
-        var response = Assert.Single(await Converse("{\"type\":\"handshake\"}\n", CreateSession(rootAvailable: false)));
+        var responses = await Converse(Handshake + "\n" + AuthTestFixture.WithKey("handshake", null) + "\n" + AuthTestFixture.WithKey("capacity", "wrong") + "\n",
+            CreateSession(rootAvailable: false));
 
-        Assert.False(response.GetProperty("vhdRootAvailable").GetBoolean());
+        Assert.Equal(3, responses.Count);
+        Assert.All(responses, r =>
+        {
+            Assert.Equal("error", r.GetProperty("type").GetString());
+            Assert.Equal("vhdRootUnavailable", r.GetProperty("code").GetString());
+        });
+        Assert.False(_fixture.Tracker.IsRateLimited(CallerVmId));
+    }
+
+    [Fact]
+    public async Task Ping_NeedsNoKey_AndReturnsOnlyVersionsAndAuthRequired()
+    {
+        var response = Assert.Single(await Converse("{\"type\":\"ping\"}\n"));
+
+        Assert.Equal("pong", response.GetProperty("type").GetString());
+        Assert.Equal(
+            ["type", "protocolVersion", "agentVersion", "authRequired"],
+            response.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(ProtocolInfo.Version, response.GetProperty("protocolVersion").GetInt32());
+        Assert.Equal(AgentInfo.Version, response.GetProperty("agentVersion").GetString());
+        Assert.True(response.GetProperty("authRequired").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Handshake_WithoutKey_IsUnauthorized_AndRevealsNothing()
+    {
+        var response = Assert.Single(await Converse(AuthTestFixture.WithKey("handshake", null) + "\n"));
+
+        Assert.Equal("unauthorized", response.GetProperty("type").GetString());
+        Assert.Equal("missingKey", response.GetProperty("reason").GetString());
+        Assert.Contains("hypervolume-auth", response.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("_default", response.GetRawText(), StringComparison.Ordinal);
+        Assert.False(response.TryGetProperty("callerVmId", out _));
+    }
+
+    [Fact]
+    public async Task RateLimitedConnection_IsClosedAfterThreeRateLimitedReplies_ButPingStillWorksBeforeThat()
+    {
+        var bad = AuthTestFixture.WithKey("capacity", "wrong") + "\n";
+        var input = string.Concat(Enumerable.Repeat(bad, 6))     // 6 failures → rate-limited
+            + bad + "{\"type\":\"ping\"}\n" + Handshake + "\n" + bad // 2 rate-limited, ping, then the 3rd
+            + Handshake + "\n";                                    // never answered: connection closed
+
+        var responses = await Converse(input);
+
+        Assert.Equal(10, responses.Count);
+        Assert.All(responses.Take(6), r => Assert.Equal("invalidKey", r.GetProperty("reason").GetString()));
+        Assert.Equal("rateLimited", responses[6].GetProperty("reason").GetString());
+        Assert.Equal("pong", responses[7].GetProperty("type").GetString());
+        Assert.Equal("rateLimited", responses[8].GetProperty("reason").GetString());
+        Assert.Equal("rateLimited", responses[9].GetProperty("reason").GetString());
     }
 
     [Fact]
     public async Task CallerVmId_ComesFromSocketNotFromMessage()
     {
         var response = Assert.Single(await Converse(
-            "{\"type\":\"handshake\",\"callerVmId\":\"99999999-9999-9999-9999-999999999999\",\"vmId\":\"99999999-9999-9999-9999-999999999999\"}\n"));
+            AuthTestFixture.WithKey("handshake", _key, ",\"callerVmId\":\"99999999-9999-9999-9999-999999999999\",\"vmId\":\"99999999-9999-9999-9999-999999999999\"") + "\n"));
 
         Assert.Equal(CallerVmId, response.GetProperty("callerVmId").GetGuid());
     }
@@ -119,7 +174,7 @@ public class ConnectionSessionTests
     [Fact]
     public async Task UnknownType_GetsErrorAndConnectionStaysOpen()
     {
-        var responses = await Converse("{\"type\":\"deleteEverything\"}\nnot json\n\n{\"type\":\"handshake\"}\n");
+        var responses = await Converse("{\"type\":\"deleteEverything\"}\nnot json\n\n" + Handshake + "\n");
 
         Assert.Equal(3, responses.Count);
         Assert.Equal("unknownType", responses[0].GetProperty("code").GetString());
@@ -133,7 +188,7 @@ public class ConnectionSessionTests
     {
         var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromSeconds(30), MaxMessageBytes: 64));
 
-        var responses = await Converse(new string('x', 200) + "\n{\"type\":\"handshake\"}\n", session);
+        var responses = await Converse(new string('x', 200) + "\n" + Handshake + "\n", session);
 
         var only = Assert.Single(responses);
         Assert.Equal("messageTooLarge", only.GetProperty("code").GetString());
@@ -144,7 +199,7 @@ public class ConnectionSessionTests
     {
         var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromMilliseconds(200), ProtocolInfo.MaxMessageBytes));
 
-        var run = Converse("{\"type\":\"handshake\"}\n", session, hangAtEnd: true);
+        var run = Converse(Handshake + "\n", session, hangAtEnd: true);
 
         Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))));
         Assert.Single(await run);
@@ -153,6 +208,6 @@ public class ConnectionSessionTests
     [Fact]
     public async Task WindowsLineEndings_AreAccepted()
     {
-        Assert.Single(await Converse("{\"type\":\"handshake\"}\r\n"));
+        Assert.Single(await Converse(Handshake + "\r\n"));
     }
 }

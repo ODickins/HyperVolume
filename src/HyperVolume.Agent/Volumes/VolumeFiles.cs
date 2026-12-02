@@ -67,6 +67,21 @@ public static class VolumeFiles
 
     public static readonly IReadOnlyList<string> ReservedFolders = [ConfigFolder, HostsFolder];
 
+    /// <summary>The pool's key file (see <c>Auth.PoolKeyFiles</c>).</summary>
+    public const string PoolKeyFileName = "_pool.json";
+
+    /// <summary>The cross-host quota lock (see <c>Pools.PoolQuotaLock</c>).</summary>
+    public const string QuotaLockFileName = "_quota.lock";
+
+    /// <summary>
+    /// HyperVolume's own files in a pool folder: never volumes, leases, orphans or usage, never listed or warned about.
+    /// Volume names can't start with <c>_</c> anyway; this makes the rule explicit wherever a pool folder is scanned.
+    /// </summary>
+    public static readonly IReadOnlyList<string> ReservedFiles = [PoolKeyFileName, QuotaLockFileName];
+
+    public static bool IsReservedFile(string fileName) =>
+        ReservedFiles.Any(r => string.Equals(r, fileName, StringComparison.OrdinalIgnoreCase));
+
     public static bool IsReservedFolder(string folderName) =>
         ReservedFolders.Any(r => string.Equals(r, folderName, StringComparison.OrdinalIgnoreCase));
 

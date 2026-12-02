@@ -55,7 +55,7 @@ public sealed class PoolCapacity(IDiskSpaceProbe diskSpace, IOptionsMonitor<Capa
         long fileBytes = 0;
         foreach (var file in new DirectoryInfo(poolPath).EnumerateFiles("*" + VolumeFiles.DiskExtension))
         {
-            if (VolumeFiles.Parse(file.Name) is not { Kind: VolumeFileKind.Disk, Name: not null })
+            if (VolumeFiles.IsReservedFile(file.Name) || VolumeFiles.Parse(file.Name) is not { Kind: VolumeFileKind.Disk, Name: not null })
             {
                 continue;
             }

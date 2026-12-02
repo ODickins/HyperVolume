@@ -25,6 +25,9 @@ public sealed class AgentRequestJsonConverter : JsonConverter<AgentRequest>
     {
         switch (value)
         {
+            case PingRequest ping:
+                JsonSerializer.Serialize(writer, ping, ProtocolJsonContext.Default.PingRequest);
+                break;
             case HandshakeRequest handshake:
                 JsonSerializer.Serialize(writer, handshake, ProtocolJsonContext.Default.HandshakeRequest);
                 break;
@@ -100,6 +103,12 @@ public sealed class AgentResponseJsonConverter : JsonConverter<AgentResponse>
                 break;
             case VolumeListResponse list:
                 JsonSerializer.Serialize(writer, list, ProtocolJsonContext.Default.VolumeListResponse);
+                break;
+            case PongResponse pong:
+                JsonSerializer.Serialize(writer, pong, ProtocolJsonContext.Default.PongResponse);
+                break;
+            case UnauthorizedResponse unauthorized:
+                JsonSerializer.Serialize(writer, unauthorized, ProtocolJsonContext.Default.UnauthorizedResponse);
                 break;
             case ErrorResponse error:
                 JsonSerializer.Serialize(writer, error, ProtocolJsonContext.Default.ErrorResponse);

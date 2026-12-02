@@ -158,7 +158,7 @@ public sealed class StorageIdTests : IDisposable
         var marker = new StorageMarker(Guid.NewGuid(), Now, "hv01");
         var rootState = new FakeRootState(Root) { Marker = marker };
         var config = new FakeClusterConfig();
-        var handler = new HandshakeHandler(rootState, new VolumeInventory(), new PoolFolders(rootState, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>()),
+        var handler = new HandshakeHandler(rootState, new VolumeInventory(), new PoolFolders(rootState, new PlainPoolFolderCreator(), TestKeys.Store(), new ListLogger<PoolFolders>()),
             new HostIdentity(), config, new FakeHostSync());
 
         var response = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid())).Value);
@@ -183,7 +183,7 @@ public sealed class StorageIdTests : IDisposable
         {
             Current = new HostSyncFindings([new HostConfigHash("HV02", "beef")], [new HostStorageId("HV03", Guid.Parse("11111111-2222-3333-4444-555555555555"))]),
         };
-        var handler = new HandshakeHandler(rootState, new VolumeInventory(), new PoolFolders(rootState, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>()),
+        var handler = new HandshakeHandler(rootState, new VolumeInventory(), new PoolFolders(rootState, new PlainPoolFolderCreator(), TestKeys.Store(), new ListLogger<PoolFolders>()),
             new HostIdentity(), new FakeClusterConfig(), sync);
 
         var response = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid())).Value);

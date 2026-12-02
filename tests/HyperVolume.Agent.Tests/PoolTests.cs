@@ -168,7 +168,7 @@ public sealed class PoolFoldersTests : IDisposable
 
     public void Dispose() => _root.Dispose();
 
-    private PoolFolders Folders(bool available) => new(new FakeRootState(_root.Path, available), _creator, _log);
+    private PoolFolders Folders(bool available) => new(new FakeRootState(_root.Path, available), _creator, TestKeys.Store(), _log);
 
     [Fact]
     public void Created_OnFirstUse_WhenRootAvailableAndMarked()

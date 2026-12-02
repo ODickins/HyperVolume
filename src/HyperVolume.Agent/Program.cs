@@ -1,5 +1,8 @@
+using System.Security.Principal;
+using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Hosting;
+using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
 
 if (args is [var command, ..])
@@ -21,6 +24,23 @@ if (args is [var command, ..])
         var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
         await using var log = LoggingSetup.CreateLogger(logging, writeToConsole: false);
         return StorageCommand.Run(args[1..], settingsPath, Environment.MachineName, TimeProvider.System, log, Console.Out, Console.Error);
+    }
+
+    if (string.Equals(command, AuthCommand.Name, StringComparison.OrdinalIgnoreCase))
+    {
+        var settingsPath = SettingsPaths.SettingsFile;
+        var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
+        await using var log = LoggingSetup.CreateLogger(logging, writeToConsole: false);
+        return AuthCommand.Run(args[1..], new AuthCommandContext(
+            settingsPath,
+            Environment.MachineName,
+            TimeProvider.System,
+            () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
+            new RestrictedPoolFolderCreator(),
+            new WindowsPoolKeyAclVerifier(),
+            log,
+            Console.Out,
+            Console.Error));
     }
 }
 

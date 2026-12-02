@@ -114,7 +114,10 @@ public sealed class CheckpointInspector(IHyperVHost hyperV)
         IEnumerable<string> files;
         try
         {
-            files = Directory.EnumerateFiles(poolPath).Where(CheckpointFiles.IsCheckpointDiskPath).ToList();
+            files = Directory.EnumerateFiles(poolPath)
+                .Where(f => !VolumeFiles.IsReservedFile(Path.GetFileName(f)))
+                .Where(CheckpointFiles.IsCheckpointDiskPath)
+                .ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

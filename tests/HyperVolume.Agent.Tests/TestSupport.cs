@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
@@ -444,4 +445,28 @@ public sealed class FakeHostSync : IHostSyncState
 public static class TestCluster
 {
     public static FakeClusterConfig Configured => new();
+}
+
+/// <summary>ACL check under test control (the real one needs Windows ACLs).</summary>
+public sealed class FakeAclVerifier : IPoolKeyAclVerifier
+{
+    public PoolKeyAclResult Result { get; set; } = new PoolKeyAclRestricted();
+
+    public List<string> Checked { get; } = [];
+
+    public PoolKeyAclResult Verify(string path)
+    {
+        Checked.Add(path);
+        return Result;
+    }
+}
+
+public static class TestKeys
+{
+    public static PoolKeyStore Store(TimeProvider? timeProvider = null, ILogger<PoolKeyStore>? logger = null, IPoolKeyAclVerifier? acl = null) =>
+        new(acl ?? new FakeAclVerifier(), timeProvider ?? TimeProvider.System, logger ?? new ListLogger<PoolKeyStore>());
+
+    /// <summary>The key in a pool folder's <c>_pool.json</c> (which must exist and be valid).</summary>
+    public static string KeyIn(string poolPath) =>
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key.AuthKey;
 }

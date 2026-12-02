@@ -39,7 +39,7 @@ public sealed class CheckpointTests : IDisposable
         Directory.CreateDirectory(_root.Combine(DefaultPool));
         _rootState = new FakeRootState(_root.Path);
         _leases = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity(), _time, new ListLogger<LeaseStore>());
-        _poolFolders = new PoolFolders(_rootState, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>());
+        _poolFolders = new PoolFolders(_rootState, new PlainPoolFolderCreator(), TestKeys.Store(), new ListLogger<PoolFolders>());
         var capacityOptions = new CapacityOptions();
         var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(capacityOptions), new VirtualDiskSizeCache(_hyperV));
         _handler = new VolumeRequestHandler(

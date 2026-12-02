@@ -1,9 +1,17 @@
+using HyperVolume.Agent.Auth;
+using HyperVolume.Agent.Hosting;
+using HyperVolume.Agent.Pools;
 using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Handlers;
 
-/// <summary>Turns one request line into exactly one response. Never throws (except on shutdown cancellation).</summary>
-public sealed class RequestDispatcher(HandshakeHandler handshake, VolumeRequestHandler volumes, PoolRequestHandler pools, ILogger<RequestDispatcher> logger)
+/// <summary>
+/// Turns one request line into exactly one response. Never throws (except on shutdown cancellation). Every request
+/// except <c>ping</c> goes through <see cref="RequestAuthoriser"/> first (VM identity → pool, and that pool's key).
+/// </summary>
+public sealed class RequestDispatcher(
+    RequestAuthoriser authoriser,
+    HandshakeHandler handshake, VolumeRequestHandler volumes, PoolRequestHandler pools, ILogger<RequestDispatcher> logger)
 {
     public Task<AgentResponse> DispatchAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
         ProtocolCodec.DecodeRequest(line) switch
@@ -16,8 +24,33 @@ public sealed class RequestDispatcher(HandshakeHandler handshake, VolumeRequestH
     {
         try
         {
+            if (request.Value is PingRequest)
+            {
+                return new PongResponse { AgentVersion = AgentInfo.Version };
+            }
+
+            var key = (request.Value as IAuthenticatedRequest)?.AuthKey;
+            switch (authoriser.Authorise(key, caller.VmId).Value)
+            {
+                case Authorised authorised:
+                    caller = caller with { AuthorisedPool = authorised.Pool.Name };
+                    break;
+                case PoolRefused refused:
+                    // No pool: the existing refusal (handshakeRefused for a handshake, poolRefused otherwise).
+                    return request.Value is HandshakeRequest refusedHandshake
+                        ? handshake.Handle(refusedHandshake, caller)
+                        : new ErrorResponse { Code = ErrorCode.PoolRefused, Message = refused.Message };
+                case ErrorResponse error:
+                    return error;
+                case UnauthorizedResponse unauthorized:
+                    return unauthorized;
+                default:
+                    return new ErrorResponse { Code = ErrorCode.InternalError, Message = "Unexpected authorisation result." };
+            }
+
             return request switch
             {
+                PingRequest => new PongResponse { AgentVersion = AgentInfo.Version },
                 HandshakeRequest handshakeRequest => handshake.Handle(handshakeRequest, caller),
                 CreateVolumeRequest create => await volumes.CreateAsync(create, caller, cancellationToken).ConfigureAwait(false),
                 AttachVolumeRequest attach => await volumes.AttachAsync(attach, caller, cancellationToken).ConfigureAwait(false),

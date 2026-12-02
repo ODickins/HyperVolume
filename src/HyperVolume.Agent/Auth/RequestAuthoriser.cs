@@ -1,0 +1,129 @@
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Reconciliation;
+using HyperVolume.Agent.Storage;
+using HyperVolume.Protocol;
+
+namespace HyperVolume.Agent.Auth;
+
+/// <summary>The request carries the caller's pool's key (current, or previous during its grace period).</summary>
+public sealed record Authorised(PoolInfo Pool);
+
+/// <summary>
+/// The second factor of every request except <c>ping</c>. VM identity (from the socket) decides the pool; the request
+/// must carry <b>that</b> pool's key. In order:
+/// rate limit → caller's pool from the inventory (<c>notReady</c> if unknown; a refused VM gets the existing refusal) →
+/// VHDX root available (<c>vhdRootUnavailable</c>, never <c>unauthorized</c>) → pool folder ensured → pool key file
+/// (<c>poolKeyUnavailable</c>) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>).
+/// A key from one pool never authorises anything in another. Never logs a key.
+/// </summary>
+public sealed class RequestAuthoriser(
+    IVolumeInventory inventory,
+    IVhdRootState vhdRoot,
+    PoolFolders poolFolders,
+    PoolKeyStore keys,
+    AuthFailureTracker failures,
+    TimeProvider timeProvider,
+    ILogger<RequestAuthoriser> logger)
+{
+    public const string SecretName = "hypervolume-auth";
+
+    private readonly HashSet<(Guid VmId, string Pool, DateTimeOffset Expires)> _previousKeyLogged = [];
+    private readonly Lock _lock = new();
+
+    public AuthorisationResult Authorise(AuthKey? presented, Guid callerVmId)
+    {
+        if (failures.IsRateLimited(callerVmId))
+        {
+            return Unauthorized(UnauthorizedReason.RateLimited,
+                "Too many failed authorisations from this VM; requests are refused for a minute.");
+        }
+
+        var vm = inventory.Current?.Vms.GetValueOrDefault(callerVmId);
+        PoolInfo pool;
+        switch (vm?.Assignment.Value)
+        {
+            case null:
+                return Error(ErrorCode.NotReady, "The agent's inventory doesn't include this VM yet; retry shortly.");
+            case PoolRefused refused:
+                return refused;
+            case PoolAssigned assigned:
+                pool = assigned.Pool;
+                break;
+            default:
+                return Error(ErrorCode.InternalError, "Unexpected pool assignment.");
+        }
+
+        if (vhdRoot.RequireAvailable().Value is VhdRootUnavailable unavailable)
+        {
+            return unavailable.ToProtocolError().ToResponse();
+        }
+
+        string poolPath;
+        switch (poolFolders.Ensure(pool).Value)
+        {
+            case PoolFolderReady ready:
+                poolPath = ready.Path;
+                break;
+            case PoolFolderUnavailable folderUnavailable:
+                return Error(ErrorCode.VhdRootUnavailable, folderUnavailable.Reason);
+            default:
+                return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
+        }
+
+        if (keys.Get(poolPath, pool.Name).Value is not PoolKeyFound { Key: var key })
+        {
+            return Error(ErrorCode.PoolKeyUnavailable,
+                "This VM's pool key can't be read on the Hyper-V host right now; retry. If it persists, an administrator must check the agent log.");
+        }
+
+        if (presented is null || string.IsNullOrEmpty(presented.Value))
+        {
+            return Fail(UnauthorizedReason.MissingKey, callerVmId, vm.VmName, pool.Name);
+        }
+
+        if (KeyComparer.Matches(presented.Value, key.AuthKey))
+        {
+            return new Authorised(pool);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        if (key.PreviousInGrace(now) && KeyComparer.Matches(presented.Value, key.PreviousAuthKey))
+        {
+            LogPreviousKeyUse(callerVmId, vm.VmName, pool.Name, key.PreviousAuthKeyExpiresUtc!.Value);
+            return new Authorised(pool);
+        }
+
+        return Fail(UnauthorizedReason.InvalidKey, callerVmId, vm.VmName, pool.Name);
+    }
+
+    private UnauthorizedResponse Fail(UnauthorizedReason reason, Guid vmId, string vmName, string pool)
+    {
+        failures.RecordFailure(vmId, vmName, pool, reason);
+        return Unauthorized(reason, reason == UnauthorizedReason.MissingKey
+            ? $"The request has no authKey. Send this node's pool key from the Kubernetes Secret '{SecretName}' (key authKey)."
+            : $"The authKey is not valid for this node. Check the Kubernetes Secret '{SecretName}' (key authKey) of this node's cluster against 'HyperVolume.Agent.exe auth show-key' on the Hyper-V host.");
+    }
+
+    private void LogPreviousKeyUse(Guid vmId, string vmName, string pool, DateTimeOffset expires)
+    {
+        lock (_lock)
+        {
+            var now = timeProvider.GetUtcNow();
+            _previousKeyLogged.RemoveWhere(e => e.Expires <= now);
+            if (!_previousKeyLogged.Add((vmId, pool, expires)))
+            {
+                return;
+            }
+        }
+
+        logger.LogInformation(
+            "VM {VmName} ({VmId}) in pool {Pool} authenticated with the pool's previous key, accepted until {Expires:u}. Update the {Secret} Secret its CSI pods use.",
+            vmName, vmId, pool, expires, SecretName);
+    }
+
+    private static UnauthorizedResponse Unauthorized(UnauthorizedReason reason, string message) => new() { Reason = reason, Message = message };
+
+    private static ErrorResponse Error(ErrorCode code, string message) => new() { Code = code, Message = message };
+}
+
+public union AuthorisationResult(Authorised, PoolRefused, ErrorResponse, UnauthorizedResponse);

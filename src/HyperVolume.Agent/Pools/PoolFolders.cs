@@ -1,5 +1,6 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
+using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Volumes;
 
@@ -43,7 +44,7 @@ public sealed class RestrictedPoolFolderCreator : IPoolFolderCreator
 /// Creates pool folders on first use, and only while the VHDX root is available: when a CSV is offline its path
 /// under <c>C:\ClusterStorage</c> can resolve to the system drive, so nothing is ever created there blind.
 /// </summary>
-public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creator, ILogger<PoolFolders> logger)
+public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creator, PoolKeyStore keys, ILogger<PoolFolders> logger)
 {
     /// <summary>Path of the pool's folder, or null when no VHDX root is configured. Doesn't check or create anything.</summary>
     public string? PathFor(PoolInfo pool) => vhdRoot.Path is { } root ? VolumeFiles.PoolPath(root, pool.Name) : null;
@@ -61,6 +62,12 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
         {
             if (Directory.Exists(path))
             {
+                // A pool folder without a key file (created by an older agent, or by hand) gets one on first use.
+                if (!File.Exists(PoolKeyFiles.PathFor(path)))
+                {
+                    keys.Ensure(path, pool.Name);
+                }
+
                 return new PoolFolderReady(path, Created: false);
             }
 
@@ -72,6 +79,10 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
 
             creator.Create(path);
             logger.LogInformation("Created pool folder {PoolFolder} for pool {Pool}", path, pool.Name);
+
+            // The pool's key is created with its folder (exclusively: a racing agent's key wins). It inherits the
+            // folder's SYSTEM + Administrators ACL.
+            keys.Ensure(path, pool.Name);
             return new PoolFolderReady(path, Created: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

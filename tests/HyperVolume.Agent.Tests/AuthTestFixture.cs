@@ -1,0 +1,124 @@
+using System.Text;
+using System.Text.Json;
+using HyperVolume.Agent.Auth;
+using HyperVolume.Agent.Checkpoints;
+using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Handlers;
+using HyperVolume.Agent.HyperV;
+using HyperVolume.Agent.Hosting;
+using HyperVolume.Agent.Leases;
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Reconciliation;
+using HyperVolume.Agent.Sockets;
+using HyperVolume.Agent.Storage;
+using HyperVolume.Agent.Volumes;
+using HyperVolume.Protocol;
+
+namespace HyperVolume.Agent.Tests;
+
+/// <summary>
+/// A whole request path (session → dispatcher → authoriser → handlers) over a real temp VHDX root with a marker, an
+/// inventory under test control, a manual clock and captured logs.
+/// </summary>
+public sealed class AuthTestFixture : IDisposable
+{
+    private readonly TempDirectory _temp = new();
+    private readonly Dictionary<Guid, VmSnapshot> _vms = [];
+
+    public AuthTestFixture()
+    {
+        Root = _temp.Path;
+        File.WriteAllText(VhdRootMarker.PathFor(Root), "");
+        RootState = new FakeRootState(Root);
+        Keys = new PoolKeyStore(Acl, Clock, KeyLog);
+        Folders = new PoolFolders(RootState, new PlainPoolFolderCreator(), Keys, new ListLogger<PoolFolders>());
+        Tracker = new AuthFailureTracker(Clock, TrackerLog);
+        Authoriser = new RequestAuthoriser(Inventory, RootState, Folders, Keys, Tracker, Clock, AuthoriserLog);
+
+        var hyperV = new FakeHyperVHost();
+        var leases = new LeaseStore(RootState, Opt.Of(new LeasesOptions()), new HostIdentity(), Clock, new ListLogger<LeaseStore>());
+        var sizes = new VirtualDiskSizeCache(hyperV);
+        var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), sizes);
+        var handshake = new HandshakeHandler(RootState, Inventory, Folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
+        var volumes = new VolumeRequestHandler(RootState, Inventory, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(),
+            capacity, Opt.Of(new CapacityOptions()), TestCluster.Configured, Clock, new ListLogger<VolumeRequestHandler>());
+        var pools = new PoolRequestHandler(new CallerPools(Inventory, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), Clock, new ListLogger<PoolRequestHandler>());
+        Dispatcher = new RequestDispatcher(Authoriser, handshake, volumes, pools, DispatcherLog);
+    }
+
+    public string Root { get; }
+
+    public ManualTimeProvider Clock { get; } = ManualTimeProvider.AtDefaultStart();
+
+    public FakeRootState RootState { get; }
+
+    public FakeAclVerifier Acl { get; } = new();
+
+    public VolumeInventory Inventory { get; } = new();
+
+    public ListLogger<PoolKeyStore> KeyLog { get; } = new();
+
+    public ListLogger<AuthFailureTracker> TrackerLog { get; } = new();
+
+    public ListLogger<RequestAuthoriser> AuthoriserLog { get; } = new();
+
+    public ListLogger<RequestDispatcher> DispatcherLog { get; } = new();
+
+    public ListLogger<ConnectionSession> SessionLog { get; } = new();
+
+    public PoolKeyStore Keys { get; }
+
+    public PoolFolders Folders { get; }
+
+    public AuthFailureTracker Tracker { get; }
+
+    public RequestAuthoriser Authoriser { get; }
+
+    public RequestDispatcher Dispatcher { get; }
+
+    public static PoolInfo Pool(string name) => new(name, IsDefault: false, QuotaGB: null);
+
+    public static PoolInfo DefaultPool => PoolInfo.Default(null);
+
+    public string PoolPath(PoolInfo pool) => VolumeFiles.PoolPath(Root, pool.Name);
+
+    /// <summary>Adds a running VM in <paramref name="pool"/> to the inventory and returns its ID.</summary>
+    public Guid AddVm(string name, PoolInfo pool)
+    {
+        var id = Guid.NewGuid();
+        AddVm(id, name, new PoolAssigned(pool, PoolSource.Tag));
+        return id;
+    }
+
+    public void AddVm(Guid id, string name, PoolAssignment assignment)
+    {
+        _vms[id] = new VmSnapshot(id, name, VmState.Running, assignment, new ScsiSlotUsage(1, 0), VmCheckpoints.None);
+        Inventory.Publish(new VolumeInventorySnapshot(Clock.GetUtcNow(), Root, [], new Dictionary<string, PoolUsage>(), new Dictionary<Guid, VmSnapshot>(_vms)));
+    }
+
+    /// <summary>The pool's current key, creating its folder and key file first if needed.</summary>
+    public string KeyFor(PoolInfo pool)
+    {
+        Assert.IsType<PoolFolderReady>(Folders.Ensure(pool).Value);
+        return TestKeys.KeyIn(PoolPath(pool));
+    }
+
+    public ConnectionSession Session(ConnectionLimits? limits = null) => new(Dispatcher, limits ?? ConnectionLimits.Default, SessionLog);
+
+    /// <summary>Sends one line through the dispatcher (no session) and decodes the response.</summary>
+    public async Task<AgentResponse> SendAsync(string json, Guid vmId) =>
+        await Dispatcher.DispatchAsync(Encoding.UTF8.GetBytes(json), new CallerContext(vmId), CancellationToken.None);
+
+    /// <summary>All captured agent log messages.</summary>
+    public IEnumerable<string> AllLogMessages =>
+        new[] { KeyLog.Entries, TrackerLog.Entries, AuthoriserLog.Entries, DispatcherLog.Entries, SessionLog.Entries }
+            .SelectMany(e => e)
+            .Select(e => e.Message);
+
+    public static string WithKey(string type, string? key, string extra = "") =>
+        key is null
+            ? $$"""{"type":"{{type}}"{{extra}}}"""
+            : $$"""{"type":"{{type}}","authKey":{{JsonSerializer.Serialize(key)}}{{extra}}}""";
+
+    public void Dispose() => _temp.Dispose();
+}

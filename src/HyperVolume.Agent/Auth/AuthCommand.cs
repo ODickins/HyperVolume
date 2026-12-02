@@ -1,0 +1,346 @@
+using System.Globalization;
+using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Storage;
+using HyperVolume.Agent.Volumes;
+using ILogger = Serilog.ILogger;
+
+namespace HyperVolume.Agent.Auth;
+
+/// <summary>Everything <see cref="AuthCommand"/> needs from the machine, so tests can supply fakes.</summary>
+/// <param name="IsElevated">True when running as an Administrator (elevated).</param>
+/// <param name="FolderCreator">Creates a pool folder with its restricted ACL.</param>
+/// <param name="Acl">Checks a new key file's ACL.</param>
+/// <param name="Log">Audit log (the agent's log file). Never given a key.</param>
+public sealed record AuthCommandContext(
+    string SettingsPath,
+    string HostName,
+    TimeProvider TimeProvider,
+    Func<bool> IsElevated,
+    IPoolFolderCreator FolderCreator,
+    IPoolKeyAclVerifier Acl,
+    ILogger Log,
+    TextWriter Output,
+    TextWriter Error);
+
+/// <summary>
+/// <c>HyperVolume.Agent.exe auth init|show-key|rotate-key|list</c>: the per-pool keys in <c>&lt;pool folder&gt;\_pool.json</c>.
+/// <c>--pool &lt;name&gt;</c> is optional (omitted = the default pool, <c>_default</c>) and goes through pool name
+/// normalisation. Every verb needs elevation and an available VHDX root (from the local agent.json).
+/// Exit 0 ok, 1 failure, 2 usage (including rotate-key without <c>--confirm</c>).
+/// </summary>
+public static class AuthCommand
+{
+    public const string Name = "auth";
+    public const string Init = "init";
+    public const string ShowKey = "show-key";
+    public const string RotateKey = "rotate-key";
+    public const string List = "list";
+
+    public const string PoolFlag = "--pool";
+    public const string ConfirmFlag = "--confirm";
+    public const string GraceFlag = "--grace-minutes";
+
+    public const int DefaultGraceMinutes = 60;
+    public const int MaxGraceMinutes = 7 * 24 * 60;
+
+    public const int ExitSuccess = 0;
+    public const int ExitFailure = 1;
+    public const int ExitUsage = 2;
+
+    private sealed record Options(string Verb, string? Pool, bool Confirm, int GraceMinutes);
+
+    /// <param name="args">Arguments after <c>auth</c>.</param>
+    public static int Run(IReadOnlyList<string> args, AuthCommandContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var error = context.Error;
+        if (Parse(args) is not { } options)
+        {
+            WriteUsage(error);
+            return ExitUsage;
+        }
+
+        if (options.Verb == RotateKey && !options.Confirm)
+        {
+            error.WriteLine($"Refused: rotate-key needs {ConfirmFlag}.");
+            error.WriteLine("A new key must be put into the pool's Kubernetes Secret before the grace period ends, or that cluster's CSI pods are refused.");
+            return ExitUsage;
+        }
+
+        if (!context.IsElevated())
+        {
+            error.WriteLine("The auth commands must run elevated (as an Administrator).");
+            return ExitFailure;
+        }
+
+        if (RequireRoot(context) is not { } root)
+        {
+            return ExitFailure;
+        }
+
+        if (options.Verb == List)
+        {
+            return RunList(root, context);
+        }
+
+        string pool;
+        switch (options.Pool is null ? new ValidPoolName(PoolNames.DefaultFolder) : PoolNames.Normalise(options.Pool).Value)
+        {
+            case ValidPoolName valid:
+                pool = valid.Name;
+                break;
+            case InvalidPoolName invalid:
+                error.WriteLine($"'{options.Pool}' is not a valid pool name: {invalid.Reason}.");
+                return ExitUsage;
+            default:
+                return ExitFailure;
+        }
+
+        var poolPath = VolumeFiles.PoolPath(root, pool);
+        return options.Verb switch
+        {
+            Init => RunInit(pool, poolPath, context),
+            ShowKey => RunShowKey(pool, poolPath, context),
+            _ => RunRotate(pool, poolPath, TimeSpan.FromMinutes(options.GraceMinutes), context),
+        };
+    }
+
+    private static int RunInit(string pool, string poolPath, AuthCommandContext context)
+    {
+        if (!Directory.Exists(poolPath))
+        {
+            try
+            {
+                context.FolderCreator.Create(poolPath);
+                context.Log.Information("Created pool folder {PoolFolder} for pool {Pool} ('auth init' on {Host})", poolPath, pool, context.HostName);
+                context.Output.WriteLine($"Created pool folder {poolPath}.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                context.Error.WriteLine($"Cannot create the pool folder '{poolPath}': {ex.Message}");
+                return ExitFailure;
+            }
+        }
+
+        switch (PoolKeyFiles.Create(poolPath, context.TimeProvider.GetUtcNow()).Value)
+        {
+            case PoolKeyFound { Created: true, Key: var key }:
+                var path = PoolKeyFiles.PathFor(poolPath);
+                context.Log.Information("Created the key file {Path} for pool {Pool} ('auth init' on {Host})", path, pool, context.HostName);
+                context.Output.WriteLine($"Pool {pool}: key created {Format(key.AuthKeyCreatedUtc)}.");
+                CheckAcl(path, pool, context);
+                context.Output.WriteLine($"Run 'HyperVolume.Agent.exe auth show-key{PoolArgument(pool)}' to put it into the cluster's Secret.");
+                return ExitSuccess;
+            case PoolKeyFound { Key: var key }:
+                context.Output.WriteLine($"Pool {pool} already has a key (created {Format(key.AuthKeyCreatedUtc)}); nothing changed.");
+                return ExitSuccess;
+            case PoolKeyUnreadable unreadable:
+                context.Error.WriteLine($"Pool {pool}: the key file is unreadable ({unreadable.Reason}). It is never replaced automatically: fix or remove it by hand.");
+                return ExitFailure;
+            case PoolKeyBusy busy:
+                context.Error.WriteLine($"Pool {pool}: {busy.Reason}. Try again.");
+                return ExitFailure;
+            default:
+                context.Error.WriteLine($"Pool {pool}: the pool folder '{poolPath}' is missing.");
+                return ExitFailure;
+        }
+    }
+
+    private static int RunShowKey(string pool, string poolPath, AuthCommandContext context)
+    {
+        switch (PoolKeyFiles.Read(poolPath).Value)
+        {
+            case PoolKeyFound { Key: var key }:
+                var output = context.Output;
+                output.WriteLine($"Pool:     {pool}");
+                output.WriteLine($"Key:      {key.AuthKey}");
+                output.WriteLine($"Created:  {Format(key.AuthKeyCreatedUtc)}");
+                WriteSecretExample(output, key.AuthKey);
+                return ExitSuccess;
+            case PoolKeyMissing:
+                context.Error.WriteLine($"Pool {pool} has no key yet. Run 'HyperVolume.Agent.exe auth init{PoolArgument(pool)}'.");
+                return ExitFailure;
+            case PoolKeyUnreadable unreadable:
+                context.Error.WriteLine($"Pool {pool}: the key file is unreadable ({unreadable.Reason}).");
+                return ExitFailure;
+            case PoolKeyBusy busy:
+                context.Error.WriteLine($"Pool {pool}: {busy.Reason}. Try again.");
+                return ExitFailure;
+            default:
+                return ExitFailure;
+        }
+    }
+
+    private static int RunRotate(string pool, string poolPath, TimeSpan grace, AuthCommandContext context)
+    {
+        var now = context.TimeProvider.GetUtcNow();
+        switch (PoolKeyFiles.Rotate(poolPath, now, grace).Value)
+        {
+            case PoolKeyFound { Key: var key }:
+                context.Log.Warning(
+                    "Key of pool {Pool} rotated by 'auth rotate-key' on {Host}; the previous key is accepted until {Expires:u}",
+                    pool, context.HostName, now + grace);
+                var output = context.Output;
+                output.WriteLine($"Pool {pool}: new key created {Format(key.AuthKeyCreatedUtc)}.");
+                output.WriteLine($"The previous key is accepted until {Format(now + grace)} ({grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes); update the cluster's Secret before then.");
+                output.WriteLine($"Key:      {key.AuthKey}");
+                WriteSecretExample(output, key.AuthKey, replace: true);
+                return ExitSuccess;
+            case PoolKeyMissing:
+                context.Error.WriteLine($"Pool {pool} has no key to rotate. Run 'HyperVolume.Agent.exe auth init{PoolArgument(pool)}'.");
+                return ExitFailure;
+            case PoolKeyUnreadable unreadable:
+                context.Error.WriteLine($"Pool {pool}: the key file is unreadable ({unreadable.Reason}). Nothing changed; fix or remove it by hand.");
+                return ExitFailure;
+            case PoolKeyBusy busy:
+                context.Error.WriteLine($"Pool {pool}: {busy.Reason}. Nothing changed; try again.");
+                return ExitFailure;
+            default:
+                return ExitFailure;
+        }
+    }
+
+    private static int RunList(string root, AuthCommandContext context)
+    {
+        var now = context.TimeProvider.GetUtcNow();
+        var pools = Directory.EnumerateDirectories(root)
+            .Select(d => VolumeFiles.PoolFolderOrNull(Path.GetFileName(d)))
+            .OfType<string>()
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        if (pools.Count == 0)
+        {
+            context.Output.WriteLine("No pool folders yet.");
+            return ExitSuccess;
+        }
+
+        foreach (var pool in pools)
+        {
+            var status = PoolKeyFiles.Read(VolumeFiles.PoolPath(root, pool)).Value switch
+            {
+                PoolKeyFound { Key: var key } => $"key created {Format(key.AuthKeyCreatedUtc)}; "
+                    + (key.PreviousInGrace(now) ? $"previous key in grace until {Format(key.PreviousAuthKeyExpiresUtc!.Value)}" : "no previous key in grace"),
+                PoolKeyMissing => "no key (created on first use, or run 'auth init')",
+                PoolKeyUnreadable unreadable => $"UNREADABLE: {unreadable.Reason}",
+                PoolKeyBusy busy => $"busy: {busy.Reason}",
+                _ => "unknown",
+            };
+            context.Output.WriteLine($"{pool,-24} {status}");
+        }
+
+        return ExitSuccess;
+    }
+
+    private static void CheckAcl(string path, string pool, AuthCommandContext context)
+    {
+        switch (context.Acl.Verify(path).Value)
+        {
+            case PoolKeyAclTooOpen open:
+                context.Log.Error("The key file {Path} of pool {Pool} is readable by {Principals}; only SYSTEM and Administrators should be able to read it.",
+                    path, pool, string.Join(", ", open.Principals));
+                context.Error.WriteLine($"WARNING: {path} is readable by {string.Join(", ", open.Principals)}. Restrict the pool folder to SYSTEM and Administrators, then rotate the key.");
+                break;
+            case PoolKeyAclUnknown unknown:
+                context.Error.WriteLine($"Could not check the ACL of {path}: {unknown.Reason}");
+                break;
+        }
+    }
+
+    /// <summary>The configured root, if it exists and has a readable marker; otherwise prints why and returns null.</summary>
+    private static string? RequireRoot(AuthCommandContext context)
+    {
+        string root;
+        switch (SettingsLoader.Load(context.SettingsPath).Value)
+        {
+            case SettingsLoaded { Settings.Agent.VhdRootOrNull: { } configured }:
+                root = configured;
+                break;
+            case SettingsLoaded loaded:
+                context.Error.WriteLine($"No VHDX root is configured in '{loaded.Path}'. Run 'HyperVolume.Agent.exe configure --vhd-root <path>' first.");
+                return null;
+            case SettingsInvalid invalid:
+                context.Error.WriteLine($"Settings file '{invalid.Path}' is invalid: {string.Join(" ", invalid.Errors)}");
+                return null;
+            default:
+                return null;
+        }
+
+        switch (StorageIds.Read(root).Value)
+        {
+            case StorageIdReady or StorageIdMissing:
+                return root;
+            case MarkerUnreadable unreadable:
+                context.Error.WriteLine($"The VHDX root '{root}' is unavailable: its marker is unreadable ({unreadable.Reason}).");
+                return null;
+            default:
+                context.Error.WriteLine($"The VHDX root '{root}' is unavailable: '{VhdRootMarker.PathFor(root)}' does not exist (offline or not configured).");
+                return null;
+        }
+    }
+
+    private static Options? Parse(IReadOnlyList<string> args)
+    {
+        if (args.Count == 0)
+        {
+            return null;
+        }
+
+        var verb = args[0].ToLowerInvariant();
+        if (verb is not (Init or ShowKey or RotateKey or List))
+        {
+            return null;
+        }
+
+        string? pool = null;
+        var confirm = false;
+        int? grace = null;
+        for (var i = 1; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (verb != List && string.Equals(arg, PoolFlag, StringComparison.OrdinalIgnoreCase) && pool is null && i + 1 < args.Count)
+            {
+                pool = args[++i];
+            }
+            else if (verb == RotateKey && string.Equals(arg, ConfirmFlag, StringComparison.OrdinalIgnoreCase))
+            {
+                confirm = true;
+            }
+            else if (verb == RotateKey && string.Equals(arg, GraceFlag, StringComparison.OrdinalIgnoreCase) && grace is null && i + 1 < args.Count
+                && int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var minutes) && minutes <= MaxGraceMinutes)
+            {
+                grace = minutes;
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return new Options(verb, pool, confirm, grace ?? DefaultGraceMinutes);
+    }
+
+    private static void WriteSecretExample(TextWriter output, string key, bool replace = false)
+    {
+        output.WriteLine();
+        output.WriteLine(replace
+            ? "Update the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods), e.g.:"
+            : "Create the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods):");
+        var create = $"kubectl create secret generic {RequestAuthoriser.SecretName} -n <namespace> --from-literal=authKey={key}";
+        output.WriteLine(replace ? $"  {create} --dry-run=client -o yaml | kubectl apply -f -" : $"  {create}");
+    }
+
+    private static string PoolArgument(string pool) => pool == PoolNames.DefaultFolder ? "" : $" {PoolFlag} {pool}";
+
+    private static string Format(DateTimeOffset time) => time.UtcDateTime.ToString("u", CultureInfo.InvariantCulture);
+
+    private static void WriteUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage (--pool is optional; omitted = the default pool):");
+        writer.WriteLine("  HyperVolume.Agent.exe auth init [--pool <name>]                 Create the pool folder and its key if missing.");
+        writer.WriteLine("  HyperVolume.Agent.exe auth show-key [--pool <name>]             Print the pool's key and a kubectl example.");
+        writer.WriteLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}]");
+        writer.WriteLine("                                                                  New key; the old one is accepted for the grace period.");
+        writer.WriteLine("  HyperVolume.Agent.exe auth list                                 Pools, key creation times and grace periods (never keys).");
+    }
+}

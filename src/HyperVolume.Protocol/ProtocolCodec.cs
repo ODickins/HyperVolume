@@ -32,6 +32,7 @@ public static class ProtocolCodec
         {
             return type switch
             {
+                PingRequest.TypeName => new AgentRequest(Deserialize(root, Context.PingRequest)),
                 HandshakeRequest.TypeName => new AgentRequest(Deserialize(root, Context.HandshakeRequest)),
                 CreateVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.CreateVolumeRequest)),
                 AttachVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.AttachVolumeRequest)),
@@ -63,6 +64,8 @@ public static class ProtocolCodec
                 VolumeDeletedResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeDeletedResponse)),
                 CapacityResponse.TypeName => new AgentResponse(Deserialize(root, Context.CapacityResponse)),
                 VolumeListResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeListResponse)),
+                PongResponse.TypeName => new AgentResponse(Deserialize(root, Context.PongResponse)),
+                UnauthorizedResponse.TypeName => new AgentResponse(Deserialize(root, Context.UnauthorizedResponse)),
                 ErrorResponse.TypeName => new AgentResponse(Deserialize(root, Context.ErrorResponse)),
                 _ => UnknownType(type, "response"),
             };

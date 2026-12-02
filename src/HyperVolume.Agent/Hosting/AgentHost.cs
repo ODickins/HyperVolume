@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
@@ -113,6 +114,10 @@ public static class AgentHost
         services.AddHostedService(sp => sp.GetRequiredService<VhdRootMonitor>());
 
         services.AddSingleton<IPoolFolderCreator, RestrictedPoolFolderCreator>();
+        services.AddSingleton<IPoolKeyAclVerifier, WindowsPoolKeyAclVerifier>();
+        services.AddSingleton<PoolKeyStore>();
+        services.AddSingleton<AuthFailureTracker>();
+        services.AddSingleton<RequestAuthoriser>();
         services.AddSingleton<ClusterConfigManager>();
         services.AddSingleton<IClusterConfigState>(sp => sp.GetRequiredService<ClusterConfigManager>());
         services.AddHostedService(sp => sp.GetRequiredService<ClusterConfigManager>());

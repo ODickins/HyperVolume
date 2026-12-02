@@ -1,0 +1,239 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+using HyperVolume.Agent.Auth;
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Storage;
+
+namespace HyperVolume.Agent.Tests;
+
+public sealed class AuthCommandTests : IDisposable
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+
+    private readonly TempDirectory _temp = new();
+    private readonly ManualTimeProvider _clock = new(Now);
+    private readonly FakeAclVerifier _acl = new();
+    private readonly PlainPoolFolderCreator _creator = new();
+
+    public AuthCommandTests()
+    {
+        Directory.CreateDirectory(Root);
+        File.WriteAllText(VhdRootMarker.PathFor(Root), "");
+    }
+
+    public void Dispose() => _temp.Dispose();
+
+    private string Root => _temp.Combine("root");
+
+    private string PoolPath(string folder) => Path.Combine(Root, folder);
+
+    private sealed record CommandRun(int ExitCode, string Output, string Error, ListLogSink Log)
+    {
+        public IEnumerable<string> LogMessages => Log.Events.Select(e => e.RenderMessage());
+    }
+
+    private CommandRun Auth(bool elevated, params string[] args)
+    {
+        var settingsPath = _temp.Combine("local", "agent.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+        File.WriteAllText(settingsPath, $$"""{ "Agent": { "VhdRoot": {{System.Text.Json.JsonSerializer.Serialize(Root)}} } }""");
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var sink = new ListLogSink();
+        using var log = new Serilog.LoggerConfiguration().MinimumLevel.Verbose().WriteTo.Sink(sink).CreateLogger();
+        var code = AuthCommand.Run(args, new AuthCommandContext(settingsPath, "hv01", _clock, () => elevated, _creator, _acl, log, output, error));
+        return new CommandRun(code, output.ToString(), error.ToString(), sink);
+    }
+
+    private CommandRun Auth(params string[] args) => Auth(true, args);
+
+    [Fact]
+    public void Init_DefaultsToTheDefaultPool_AndIsIdempotent()
+    {
+        var first = Auth("init");
+        var key = TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder));
+        var second = Auth("init");
+
+        Assert.Equal(AuthCommand.ExitSuccess, first.ExitCode);
+        Assert.Equal(AuthCommand.ExitSuccess, second.ExitCode);
+        Assert.Contains("already has a key", second.Output, StringComparison.Ordinal);
+        Assert.Equal(key, TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder)));
+        Assert.Equal([PoolPath(PoolNames.DefaultFolder)], _creator.Created);
+        Assert.Single(_acl.Checked);
+        Assert.DoesNotContain(key, first.Output + second.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Init_NormalisesThePoolName()
+    {
+        Assert.Equal(AuthCommand.ExitSuccess, Auth("init", "--pool", "_Prod-K3s").ExitCode);
+
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath("prod-k3s")).Value);
+        Assert.Equal(AuthCommand.ExitUsage, Auth("init", "--pool", "con").ExitCode);
+    }
+
+    [Fact]
+    public void ShowKey_PrintsKeyCreatedAndKubectlExample_ForTheDefaultPool()
+    {
+        Auth("init");
+        var key = TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder));
+
+        var run = Auth("show-key");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        Assert.Contains(key, run.Output, StringComparison.Ordinal);
+        Assert.Contains("2026-12-02", run.Output, StringComparison.Ordinal);
+        Assert.Contains($"kubectl create secret generic hypervolume-auth -n <namespace> --from-literal=authKey={key}", run.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain(run.LogMessages, m => m.Contains(key, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ShowKey_WithoutAKey_Fails()
+    {
+        Assert.Equal(AuthCommand.ExitFailure, Auth("show-key", "--pool", "nothing").ExitCode);
+    }
+
+    [Fact]
+    public void RotateKey_WithoutConfirm_IsRefused_AndChangesNothing()
+    {
+        Auth("init");
+        var key = TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder));
+
+        var run = Auth("rotate-key");
+
+        Assert.Equal(AuthCommand.ExitUsage, run.ExitCode);
+        Assert.Contains("--confirm", run.Error, StringComparison.Ordinal);
+        Assert.Equal(key, TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder)));
+        Assert.Empty(run.Log.Events);
+    }
+
+    [Fact]
+    public void RotateKey_KeepsThePreviousKeyForTheGracePeriod_LogsAWarningWithoutKeys_AndLeavesOtherPoolsAlone()
+    {
+        Auth("init", "--pool", "cluster-a");
+        Auth("init", "--pool", "cluster-b");
+        var oldA = TestKeys.KeyIn(PoolPath("cluster-a"));
+        var keyB = TestKeys.KeyIn(PoolPath("cluster-b"));
+
+        var run = Auth("rotate-key", "--pool", "cluster-a", "--confirm", "--grace-minutes", "30");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        var a = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath("cluster-a")).Value).Key;
+        Assert.NotEqual(oldA, a.AuthKey);
+        Assert.Equal(oldA, a.PreviousAuthKey);
+        Assert.Equal(Now.AddMinutes(30), a.PreviousAuthKeyExpiresUtc);
+        Assert.Contains(a.AuthKey, run.Output, StringComparison.Ordinal);
+        Assert.Equal(keyB, TestKeys.KeyIn(PoolPath("cluster-b")));
+        var logged = Assert.Single(run.Log.Events);
+        Assert.Equal(Serilog.Events.LogEventLevel.Warning, logged.Level);
+        Assert.Contains("cluster-a", logged.RenderMessage(), StringComparison.Ordinal);
+        Assert.DoesNotContain(oldA, logged.RenderMessage(), StringComparison.Ordinal);
+        Assert.DoesNotContain(a.AuthKey, logged.RenderMessage(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RotateKey_DefaultsToSixtyMinutesGrace_OnTheDefaultPool()
+    {
+        Auth("init");
+
+        Assert.Equal(AuthCommand.ExitSuccess, Auth("rotate-key", "--confirm").ExitCode);
+
+        Assert.Equal(Now.AddMinutes(60), Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath(PoolNames.DefaultFolder)).Value).Key.PreviousAuthKeyExpiresUtc);
+    }
+
+    [Fact]
+    public void List_ShowsPoolsCreationAndGrace_ButNeverKeys()
+    {
+        Auth("init");
+        Auth("init", "--pool", "cluster-a");
+        Auth("rotate-key", "--pool", "cluster-a", "--confirm");
+        Directory.CreateDirectory(PoolPath("no-key-yet"));
+        var keys = new[] { PoolNames.DefaultFolder, "cluster-a" }
+            .Select(p => Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath(p)).Value).Key)
+            .SelectMany(k => new[] { k.AuthKey, k.PreviousAuthKey })
+            .OfType<string>()
+            .ToList();
+
+        var run = Auth("list");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        var lines = run.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Contains(lines, l => l.StartsWith("_default", StringComparison.Ordinal) && l.Contains("no previous key in grace", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("cluster-a", StringComparison.Ordinal) && l.Contains("previous key in grace until", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("no-key-yet", StringComparison.Ordinal) && l.Contains("no key", StringComparison.Ordinal));
+        Assert.All(keys, k => Assert.DoesNotContain(k, run.Output, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("init")]
+    [InlineData("show-key")]
+    [InlineData("rotate-key", "--confirm")]
+    [InlineData("list")]
+    public void EveryVerb_NeedsElevation(params string[] args)
+    {
+        var run = Auth(false, args);
+
+        Assert.Equal(AuthCommand.ExitFailure, run.ExitCode);
+        Assert.Contains("elevated", run.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(PoolPath(PoolNames.DefaultFolder)));
+    }
+
+    [Fact]
+    public void RootWithoutMarker_IsRefused_AndNothingIsCreated()
+    {
+        File.Delete(VhdRootMarker.PathFor(Root));
+
+        Assert.Equal(AuthCommand.ExitFailure, Auth("init").ExitCode);
+        Assert.False(Directory.Exists(PoolPath(PoolNames.DefaultFolder)));
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData("bogus")]
+    [InlineData("init", "--confirm")]
+    [InlineData("list", "--pool", "x")]
+    [InlineData("rotate-key", "--confirm", "--grace-minutes", "-5")]
+    [InlineData("rotate-key", "--confirm", "--grace-minutes", "lots")]
+    [InlineData("show-key", "--pool")]
+    public void BadArguments_AreUsageErrors(params string[] args)
+    {
+        Assert.Equal(AuthCommand.ExitUsage, Auth(args).ExitCode);
+    }
+
+    [Fact]
+    public void Init_OnUnreadableKey_FailsAndNeverReplacesIt()
+    {
+        Directory.CreateDirectory(PoolPath(PoolNames.DefaultFolder));
+        File.WriteAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder)), "garbage");
+
+        Assert.Equal(AuthCommand.ExitFailure, Auth("init").ExitCode);
+        Assert.Equal(AuthCommand.ExitFailure, Auth("rotate-key", "--confirm").ExitCode);
+        Assert.Equal("garbage", File.ReadAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder))));
+    }
+}
+
+/// <summary>Real Windows ACLs: these need Windows (PlatformNotSupportedException elsewhere).</summary>
+public sealed class PoolKeyAclWindowsTests : IDisposable
+{
+    private readonly TempDirectory _temp = new();
+
+    public void Dispose() => _temp.Dispose();
+
+    [Fact]
+    public void KeyFile_InheritsTheRestrictedPoolFolderAcl_AndAnExtraReaderIsReported()
+    {
+        var pool = _temp.Combine("pool");
+        new RestrictedPoolFolderCreator().Create(pool);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        var path = PoolKeyFiles.PathFor(pool);
+        var verifier = new WindowsPoolKeyAclVerifier();
+
+        Assert.IsType<PoolKeyAclRestricted>(verifier.Verify(path).Value);
+
+        var security = new FileInfo(path).GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.Read, AccessControlType.Allow));
+        new FileInfo(path).SetAccessControl(security);
+
+        Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(verifier.Verify(path).Value).Principals);
+    }
+}

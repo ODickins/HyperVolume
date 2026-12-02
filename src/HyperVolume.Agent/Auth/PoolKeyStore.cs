@@ -1,0 +1,103 @@
+using System.Collections.Concurrent;
+
+namespace HyperVolume.Agent.Auth;
+
+/// <summary>
+/// The agent's view of each pool's <c>_pool.json</c>: cached by path + last-write time + length, so a key rotated on
+/// another host is picked up on the next request without a restart. A missing file is created (exclusively); an
+/// unreadable one is reported (Error, once per version of the file) and never overwritten. Callers must have checked
+/// that the VHDX root is available: this never decides that on its own. Never logs a key.
+/// </summary>
+public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvider, ILogger<PoolKeyStore> logger)
+{
+    private sealed record CacheEntry(DateTime LastWriteUtc, long Length, PoolKeyResult Result);
+
+    private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTime> _reportedUnreadable = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The pool's keys, creating the file if it doesn't exist yet. <paramref name="poolPath"/> must exist.</summary>
+    public PoolKeyResult Get(string poolPath, string pool)
+    {
+        var path = PoolKeyFiles.PathFor(poolPath);
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            _cache.TryRemove(path, out _);
+            return Ensure(poolPath, pool);
+        }
+
+        if (_cache.TryGetValue(path, out var cached) && cached.LastWriteUtc == info.LastWriteTimeUtc && cached.Length == info.Length)
+        {
+            return cached.Result;
+        }
+
+        var result = PoolKeyFiles.Read(poolPath);
+        switch (result.Value)
+        {
+            case PoolKeyFound:
+                _reportedUnreadable.TryRemove(path, out _);
+                _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result);
+                break;
+            case PoolKeyUnreadable unreadable:
+                // Cached too: a broken file isn't re-read (with retries) on every request, only when it changes.
+                _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result);
+                ReportUnreadable(path, info.LastWriteTimeUtc, pool, unreadable);
+                break;
+            case PoolKeyBusy busy:
+                logger.LogDebug("Key file of pool {Pool} is busy: {Reason}", pool, busy.Reason);
+                break;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Creates the pool's key file if it is missing (exclusive create; a racing agent's file wins). Called whenever a
+    /// pool folder is created or first used. Never replaces an existing file.
+    /// </summary>
+    public PoolKeyResult Ensure(string poolPath, string pool)
+    {
+        var result = PoolKeyFiles.Create(poolPath, timeProvider.GetUtcNow());
+        switch (result.Value)
+        {
+            case PoolKeyFound { Created: true }:
+                var path = PoolKeyFiles.PathFor(poolPath);
+                logger.LogInformation("Created the key file {Path} for pool {Pool}", path, pool);
+                CheckAcl(path, pool);
+                break;
+            case PoolKeyUnreadable unreadable:
+                ReportUnreadable(PoolKeyFiles.PathFor(poolPath), DateTime.MinValue, pool, unreadable);
+                break;
+        }
+
+        return result;
+    }
+
+    private void CheckAcl(string path, string pool)
+    {
+        switch (acl.Verify(path).Value)
+        {
+            case PoolKeyAclTooOpen open:
+                logger.LogError(
+                    "The key file {Path} of pool {Pool} is readable by {Principals}; only SYSTEM and Administrators should be able to read it. Fix the pool folder's ACL, then rotate the key ('HyperVolume.Agent.exe auth rotate-key').",
+                    path, pool, string.Join(", ", open.Principals));
+                break;
+            case PoolKeyAclUnknown unknown:
+                logger.LogWarning("Could not check the ACL of the key file {Path} of pool {Pool}: {Reason}", path, pool, unknown.Reason);
+                break;
+        }
+    }
+
+    private void ReportUnreadable(string path, DateTime version, string pool, PoolKeyUnreadable unreadable)
+    {
+        if (_reportedUnreadable.TryGetValue(path, out var reported) && reported == version)
+        {
+            return;
+        }
+
+        _reportedUnreadable[path] = version;
+        logger.LogError(
+            "The key file of pool {Pool} can't be used: {Reason}. Requests from that pool's VMs are refused (poolKeyUnavailable) until it is fixed; the agent never overwrites it.",
+            pool, unreadable.Reason);
+    }
+}

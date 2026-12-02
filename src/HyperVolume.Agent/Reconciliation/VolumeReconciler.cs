@@ -354,6 +354,12 @@ public sealed class VolumeReconciler(
             scan.PoolFolders.Add(pool);
             foreach (var file in Directory.EnumerateFiles(directory))
             {
+                if (VolumeFiles.IsReservedFile(Path.GetFileName(file)))
+                {
+                    // _pool.json (the pool's key), _quota.lock: never volumes, leases or orphans.
+                    continue;
+                }
+
                 var parsed = VolumeFiles.Parse(Path.GetFileName(file));
                 switch (parsed)
                 {

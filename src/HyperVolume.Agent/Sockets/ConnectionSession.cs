@@ -5,7 +5,8 @@ using HyperVolume.Transport;
 
 namespace HyperVolume.Agent.Sockets;
 
-public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes)
+/// <param name="MaxRateLimitedResponses">After this many <c>rateLimited</c> replies on one connection, it is closed.</param>
+public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes, int MaxRateLimitedResponses = 3)
 {
     public static ConnectionLimits Default { get; } = new(TimeSpan.FromSeconds(30), ProtocolInfo.MaxMessageBytes);
 }
@@ -17,6 +18,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
     {
         logger.LogDebug("Connection from VM {VmId} opened", caller.VmId);
         var reader = new NdjsonLineReader(stream, limits.MaxMessageBytes);
+        var rateLimited = 0;
         try
         {
             while (true)
@@ -55,7 +57,15 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
 
                     case LineRead line:
                         var pending = dispatcher.DispatchAsync(line.Bytes.Span, caller, cancellationToken);
-                        await SendAsync(stream, await pending.ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+                        var response = await pending.ConfigureAwait(false);
+                        await SendAsync(stream, response, cancellationToken).ConfigureAwait(false);
+                        if (response.Value is UnauthorizedResponse { Reason: UnauthorizedReason.RateLimited }
+                            && ++rateLimited >= limits.MaxRateLimitedResponses)
+                        {
+                            logger.LogDebug("Closing connection from rate-limited VM {VmId}", caller.VmId);
+                            return;
+                        }
+
                         break;
                 }
             }

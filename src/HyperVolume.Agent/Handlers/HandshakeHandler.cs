@@ -43,6 +43,9 @@ public sealed class HandshakeHandler(
                     Message = refused.Message,
                 };
 
+            case PoolAssigned { Pool: var changed } when !caller.IsAuthorisedFor(changed.Name):
+                return new ErrorResponse { Code = ErrorCode.NotReady, Message = "This VM's pool assignment changed during the request; retry." };
+
             case PoolAssigned { Pool: var pool }:
                 // First use of the pool: create its folder (only while the VHDX root is available).
                 poolFolders.Ensure(pool);

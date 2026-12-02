@@ -207,4 +207,6 @@ public union AgentResponse(
     VolumeDeletedResponse,
     CapacityResponse,
     VolumeListResponse,
+    PongResponse,
+    UnauthorizedResponse,
     ErrorResponse);

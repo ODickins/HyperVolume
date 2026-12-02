@@ -94,6 +94,13 @@ public enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("clusterConfigUnavailable")]
     ClusterConfigUnavailable,
+
+    /// <summary>
+    /// The caller's pool key file (<c>_pool.json</c>) can't be read right now (unreadable, being written by another host).
+    /// Retry: it needs a human if it persists; the agent never overwrites it.
+    /// </summary>
+    [JsonStringEnumMemberName("poolKeyUnavailable")]
+    PoolKeyUnavailable,
 }
 
 /// <summary>A message that could not be decoded or processed.</summary>

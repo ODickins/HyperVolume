@@ -20,7 +20,7 @@ public union PoolQuotaLockResult(PoolQuotaLockHeld, PoolQuotaLockBusy);
 /// </summary>
 public sealed class PoolQuotaLock(ILogger<PoolQuotaLock> logger)
 {
-    public const string FileName = "_quota.lock";
+    public const string FileName = Volumes.VolumeFiles.QuotaLockFileName;
 
     private const int SharingViolation = unchecked((int)0x80070020);
     private const int LockViolation = unchecked((int)0x80070021);

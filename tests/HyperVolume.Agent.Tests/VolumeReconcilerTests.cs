@@ -36,7 +36,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
         _rootState = new FakeRootState(_root.Path);
         _leases = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity(), _time, new ListLogger<LeaseStore>());
-        _poolFolders = new PoolFolders(_rootState, _folderCreator, new ListLogger<PoolFolders>());
+        _poolFolders = new PoolFolders(_rootState, _folderCreator, TestKeys.Store(), new ListLogger<PoolFolders>());
     }
 
     public void Dispose()
@@ -449,6 +449,25 @@ public sealed class VolumeReconcilerTests : IDisposable
     }
 
     [Fact]
+    public async Task PoolKeyFile_IsIgnored_ByScanUsageAndOrphanHandling()
+    {
+        var managed = NewVolume();
+        var keyFile = Path.Combine(_root.Combine(DefaultPool), "_pool.json");
+        File.WriteAllText(keyFile, """{ "authKey": "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", "authKeyCreatedUtc": "2026-12-02T12:00:00Z" }""");
+        _hyperV.AddVm("node-1", VmState.Running);
+
+        await Cycle();
+        _time.Advance(TimeSpan.FromHours(1)); // long past any lease TTL: an orphan would be deleted now
+        await Cycle();
+
+        var snapshot = _inventory.Current!;
+        Assert.Equal(managed, Assert.Single(snapshot.Volumes).Key);
+        Assert.Equal(1, snapshot.Pools[DefaultPool].VolumeCount);
+        Assert.True(File.Exists(keyFile));
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("_pool.json", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task InvalidNamesAndUnrecognisedFolders_AreIgnored()
     {
         var managed = NewVolume();
@@ -732,7 +751,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         var vm = _hyperV.AddVm("node-1", VmState.Running, Tag("team-b"));
         await Cycle();
         Assert.True(Directory.Exists(_root.Combine("team-b")), "the reconciler creates folders for assigned pools");
-        Directory.Delete(_root.Combine("team-b")); // empty test folder: now see that the handshake recreates it
+        Directory.Delete(_root.Combine("team-b"), recursive: true); // only its _pool.json: now see that the handshake recreates it
 
         _rootState.Available = false;
         Handshake.Handle(new HandshakeRequest(), new CallerContext(vm.Id));

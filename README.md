@@ -66,6 +66,7 @@ The guest and host communicate over **Hyper-V sockets** (AF_VSOCK in the guest, 
 - **Identity enforced by the hypervisor.** The agent learns which VM is calling from the socket itself, so a VM can only ever request disks for itself.
 - **Scoped by design.** The agent only manages VHDX files inside its configured folder, and only acts on permitted VMs.
 - **Pools keep clusters apart.** Each VM belongs to exactly one pool, and everything the agent does for it stays inside that pool's folder (see below).
+- **Every pool has its own key.** Hypervisor identity proves *which VM* is calling, not *which process* inside it. See [Security](#security).
 
 ### Pools and volume files
 
@@ -145,9 +146,65 @@ To change it safely:
    It prints every problem and exits 0 only if the file is valid.
 2. **Save atomically.** Copy the validated file over the original in one step (for example `Copy-Item .\cluster.json C:\ClusterStorage\Volume1\hypervolume\_config\cluster.json`) rather than editing it in place with an editor that writes in chunks.
 
-An invalid file is never applied: each agent keeps its current settings, logs one Error listing every problem, and applies the file as soon as it's fixed. Each host also keeps a last-known-good copy (`C:\ProgramData\HyperVolume\cluster.lastgood.json`), so it can start with the right settings while the CSV is unreachable. With no valid settings at all, an agent answers handshakes but refuses every change until a valid `cluster.json` appears.
+An invalid file is never applied: each agent keeps its current settings, logs one Error listing every problem, and applies the file as soon as it's fixed. Each host also keeps a last-known-good copy (`C:\ProgramData\HyperVolume\cluster.lastgood.json`), so it can start with the right settings while the CSV is unreachable. With no valid settings at all, an agent answers only `ping` (everything else gets a retryable `notReady`) until a valid `cluster.json` appears.
 
 Every agent records the settings it applied in `_hosts\<host>.json`. If a live host has applied a different version, the others log a warning and report `configOutOfSync` in the handshake.
+
+## Security
+
+### Per-pool keys
+
+vsock isn't network-namespaced: any process in a node VM that can open an `AF_VSOCK` socket, an ordinary pod included, reaches the agent with that VM's identity. So every request needs two things:
+
+1. **VM identity** (from the socket, enforced by Hyper-V) decides which pool the caller is in.
+2. **That pool's key**, sent in the request's `authKey` field, proves the caller is one of that Kubernetes cluster's CSI pods.
+
+Each pool folder holds its key in `_pool.json` (`<VhdRoot>\_default\_pool.json` for the default pool), created with the folder and readable only by SYSTEM and Administrators. A key from one pool never works for a VM in another. Wrong or missing keys get an `unauthorized` reply; a VM with more than 5 failures in a minute is refused for a minute. Keys are compared in constant time and are never logged.
+
+### Onboarding a cluster
+
+On any Hyper-V host that mounts the VHDX root, from an elevated prompt (`--pool` is optional; leave it out for the default pool):
+
+```powershell
+HyperVolume.Agent.exe auth init --pool prod-k3s       # creates the pool folder and its key if missing (never replaces a key)
+HyperVolume.Agent.exe auth show-key --pool prod-k3s   # prints the key and a ready-to-run kubectl command
+```
+
+Then, in that Kubernetes cluster:
+
+```bash
+kubectl create secret generic hypervolume-auth -n <namespace> --from-literal=authKey=<key>
+```
+
+The CSI controller and node pods of that cluster read the key from the `hypervolume-auth` Secret (key `authKey`).
+
+### Rotating a key
+
+```powershell
+HyperVolume.Agent.exe auth rotate-key --pool prod-k3s --confirm --grace-minutes 60
+```
+
+The old key keeps working for the grace period (default 60 minutes) so you can update the Secret; after that only the new key is accepted. Every agent picks up the new key on its next request, without a restart. The agent log names each VM that still uses the old key during the grace period, so you can see which nodes haven't picked up the new Secret. Rotating one pool doesn't affect any other.
+
+### Listing pools
+
+```powershell
+HyperVolume.Agent.exe auth list   # every pool folder, when its key was created, and whether a previous key is still in its grace period
+```
+
+It never prints keys. Every `auth` command needs an elevated prompt and an available VHDX root.
+
+### Testing connectivity
+
+`ping` needs no key and returns only the protocol and agent versions (and `authRequired: true`), so you can still check the socket from a node:
+
+```bash
+echo '{"type":"ping"}' | socat -t 60 - VSOCK-CONNECT:2:54810
+```
+
+### Defence in depth
+
+Run your workloads with the `RuntimeDefault` seccomp profile (the Pod Security Standards *baseline*/*restricted* levels). The key is the real control, but restricting which syscalls pods can make reduces what a compromised pod can try.
 
 ## Storage ID
 
@@ -209,16 +266,18 @@ If an `.avhdx` is left behind with no VM or checkpoint (the agent logs it as an 
 Before the CSI driver exists, you can drive the agent by hand from a Linux node VM with `socat`:
 
 ```bash
+K='<key from auth show-key on the host>'
 q() { echo "$1" | socat -t 60 - VSOCK-CONNECT:2:54810; }   # -t 60: wait for slow replies (create)
-q '{"type":"handshake"}'
-q '{"type":"createVolume","name":"pvc-test","sizeBytes":2147483648}'
-q '{"type":"attachVolume","name":"pvc-test"}'      # LUN in lsblk -S = controllerLocation
-q '{"type":"resizeVolume","name":"pvc-test","sizeBytes":4294967296}'
-q '{"type":"detachVolume","name":"pvc-test"}'
-q '{"type":"deleteVolume","name":"pvc-test"}'      # only once detached
+q '{"type":"ping"}'                                 # no key needed
+q '{"type":"handshake","authKey":"'$K'"}'
+q '{"type":"createVolume","authKey":"'$K'","name":"pvc-test","sizeBytes":2147483648}'
+q '{"type":"attachVolume","authKey":"'$K'","name":"pvc-test"}'      # LUN in lsblk -S = controllerLocation
+q '{"type":"resizeVolume","authKey":"'$K'","name":"pvc-test","sizeBytes":4294967296}'
+q '{"type":"detachVolume","authKey":"'$K'","name":"pvc-test"}'
+q '{"type":"deleteVolume","authKey":"'$K'","name":"pvc-test"}'      # only once detached
 ```
 
-Every request is idempotent and acts only on the calling VM and its own pool.
+Every request is idempotent and acts only on the calling VM and its own pool. Every request except `ping` needs the pool's key (see [Security](#security)).
 
 ## Requirements
 

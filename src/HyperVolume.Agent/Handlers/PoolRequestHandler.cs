@@ -102,6 +102,7 @@ public sealed class PoolRequestHandler(
 
         var limit = request.MaxEntries is null or 0 ? MaxEntriesCap : Math.Min(request.MaxEntries.Value, MaxEntriesCap);
         var names = new DirectoryInfo(pool.PoolPath).EnumerateFiles("*" + VolumeFiles.DiskExtension)
+            .Where(f => !VolumeFiles.IsReservedFile(f.Name))
             .Select(f => (File: f, Parsed: VolumeFiles.Parse(f.Name)))
             .Where(f => f.Parsed is { Kind: VolumeFileKind.Disk, Name: not null })
             .Where(f => position.AfterName is null || string.CompareOrdinal(f.Parsed.Name, position.AfterName) > 0)

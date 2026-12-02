@@ -3,12 +3,16 @@ using System.Text.Json.Serialization;
 namespace HyperVolume.Protocol;
 
 /// <summary>How much more can be allocated in the caller's pool (future CSI <c>GetCapacity</c>).</summary>
-public sealed record CapacityRequest
+public sealed record CapacityRequest : IAuthenticatedRequest
 {
     public const string TypeName = "capacity";
 
     [JsonPropertyOrder(-10)]
     public string Type => TypeName;
+
+    /// <summary>The caller's pool key (see <see cref="AuthKey"/>). Never logged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AuthKey? AuthKey { get; init; }
 }
 
 /// <summary>
@@ -16,12 +20,16 @@ public sealed record CapacityRequest
 /// <see cref="MaxEntries"/> null or 0 means the cap (1000); larger values are capped.
 /// <see cref="StartingToken"/> is a previous response's <c>nextToken</c>.
 /// </summary>
-public sealed record ListVolumesRequest
+public sealed record ListVolumesRequest : IAuthenticatedRequest
 {
     public const string TypeName = "listVolumes";
 
     [JsonPropertyOrder(-10)]
     public string Type => TypeName;
+
+    /// <summary>The caller's pool key (see <see cref="AuthKey"/>). Never logged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AuthKey? AuthKey { get; init; }
 
     public int? MaxEntries { get; init; }
 
