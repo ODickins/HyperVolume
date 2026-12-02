@@ -451,6 +451,8 @@ public sealed class VolumeReconcilerTests : IDisposable
     [Fact]
     public async Task PoolKeyFile_IsIgnored_ByScanUsageAndOrphanHandling()
     {
+        // End to end: '_pool.json' would be ignored as an 'Other' file even without the IsReservedFile filter, so this
+        // guards the whole scan; the filter list itself is pinned by PoolKeyFileTests.ReservedFiles_AreExplicit.
         var managed = NewVolume();
         var keyFile = Path.Combine(_root.Combine(DefaultPool), "_pool.json");
         File.WriteAllText(keyFile, """{ "authKey": "0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a", "authKeyCreatedUtc": "2026-12-02T12:00:00Z" }""");

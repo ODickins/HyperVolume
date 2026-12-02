@@ -155,7 +155,9 @@ public sealed class PoolKeyFileTests : IDisposable
         var path = PoolKeyFiles.PathFor(_f.PoolPath(pool));
         File.WriteAllText(path, content);
 
-        for (var i = 0; i < 3; i++)
+        // More than AuthFailureTracker.MaxFailures requests, so the IsRateLimited assertion below could fail if a
+        // poolKeyUnavailable reply were counted as an auth failure (with 3 it never could).
+        for (var i = 0; i < AuthFailureTracker.MaxFailures + 2; i++)
         {
             var response = await _f.SendAsync(AuthTestFixture.WithKey("capacity", "abc"), vm);
             var error = Assert.IsType<ErrorResponse>(response.Value);
@@ -328,15 +330,37 @@ public sealed class PoolKeyFileTests : IDisposable
     [Fact]
     public void ReservedFiles_AreExplicit()
     {
+        // The IsReservedFile filter is what the scan, listing, quota usage and checkpoint scans rely on first; a reserved
+        // name dropped from the list is caught here (the end-to-end tests below can't see it, see the next test).
         Assert.True(VolumeFiles.IsReservedFile("_pool.json"));
+        Assert.True(VolumeFiles.IsReservedFile("_POOL.JSON"));
+        Assert.True(VolumeFiles.IsReservedFile("_pool.lock"));
         Assert.True(VolumeFiles.IsReservedFile("_quota.lock"));
         Assert.False(VolumeFiles.IsReservedFile("pvc-a.vhdx"));
+        Assert.False(VolumeFiles.IsReservedFile(PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"));
         Assert.Equal(VolumeFiles.PoolKeyFileName, PoolKeyFiles.FileName);
+        Assert.Equal(VolumeFiles.PoolKeyLockFileName, PoolKeyFiles.LockFileName);
+    }
+
+    [Fact]
+    public void ReservedAndTempFiles_CanNeverParseAsVolumesOrLeases_EvenWithoutTheFilter()
+    {
+        // Why the end-to-end "is ignored" tests pass with or without IsReservedFile: every reserved name (and every key
+        // temp file) starts with '_' and/or has neither a .vhdx nor a .lease extension, so Parse never yields a volume or
+        // lease from it. The filter is defence in depth; this test pins the second guard.
+        foreach (var name in VolumeFiles.ReservedFiles.Append(PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"))
+        {
+            Assert.StartsWith("_", name, StringComparison.Ordinal);
+            Assert.False(VolumeFiles.Parse(name) is { Kind: VolumeFileKind.Disk or VolumeFileKind.Lease, Name: not null }, name);
+            Assert.False(VolumeFiles.Parse(Path.ChangeExtension(name, VolumeFiles.DiskExtension)) is { Name: not null }, name);
+        }
     }
 
     [Fact]
     public async Task KeyFile_IsIgnored_ByListingAndQuotaUsage()
     {
+        // End to end only: listing and usage enumerate *.vhdx, so this can't fail on an IsReservedFile regression
+        // (ReservedFiles_AreExplicit covers that); it guards the whole path, e.g. a change to what gets enumerated.
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
         var key = _f.KeyFor(AuthTestFixture.DefaultPool);
 
@@ -429,6 +453,7 @@ public sealed class PoolKeyFileTests : IDisposable
     [Fact]
     public async Task LeftoverTempAndLockFiles_AreNeitherVolumesNorKeys()
     {
+        // End to end (see KeyFile_IsIgnored_ByListingAndQuotaUsage); the reserved-name guards are tested directly above.
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
         var key = _f.KeyFor(AuthTestFixture.DefaultPool);
         var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
@@ -710,6 +735,26 @@ public sealed class RequestAuthorisationTests : IDisposable
 
         Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Reason);
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", replacement.AuthKey), vm)).Value);
+    }
+
+    [Fact]
+    public async Task KeyRotatedOnAnotherHost_ThroughTheRealRotatePath_IsPickedUpWithoutRestart()
+    {
+        // Same as above, but the way a real rotation lands: PoolKeyFiles.Rotate (temp file + rename) from a second
+        // host's store, not an in-place File.WriteAllText.
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var old = _f.KeyFor(AuthTestFixture.DefaultPool);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value); // cached now
+        var otherHost = new PoolKeyStore(new FakeAclVerifier(), _f.Clock, new ListLogger<PoolKeyStore>());
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        Assert.IsType<PoolKeyFound>((await otherHost.GetAsync(poolPath, "_default", CancellationToken.None)).Value);
+
+        var rotated = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero).Value).Key.AuthKey;
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval); // whatever the file system's timestamp resolution
+
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Reason);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", rotated), vm)).Value);
+        Assert.Equal(rotated, Assert.IsType<PoolKeyFound>((await otherHost.GetAsync(poolPath, "_default", CancellationToken.None)).Value).Key.AuthKey);
     }
 
     [Fact]
