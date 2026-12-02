@@ -64,39 +64,32 @@ public sealed class RequestAuthoriser(
             return Fail(UnauthorizedReason.MissingKey, callerVmId, vm.VmName, pool.Name);
         }
 
-        PoolKey key;
+        var now = timeProvider.GetUtcNow();
         if (failures.IsRateLimited(callerVmId) && poolFolders.PathFor(pool) is { } knownPath
-            && keys.TryGetFresh(knownPath) is { } cached)
+            && keys.TryGetFresh(knownPath) is { Value: PoolKeyFound { Key: var cachedKey } }
+            && !Accepts(cachedKey, presented.Value, now))
         {
-            // A rate-limited VM is checked against the cached key (at most RefreshInterval old), without touching the
-            // file: its failures cost no I/O, and the right key is still accepted.
-            if (cached.Value is not PoolKeyFound { Key: var cachedKey })
-            {
-                return PoolKeyUnavailable();
-            }
-
-            key = cachedKey;
+            // R2-006: a rate-limited VM's failing request is answered from the cached key (at most RefreshInterval old),
+            // without touching the file, so its failures cost no I/O. A key the cache accepts is still verified against
+            // the file below, so a stale cache never accepts a key the file no longer does.
+            return Fail(UnauthorizedReason.InvalidKey, callerVmId, vm.VmName, pool.Name);
         }
-        else
+
+        string poolPath;
+        switch (poolFolders.Ensure(pool).Value)
         {
-            string poolPath;
-            switch (poolFolders.Ensure(pool).Value)
-            {
-                case PoolFolderReady ready:
-                    poolPath = ready.Path;
-                    break;
-                case PoolFolderUnavailable:
-                    return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
-                default:
-                    return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
-            }
+            case PoolFolderReady ready:
+                poolPath = ready.Path;
+                break;
+            case PoolFolderUnavailable:
+                return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
+            default:
+                return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
+        }
 
-            if ((await keys.GetAsync(poolPath, pool.Name, cancellationToken).ConfigureAwait(false)).Value is not PoolKeyFound { Key: var loaded })
-            {
-                return PoolKeyUnavailable();
-            }
-
-            key = loaded;
+        if ((await keys.GetAsync(poolPath, pool.Name, cancellationToken).ConfigureAwait(false)).Value is not PoolKeyFound { Key: var key })
+        {
+            return PoolKeyUnavailable();
         }
 
         if (KeyComparer.Matches(presented.Value, key.AuthKey))
@@ -104,7 +97,6 @@ public sealed class RequestAuthoriser(
             return new Authorised(pool);
         }
 
-        var now = timeProvider.GetUtcNow();
         if (key.PreviousInGrace(now) && KeyComparer.Matches(presented.Value, key.PreviousAuthKey))
         {
             LogPreviousKeyUse(callerVmId, vm.VmName, pool.Name, key.PreviousAuthKeyExpiresUtc!.Value);
@@ -113,6 +105,9 @@ public sealed class RequestAuthoriser(
 
         return Fail(UnauthorizedReason.InvalidKey, callerVmId, vm.VmName, pool.Name);
     }
+
+    private static bool Accepts(PoolKey key, string presented, DateTimeOffset now) =>
+        KeyComparer.Matches(presented, key.AuthKey) || (key.PreviousInGrace(now) && KeyComparer.Matches(presented, key.PreviousAuthKey));
 
     private UnauthorizedResponse Fail(UnauthorizedReason reason, Guid vmId, string vmName, string pool)
     {

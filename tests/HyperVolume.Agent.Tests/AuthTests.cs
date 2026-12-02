@@ -879,13 +879,25 @@ public sealed class RequestAuthorisationTests : IDisposable
             Assert.Equal(UnauthorizedReason.RateLimited, Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None)).Value).Reason);
         }
 
-        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value); // the cached (right) key
         Assert.Equal(1, reads);
 
-        // Once the cached copy is older than RefreshInterval, it is refreshed like any other request's.
-        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        // A key the cache accepts is verified against the file: a stale cache never accepts a key the file no longer has.
         Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
         Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public async Task RateLimitedVm_WithTheRightKey_IsAccepted()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        for (var i = 0; i < 6; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+        }
+
+        Assert.True(_f.Tracker.IsRateLimited(vm));
+        Assert.IsType<Authorised>((await _f.Authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
     }
 
     [Fact]
