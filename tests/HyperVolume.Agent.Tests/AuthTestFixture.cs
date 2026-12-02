@@ -31,19 +31,19 @@ public sealed class AuthTestFixture : IDisposable
         File.WriteAllText(VhdRootMarker.PathFor(Root), "");
         RootState = new FakeRootState(Root);
         Keys = new PoolKeyStore(Acl, Clock, KeyLog);
-        Folders = new PoolFolders(RootState, new PlainPoolFolderCreator(), Keys, new ListLogger<PoolFolders>());
+        Folders = new PoolFolders(RootState, new PlainPoolFolderCreator(), Keys, FoldersLog);
         Tracker = new AuthFailureTracker(Clock, TrackerLog);
         Reads = new ScriptedInventory(Inventory);
         Authoriser = new RequestAuthoriser(Reads, RootState, Folders, Keys, Tracker, Clock, AuthoriserLog);
 
         var hyperV = HyperV;
-        var leases = new LeaseStore(RootState, Opt.Of(new LeasesOptions()), new HostIdentity(), Clock, new ListLogger<LeaseStore>());
+        var leases = new LeaseStore(RootState, Opt.Of(new LeasesOptions()), new HostIdentity(), Clock, LeasesLog);
         var sizes = new VirtualDiskSizeCache(hyperV);
         var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), sizes);
         var handshake = new HandshakeHandler(RootState, Reads, Folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
-        var volumes = new VolumeRequestHandler(RootState, Reads, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(),
-            capacity, Opt.Of(new CapacityOptions()), TestCluster.Configured, Clock, new ListLogger<VolumeRequestHandler>());
-        var pools = new PoolRequestHandler(new CallerPools(Reads, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), Clock, new ListLogger<PoolRequestHandler>());
+        var volumes = new VolumeRequestHandler(RootState, Reads, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(QuotaLockLog), new VmLocks(),
+            capacity, Opt.Of(new CapacityOptions()), TestCluster.Configured, Clock, VolumesLog);
+        var pools = new PoolRequestHandler(new CallerPools(Reads, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), Clock, PoolsLog);
         Dispatcher = new RequestDispatcher(Authoriser, handshake, volumes, pools, new ProtocolErrorLog(Clock), DispatcherLog);
     }
 
@@ -73,6 +73,16 @@ public sealed class AuthTestFixture : IDisposable
     public ListLogger<ConnectionSession> SessionLog { get; } = new();
 
     public ListLogger<ConnectionAdmission> AdmissionLog { get; } = new();
+
+    public ListLogger<PoolFolders> FoldersLog { get; } = new();
+
+    public ListLogger<LeaseStore> LeasesLog { get; } = new();
+
+    public ListLogger<PoolQuotaLock> QuotaLockLog { get; } = new();
+
+    public ListLogger<VolumeRequestHandler> VolumesLog { get; } = new();
+
+    public ListLogger<PoolRequestHandler> PoolsLog { get; } = new();
 
     public ListLogger<HyperVSocketListener> ListenerLog { get; } = new();
 
@@ -113,7 +123,9 @@ public sealed class AuthTestFixture : IDisposable
         return TestKeys.KeyIn(PoolPath(pool));
     }
 
-    public ConnectionSession Session(ConnectionLimits? limits = null) => new(Dispatcher, limits ?? ConnectionLimits.Default, SessionLog);
+    /// <param name="timeProvider">The session's deadlines (default: real time; a <see cref="ManualTimeProvider"/> with <c>ControlsTimers</c> makes them deterministic).</param>
+    public ConnectionSession Session(ConnectionLimits? limits = null, TimeProvider? timeProvider = null) =>
+        new(Dispatcher, limits ?? ConnectionLimits.Default, timeProvider ?? TimeProvider.System, SessionLog);
 
     /// <summary>
     /// The real listener's admission and serving path (<see cref="HyperVSocketListener.Accept"/>) over this fixture's
@@ -130,10 +142,18 @@ public sealed class AuthTestFixture : IDisposable
     public async Task<AgentResponse> SendAsync(string json, Guid vmId) =>
         await Dispatcher.DispatchAsync(Encoding.UTF8.GetBytes(json), new CallerContext(vmId), CancellationToken.None);
 
-    /// <summary>All captured agent log messages.</summary>
+    /// <summary>
+    /// Every logger this fixture creates (all are <see cref="ListLogger{T}"/> properties; none is created inline), found
+    /// by reflection so a logger added later can't be missed by the "never log a key" checks.
+    /// </summary>
+    public IReadOnlyList<object> AllLoggers =>
+        [.. GetType().GetProperties()
+            .Where(p => p.PropertyType.IsGenericType && p.PropertyType.GetGenericTypeDefinition() == typeof(ListLogger<>))
+            .Select(p => p.GetValue(this)!)];
+
+    /// <summary>All captured agent log messages, from every logger in <see cref="AllLoggers"/>.</summary>
     public IEnumerable<string> AllLogMessages =>
-        new[] { KeyLog.Entries, TrackerLog.Entries, AuthoriserLog.Entries, DispatcherLog.Entries, SessionLog.Entries }
-            .SelectMany(e => e)
+        AllLoggers.SelectMany(l => (IReadOnlyList<LogEntry>)l.GetType().GetProperty(nameof(ListLogger<object>.Entries))!.GetValue(l)!)
             .Select(e => e.Message);
 
     public static string WithKey(string type, string? key, string extra = "") =>

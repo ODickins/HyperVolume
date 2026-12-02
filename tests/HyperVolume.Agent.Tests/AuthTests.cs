@@ -1326,8 +1326,10 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
-    public async Task KeylessFlood_DoesNotDenyTheNodesCsiPods_AndRateLimitedFailuresAreOnlyCountedInTheLog()
+    public async Task KeylessRequestFlood_AtTheDispatcher_DoesNotDenyTheNodesCsiPods_AndRateLimitedFailuresAreOnlyCountedInTheLog()
     {
+        // Requests only, one at a time; the same flood over connections (admission, eviction) is
+        // ConnectionEvictionTests.KeylessFlood_ThroughConnectionAdmission_DoesNotDenyTheNodesCsiPods.
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
         var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
 
@@ -1442,8 +1444,34 @@ public sealed class RequestAuthorisationTests : IDisposable
         File.WriteAllText(PoolKeyFiles.PathFor(_f.PoolPath(broken)), "{ \"authKey\": \"" + current + "\" ");
         await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), brokenVm);
 
+        // Through the listener (admission, evictions, sessions) and a handler that logs (create).
+        var (listener, _) = _f.Listener(maxConnectionsPerVm: 1);
+        using var stop = new CancellationTokenSource();
+        var create = new FakeClient(vm, AuthTestFixture.WithKey("createVolume", current, ",\"name\":\"pvc-a\",\"sizeBytes\":1073741824") + "\n");
+        listener.Accept(create, stop.Token);
+        Assert.Equal("volume", FakeClient.TypeOf(await create.FirstLine.WaitAsync(TimeSpan.FromSeconds(10))));
+        var otherVm = _f.AddVm("node-3", pool);
+        foreach (var guess in new[] { nearMiss, old, current[..8] })
+        {
+            listener.Accept(new FakeClient(otherVm, AuthTestFixture.WithKey("handshake", guess) + "\n"), stop.Token); // each evicts the one before
+        }
+
+        await stop.CancelAsync();
+        await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.NotEmpty(_f.VolumesLog.Entries);
+        Assert.NotEmpty(_f.AdmissionLog.Entries);
+        Assert.NotEmpty(_f.SessionLog.Entries);
+        Assert.Contains(_f.VolumesLog, _f.AllLoggers);
+        Assert.Contains(_f.FoldersLog, _f.AllLoggers);
+        Assert.Contains(_f.LeasesLog, _f.AllLoggers);
+        Assert.Contains(_f.QuotaLockLog, _f.AllLoggers);
+        Assert.Contains(_f.PoolsLog, _f.AllLoggers);
+        Assert.Contains(_f.ListenerLog, _f.AllLoggers);
+
         var logs = _f.AllLogMessages.ToList();
         Assert.NotEmpty(logs);
+        Assert.Contains(_f.VolumesLog.Entries[0].Message, logs);   // the handlers' and admission's logs are checked too
+        Assert.Contains(_f.AdmissionLog.Entries[0].Message, logs);
         foreach (var secret in new[] { old, current, nearMiss })
         {
             for (var i = 0; i + 8 <= secret.Length; i++)

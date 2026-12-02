@@ -53,13 +53,15 @@ public sealed class ConnectionSessionTests : IDisposable
         public override void SetLength(long value) => throw new NotSupportedException();
     }
 
-    /// <summary>Sends <c>first</c> (if any) at once, then one <c>line</c> every <c>every</c> for ever; records output.</summary>
-    private sealed class TrickleStream(string? first, string line, TimeSpan every) : Stream
+    /// <summary>
+    /// A connection the test feeds line by line. <see cref="NextReadAsync"/> completes when the session is waiting for
+    /// input (its deadline timer already set), so the test can then move a controlled clock deterministically.
+    /// </summary>
+    private sealed class ControlledStream : Stream
     {
-        private readonly byte[] _line = Encoding.UTF8.GetBytes(line);
-        private byte[]? _first = first is null ? null : Encoding.UTF8.GetBytes(first);
-
-        public MemoryStream Output { get; } = new();
+        private readonly System.Threading.Channels.Channel<byte[]> _input = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        private readonly SemaphoreSlim _reading = new(0);
+        private readonly MemoryStream _output = new();
 
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -67,36 +69,35 @@ public sealed class ConnectionSessionTests : IDisposable
         public override long Length => throw new NotSupportedException();
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
+        public void Send(string text) => Assert.True(_input.Writer.TryWrite(Encoding.UTF8.GetBytes(text)));
+
+        /// <summary>Waits until the session is blocked reading (a regression can't hang the run: 10 s at most).</summary>
+        public async Task NextReadAsync() => Assert.True(await _reading.WaitAsync(TimeSpan.FromSeconds(10)), "the session never read again");
+
+        public List<string> Lines()
+        {
+            lock (_output)
+            {
+                return [.. Encoding.UTF8.GetString(_output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)];
+            }
+        }
+
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            if (_first is { } first)
-            {
-                _first = null;
-                first.CopyTo(buffer);
-                return first.Length;
-            }
-
-            await Task.Delay(every, cancellationToken);
-            _line.CopyTo(buffer);
-            return _line.Length;
+            _reading.Release();
+            var chunk = await _input.Reader.ReadAsync(cancellationToken);
+            chunk.CopyTo(buffer);
+            return chunk.Length;
         }
 
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            lock (Output)
+            lock (_output)
             {
-                Output.Write(buffer.Span);
+                _output.Write(buffer.Span);
             }
 
             return ValueTask.CompletedTask;
-        }
-
-        public int LinesWritten()
-        {
-            lock (Output)
-            {
-                return Encoding.UTF8.GetString(Output.ToArray()).Count(c => c == '\n');
-            }
         }
 
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
@@ -260,86 +261,114 @@ public sealed class ConnectionSessionTests : IDisposable
         Assert.Equal("messageTooLarge", only.GetProperty("code").GetString());
     }
 
+    /// <summary>A session on a clock whose timers only fire when the test advances it.</summary>
+    private (ManualTimeProvider Clock, ControlledStream Stream, Task Run) StartControlled(TimeSpan idle, TimeSpan lifetime, int maxRateLimited = 3)
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch) { ControlsTimers = true };
+        var limits = new ConnectionLimits(idle, ProtocolInfo.MaxMessageBytes, MaxRateLimitedResponses: maxRateLimited) { UnauthenticatedLifetime = lifetime };
+        var stream = new ControlledStream();
+        var run = _fixture.Session(limits, clock).RunAsync(stream, new CallerContext(CallerVmId), CancellationToken.None);
+        return (clock, stream, run);
+    }
+
+    /// <summary>Sends <paramref name="line"/>, waits until the session is reading again, then moves the clock.</summary>
+    private static async Task SendThenAdvance(ControlledStream stream, ManualTimeProvider clock, string line, TimeSpan by)
+    {
+        stream.Send(line);
+        await stream.NextReadAsync();
+        clock.Advance(by);
+    }
+
+    private bool ClosedBecause(string reason) =>
+        _fixture.SessionLog.Entries.Any(e => e.Message.Contains(reason, StringComparison.Ordinal));
+
     [Fact]
     public async Task IdleConnection_IsClosedAfterTimeout()
     {
-        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromMilliseconds(200), ProtocolInfo.MaxMessageBytes));
+        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(10));
+        await stream.NextReadAsync();
+        await SendThenAdvance(stream, clock, Handshake + "\n", TimeSpan.FromSeconds(29));
+        Assert.False(run.IsCompleted);
 
-        var run = Converse(Handshake + "\n", session, hangAtEnd: true);
+        clock.Advance(TimeSpan.FromSeconds(1));
 
-        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))));
-        Assert.Single(await run);
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("handshake", JsonDocument.Parse(Assert.Single(stream.Lines())).RootElement.GetProperty("type").GetString());
+        Assert.True(ClosedBecause("idle for"));
     }
 
     [Fact]
     public async Task BlankLines_DontResetTheIdleTimer()
     {
         // R2-001: a bare "\n" every so often used to keep a connection open for ever.
-        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromMilliseconds(300), ProtocolInfo.MaxMessageBytes)
+        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(10));
+        await stream.NextReadAsync();
+        for (var i = 0; i < 2; i++)
         {
-            UnauthenticatedLifetime = TimeSpan.FromMinutes(10),
-        });
-        var stream = new TrickleStream(first: null, "\n", TimeSpan.FromMilliseconds(50));
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await SendThenAdvance(stream, clock, "\n", TimeSpan.FromSeconds(10));
+        }
 
-        var run = session.RunAsync(stream, new CallerContext(CallerVmId), stop.Token);
+        Assert.False(run.IsCompleted);
+        await SendThenAdvance(stream, clock, "\n", TimeSpan.FromSeconds(10)); // 30 s since it opened, blank lines throughout
 
-        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5))));
-        Assert.False(stop.IsCancellationRequested);
-        Assert.Equal(0, stream.LinesWritten());
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(stream.Lines());
+        Assert.True(ClosedBecause("idle for"));
     }
 
     [Fact]
     public async Task KeylessPings_CantHoldAConnectionPastItsUnauthenticatedLifetime()
     {
         // R2-001: every ping reset the idle timer, so a keyless pod could hold a connection slot for ever.
-        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromMilliseconds(300), ProtocolInfo.MaxMessageBytes)
+        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60));
+        await stream.NextReadAsync();
+        for (var i = 0; i < 5; i++)
         {
-            UnauthenticatedLifetime = TimeSpan.FromMilliseconds(800),
-        });
-        var stream = new TrickleStream(first: null, "{\"type\":\"ping\"}\n", TimeSpan.FromMilliseconds(50));
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await SendThenAdvance(stream, clock, "{\"type\":\"ping\"}\n", TimeSpan.FromSeconds(10));
+        }
 
-        var run = session.RunAsync(stream, new CallerContext(CallerVmId), stop.Token);
+        Assert.False(run.IsCompleted);
+        await SendThenAdvance(stream, clock, "{\"type\":\"ping\"}\n", TimeSpan.FromSeconds(10)); // 60 s: never idle, but never authorised
 
-        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5))));
-        Assert.False(stop.IsCancellationRequested);
-        Assert.InRange(stream.LinesWritten(), 1, 40); // pings were answered until the lifetime ended
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(6, stream.Lines().Count); // every ping was answered until the lifetime ended
+        Assert.True(ClosedBecause("sent no authorised request within"));
+        Assert.False(ClosedBecause("idle for"));
     }
 
     [Fact]
     public async Task FailingRequests_DontExtendTheUnauthenticatedLifetime_Either()
     {
-        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromMilliseconds(300), ProtocolInfo.MaxMessageBytes, MaxRateLimitedResponses: 1000)
+        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), maxRateLimited: 1000);
+        await stream.NextReadAsync();
+        for (var i = 0; i < 6; i++)
         {
-            UnauthenticatedLifetime = TimeSpan.FromMilliseconds(800),
-        });
-        var stream = new TrickleStream(first: null, AuthTestFixture.WithKey("capacity", null) + "\n", TimeSpan.FromMilliseconds(50));
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await SendThenAdvance(stream, clock, AuthTestFixture.WithKey("capacity", null) + "\n", TimeSpan.FromSeconds(10));
+        }
 
-        var run = session.RunAsync(stream, new CallerContext(CallerVmId), stop.Token);
-
-        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5))));
-        Assert.False(stop.IsCancellationRequested);
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(6, stream.Lines().Count);
+        Assert.True(ClosedBecause("sent no authorised request within"));
     }
 
     [Fact]
     public async Task AfterAnAuthorisedRequest_OnlyTheIdleTimeoutApplies()
     {
-        var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromSeconds(1), ProtocolInfo.MaxMessageBytes)
+        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10));
+        await stream.NextReadAsync();
+        await SendThenAdvance(stream, clock, Handshake + "\n", TimeSpan.FromSeconds(5));
+        for (var i = 0; i < 6; i++)
         {
-            UnauthenticatedLifetime = TimeSpan.FromMilliseconds(200),
-        });
-        var stream = new TrickleStream(Handshake + "\n", "{\"type\":\"ping\"}\n", TimeSpan.FromMilliseconds(50));
-        using var stop = new CancellationTokenSource();
-
-        var run = session.RunAsync(stream, new CallerContext(CallerVmId), stop.Token);
-        await Task.Delay(TimeSpan.FromMilliseconds(1000));
+            await SendThenAdvance(stream, clock, "{\"type\":\"ping\"}\n", TimeSpan.FromSeconds(20)); // well past the 10 s lifetime
+        }
 
         Assert.False(run.IsCompleted);
-        await stop.CancelAsync();
-        await run;
-        Assert.True(stream.LinesWritten() > 5);
+        clock.Advance(TimeSpan.FromSeconds(10)); // 30 s since the last ping
+
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(7, stream.Lines().Count);
+        Assert.True(ClosedBecause("idle for"));
+        Assert.False(ClosedBecause("sent no authorised request within"));
     }
 
     [Fact]

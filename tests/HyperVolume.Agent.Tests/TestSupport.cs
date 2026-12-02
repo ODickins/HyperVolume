@@ -16,12 +16,89 @@ namespace HyperVolume.Agent.Tests;
 /// <summary>
 /// Clock under test control: wall clock (<see cref="GetUtcNow"/>) and monotonic clock (<see cref="GetTimestamp"/>, in
 /// ticks). <see cref="Advance"/> moves both; <see cref="StepWallClock"/> moves only the wall clock, like a time-sync
-/// correction. Timers and delays still run on real time.
+/// correction. Timers and delays run on real time, unless <see cref="ControlsTimers"/>: then they fire only from
+/// <see cref="Advance"/>, on the calling thread, when the monotonic clock reaches them.
 /// </summary>
 public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
 {
+    private readonly List<ManualTimer> _timers = [];
     private DateTimeOffset _now = start;
     private long _timestamp = TimeSpan.TicksPerDay;
+
+    /// <summary>Timers (CancellationTokenSource deadlines, Task.Delay, WaitAsync timeouts) follow <see cref="Advance"/>.</summary>
+    public bool ControlsTimers { get; init; }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        if (!ControlsTimers)
+        {
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+
+        var timer = new ManualTimer(this, callback, state);
+        timer.Change(dueTime, period);
+        return timer;
+    }
+
+    private void FireDueTimers()
+    {
+        while (true)
+        {
+            ManualTimer? due;
+            lock (_timers)
+            {
+                due = _timers.Where(t => t.DueAt <= _timestamp).OrderBy(t => t.DueAt).FirstOrDefault();
+                if (due is null)
+                {
+                    return;
+                }
+
+                due.DueAt = due.Period > TimeSpan.Zero ? due.DueAt + due.Period.Ticks : long.MaxValue;
+            }
+
+            due.Fire();
+        }
+    }
+
+    private sealed class ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
+    {
+        /// <summary>Monotonic ticks when it fires next; <see cref="long.MaxValue"/> when stopped. Guarded by the owner's list.</summary>
+        public long DueAt { get; set; } = long.MaxValue;
+
+        public TimeSpan Period { get; private set; }
+
+        public void Fire() => callback(state);
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (owner._timers)
+            {
+                if (!owner._timers.Contains(this))
+                {
+                    owner._timers.Add(this);
+                }
+
+                DueAt = dueTime == Timeout.InfiniteTimeSpan ? long.MaxValue : owner._timestamp + dueTime.Ticks;
+                Period = period == Timeout.InfiniteTimeSpan ? TimeSpan.Zero : period;
+            }
+
+            return true;
+        }
+
+        public void Dispose()
+        {
+            lock (owner._timers)
+            {
+                owner._timers.Remove(this);
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
 
     public static ManualTimeProvider AtDefaultStart() => new(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
 
@@ -33,8 +110,16 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
 
     public void Advance(TimeSpan by)
     {
-        _now += by;
-        _timestamp += by.Ticks;
+        lock (_timers)
+        {
+            _now += by;
+            _timestamp += by.Ticks;
+        }
+
+        if (ControlsTimers)
+        {
+            FireDueTimers();
+        }
     }
 
     /// <summary>Steps the wall clock only (backwards with a negative value); the monotonic clock doesn't move.</summary>

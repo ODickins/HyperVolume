@@ -255,6 +255,44 @@ public sealed class ConnectionEvictionTests : IDisposable
     }
 
     [Fact]
+    public async Task KeylessFlood_ThroughConnectionAdmission_DoesNotDenyTheNodesCsiPods()
+    {
+        // A keyless pod floods its VM's connection slots with keyless requests (rate-limiting the VM) and idle
+        // connections; the node's CSI pod still connects and is served, and keeps its connection through more flooding.
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        var (listener, admission) = _f.Listener();
+        using var stop = new CancellationTokenSource();
+        var keyless = string.Concat(Enumerable.Repeat(AuthTestFixture.WithKey("handshake", null) + "\n", 10));
+        var flood = new List<FakeClient>();
+        void Flood(int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var client = new FakeClient(vm, i % 2 == 0 ? keyless : "");
+                flood.Add(client);
+                listener.Accept(client, stop.Token);
+            }
+        }
+
+        Flood(3 * AgentOptions.DefaultMaxConnectionsPerVm);
+        Assert.True(SpinWait.SpinUntil(() => _f.Tracker.IsRateLimited(vm), Wait)); // the surviving keyless connections' requests
+
+        var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
+        listener.Accept(csi, stop.Token);
+        Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
+
+        Flood(3 * AgentOptions.DefaultMaxConnectionsPerVm);
+        Assert.True(SpinWait.SpinUntil(() => flood.Count(c => !c.Closed.IsCompleted) <= AgentOptions.DefaultMaxConnectionsPerVm - 1, Wait));
+        Assert.False(csi.Closed.IsCompleted);
+        Assert.InRange(admission.OpenFor(vm), 1, AgentOptions.DefaultMaxConnectionsPerVm); // keyless ones also close after 3 rateLimited replies
+
+        await stop.CancelAsync();
+        await listener.WhenAllServed().WaitAsync(Wait);
+        Assert.Equal(0, admission.OpenTotal);
+    }
+
+    [Fact]
     public async Task AConnection_IsProtectedFromEviction_AsSoonAsItsKeyIsChecked_NotOnlyWhenTheRequestFinishes()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));

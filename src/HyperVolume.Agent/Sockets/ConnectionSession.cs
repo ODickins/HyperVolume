@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.Sockets;
 using HyperVolume.Agent.Handlers;
 using HyperVolume.Protocol;
@@ -30,9 +29,10 @@ public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes,
 /// <see cref="ConnectionLimits.IdleTimeout"/> without a request (blank lines don't count), and after
 /// <see cref="ConnectionLimits.UnauthenticatedLifetime"/> if no request on it has passed authorisation yet. With an
 /// <see cref="AdmittedConnection"/>, it reports its first authorised request (from then on it is never evicted) and
-/// closes when <see cref="ConnectionAdmission"/> evicts it to make room (R3-001).
+/// closes when <see cref="ConnectionAdmission"/> evicts it to make room (R3-001). Deadlines use
+/// <paramref name="timeProvider"/> (monotonic clock and timers), so tests drive them deterministically.
 /// </summary>
-public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLimits limits, ILogger<ConnectionSession> logger)
+public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLimits limits, TimeProvider timeProvider, ILogger<ConnectionSession> logger)
 {
     public Task RunAsync(Stream stream, CallerContext caller, CancellationToken cancellationToken) =>
         RunAsync(stream, caller, connection: null, cancellationToken);
@@ -49,7 +49,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         var reader = new NdjsonLineReader(stream, limits.MaxMessageBytes);
         var rateLimited = 0;
         var protocolErrors = 0;
-        var opened = Stopwatch.GetTimestamp();
+        var opened = timeProvider.GetTimestamp();
         var lastRequest = opened;
         var authorised = false;
         try
@@ -57,12 +57,12 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
             while (true)
             {
                 // Both deadlines are absolute: a blank line doesn't move either, a ping only moves the idle one.
-                var now = Stopwatch.GetTimestamp();
-                var wait = limits.IdleTimeout - Stopwatch.GetElapsedTime(lastRequest, now);
+                var now = timeProvider.GetTimestamp();
+                var wait = limits.IdleTimeout - timeProvider.GetElapsedTime(lastRequest, now);
                 var lifetimeBound = false;
                 if (!authorised)
                 {
-                    var lifetimeLeft = limits.UnauthenticatedLifetime - Stopwatch.GetElapsedTime(opened, now);
+                    var lifetimeLeft = limits.UnauthenticatedLifetime - timeProvider.GetElapsedTime(opened, now);
                     if (lifetimeLeft < wait)
                     {
                         wait = lifetimeLeft;
@@ -71,31 +71,29 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                 }
 
                 LineReadResult read;
-                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+                try
                 {
-                    try
+                    if (wait <= TimeSpan.Zero)
                     {
-                        if (wait <= TimeSpan.Zero)
-                        {
-                            throw new OperationCanceledException();
-                        }
-
-                        deadline.CancelAfter(wait);
-                        read = await reader.ReadLineAsync(deadline.Token).ConfigureAwait(false);
+                        throw new OperationCanceledException();
                     }
-                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+
+                    using var timer = new CancellationTokenSource(wait, timeProvider);
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token);
+                    read = await reader.ReadLineAsync(deadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    if (lifetimeBound)
                     {
-                        if (lifetimeBound)
-                        {
-                            logger.LogDebug("Connection from VM {VmId} sent no authorised request within {Lifetime}; closing", caller.VmId, limits.UnauthenticatedLifetime);
-                        }
-                        else
-                        {
-                            logger.LogDebug("Connection from VM {VmId} idle for {Timeout}; closing", caller.VmId, limits.IdleTimeout);
-                        }
-
-                        return;
+                        logger.LogDebug("Connection from VM {VmId} sent no authorised request within {Lifetime}; closing", caller.VmId, limits.UnauthenticatedLifetime);
                     }
+                    else
+                    {
+                        logger.LogDebug("Connection from VM {VmId} idle for {Timeout}; closing", caller.VmId, limits.IdleTimeout);
+                    }
+
+                    return;
                 }
 
                 switch (read)
@@ -120,7 +118,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         var outcome = await pending.ConfigureAwait(false);
                         var response = outcome.Response;
                         authorised |= outcome.Authorised;
-                        lastRequest = Stopwatch.GetTimestamp();
+                        lastRequest = timeProvider.GetTimestamp();
                         await SendAsync(stream, response, token).ConfigureAwait(false);
                         if (response.Value is UnauthorizedResponse { Reason: UnauthorizedReason.RateLimited }
                             && ++rateLimited >= limits.MaxRateLimitedResponses)
@@ -159,8 +157,8 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
 
     private async Task SendAsync(Stream stream, AgentResponse response, CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(limits.IdleTimeout);
+        using var timer = new CancellationTokenSource(limits.IdleTimeout, timeProvider);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         await NdjsonLineWriter.WriteLineAsync(stream, ProtocolCodec.Encode(response), timeout.Token).ConfigureAwait(false);
     }
 
