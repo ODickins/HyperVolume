@@ -61,6 +61,8 @@ Tools and versions: [`requirements.md`](requirements.md).
 
 **Exit:** `grpcurl -unix` against the socket answers Identity in both modes; unit tests green.
 
+Status: done (commits bb5e229, b806c8a, 6eb4df5 and the docs commit that adds this line).
+
 ## Stage 3 — Agent client and fake agent
 **Goal:** the CSI can talk to the agent safely within its connection rules, and tests can talk to a fake one.
 
