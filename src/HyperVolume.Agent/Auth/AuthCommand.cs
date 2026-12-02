@@ -40,6 +40,7 @@ public static class AuthCommand
     public const string PoolFlag = "--pool";
     public const string ConfirmFlag = "--confirm";
     public const string GraceFlag = "--grace-minutes";
+    public const string ForceFlag = "--force";
 
     public const int DefaultGraceMinutes = 60;
     public const int MaxGraceMinutes = 7 * 24 * 60;
@@ -48,7 +49,7 @@ public static class AuthCommand
     public const int ExitFailure = 1;
     public const int ExitUsage = 2;
 
-    private sealed record Options(string Verb, string? Pool, bool Confirm, int GraceMinutes);
+    private sealed record Options(string Verb, string? Pool, bool Confirm, int GraceMinutes, bool Force);
 
     /// <param name="args">Arguments after <c>auth</c>.</param>
     public static int Run(IReadOnlyList<string> args, AuthCommandContext context)
@@ -102,7 +103,7 @@ public static class AuthCommand
         {
             Init => RunInit(pool, poolPath, context),
             ShowKey => RunShowKey(pool, poolPath, context),
-            _ => RunRotate(pool, poolPath, TimeSpan.FromMinutes(options.GraceMinutes), context),
+            _ => RunRotate(pool, poolPath, TimeSpan.FromMinutes(options.GraceMinutes), options.Force, context),
         };
     }
 
@@ -172,16 +173,32 @@ public static class AuthCommand
         }
     }
 
-    private static int RunRotate(string pool, string poolPath, TimeSpan grace, AuthCommandContext context)
+    private static int RunRotate(string pool, string poolPath, TimeSpan grace, bool force, AuthCommandContext context)
     {
         var now = context.TimeProvider.GetUtcNow();
-        switch (PoolKeyFiles.Rotate(poolPath, now, grace).Value)
+        // Only to report what --force cut short; the guard itself is evaluated under the rotation lock.
+        var droppedUntil = force && PoolKeyFiles.Read(poolPath).Value is PoolKeyFound { Key: var before } && before.PreviousInGrace(now)
+            ? before.PreviousAuthKeyExpiresUtc
+            : null;
+        switch (PoolKeyFiles.Rotate(poolPath, now, grace, force).Value)
         {
+            case PoolKeyPreviousInGrace inGrace:
+                context.Error.WriteLine($"Refused: pool {pool}'s previous key is still accepted until {Format(inGrace.PreviousExpiresUtc)} (grace period of the last rotation).");
+                context.Error.WriteLine($"Rotating again now would drop it at once, and nodes whose Secret still has it would be refused. Wait until then, or add {ForceFlag}.");
+                return ExitUsage;
             case PoolKeyFound { Key: var key }:
                 context.Log.Warning(
                     "Key of pool {Pool} rotated by 'auth rotate-key' on {Host}; the previous key is accepted until {Expires:u}",
                     pool, context.HostName, now + grace);
                 var output = context.Output;
+                if (droppedUntil is { } cutShort)
+                {
+                    context.Log.Warning(
+                        "Rotation of pool {Pool} used {Force}: the key before the previous one, accepted until {Expires:u}, is no longer accepted",
+                        pool, ForceFlag, cutShort);
+                    output.WriteLine($"{ForceFlag}: the older key that was in its grace period until {Format(cutShort)} is no longer accepted.");
+                }
+
                 output.WriteLine($"Pool {pool}: new key created {Format(key.AuthKeyCreatedUtc)}.");
                 output.WriteLine($"The previous key is accepted until {Format(now + grace)} ({grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes); update the cluster's Secret before then.");
                 output.WriteLine($"Key:      {key.AuthKey}");
@@ -304,6 +321,7 @@ public static class AuthCommand
 
         string? pool = null;
         var confirm = false;
+        var force = false;
         int? grace = null;
         for (var i = 1; i < args.Count; i++)
         {
@@ -316,6 +334,10 @@ public static class AuthCommand
             {
                 confirm = true;
             }
+            else if (verb == RotateKey && string.Equals(arg, ForceFlag, StringComparison.OrdinalIgnoreCase))
+            {
+                force = true;
+            }
             else if (verb == RotateKey && string.Equals(arg, GraceFlag, StringComparison.OrdinalIgnoreCase) && grace is null && i + 1 < args.Count
                 && int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var minutes) && minutes <= MaxGraceMinutes)
             {
@@ -327,7 +349,7 @@ public static class AuthCommand
             }
         }
 
-        return new Options(verb, pool, confirm, grace ?? DefaultGraceMinutes);
+        return new Options(verb, pool, confirm, grace ?? DefaultGraceMinutes, force);
     }
 
     private static void WriteSecretExample(TextWriter output, string key, bool replace = false)
@@ -349,8 +371,9 @@ public static class AuthCommand
         writer.WriteLine("Usage (--pool is optional; omitted = the default pool):");
         writer.WriteLine("  HyperVolume.Agent.exe auth init [--pool <name>]                 Create the pool folder and its key if missing.");
         writer.WriteLine("  HyperVolume.Agent.exe auth show-key [--pool <name>]             Print the pool's key and a kubectl example.");
-        writer.WriteLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}]");
+        writer.WriteLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}] [{ForceFlag}]");
         writer.WriteLine("                                                                  New key; the old one is accepted for the grace period.");
+        writer.WriteLine($"                                                                  Refused while a previous key is still in grace, unless {ForceFlag}.");
         writer.WriteLine("  HyperVolume.Agent.exe auth list                                 Pools, key creation, grace periods, ACL check (never keys).");
     }
 }

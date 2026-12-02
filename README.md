@@ -184,7 +184,7 @@ The CSI controller and node pods of that cluster read the key from the `hypervol
 HyperVolume.Agent.exe auth rotate-key --pool prod-k3s --confirm --grace-minutes 60
 ```
 
-The old key keeps working for the grace period (default 60 minutes) so you can update the Secret; after that only the new key is accepted. Every agent picks up the new key on its next request, without a restart. The agent log names each VM that still uses the old key during the grace period, so you can see which nodes haven't picked up the new Secret. Rotating one pool doesn't affect any other.
+The old key keeps working for the grace period (default 60 minutes) so you can update the Secret; after that only the new key is accepted. Every agent picks up the new key on its next request, without a restart. The agent log names each VM that still uses the old key during the grace period, so you can see which nodes haven't picked up the new Secret. Rotating one pool doesn't affect any other. While a previous key is still in its grace period, `rotate-key` refuses to rotate again (it would drop that key at once) and tells you when the grace period ends; add `--force` if you really mean to.
 
 ### Listing pools
 

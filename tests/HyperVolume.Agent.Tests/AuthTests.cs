@@ -221,7 +221,7 @@ public sealed class PoolKeyFileTests : IDisposable
         var key = _f.KeyFor(AuthTestFixture.DefaultPool);
         var before = File.ReadAllText(PoolKeyFiles.PathFor(poolPath));
 
-        Assert.Throws<SimulatedCrashException>(() => PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5), () => throw new SimulatedCrashException()));
+        Assert.Throws<SimulatedCrashException>(() => PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5), force: false, () => throw new SimulatedCrashException()));
 
         Assert.Equal(before, File.ReadAllText(PoolKeyFiles.PathFor(poolPath)));
         Assert.Equal(key, Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key.AuthKey);

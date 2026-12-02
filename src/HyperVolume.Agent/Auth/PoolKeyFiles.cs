@@ -38,6 +38,14 @@ public sealed record PoolKeyBusy(string Reason);
 public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy);
 
 /// <summary>
+/// Rotation refused: the previous key is still accepted until <see cref="PreviousExpiresUtc"/>. Rotating again would
+/// drop it at once (nodes still on it would be refused); pass <c>force</c> to do it anyway.
+/// </summary>
+public sealed record PoolKeyPreviousInGrace(DateTimeOffset PreviousExpiresUtc);
+
+public union PoolKeyRotateResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyPreviousInGrace);
+
+/// <summary>
 /// <c>&lt;VhdRoot&gt;\&lt;pool folder&gt;\_pool.json</c>: <c>{authKey, authKeyCreatedUtc, previousAuthKey, previousAuthKeyExpiresUtc}</c>.
 /// Never written in place: created and rotated by writing a flushed temp file and moving it into place, so readers and
 /// crashes never see an empty or partial file. Creation and rotation are serialised by <c>_pool.lock</c>, so racing
@@ -170,12 +178,15 @@ public static class PoolKeyFiles
     /// <paramref name="grace"/>. Serialised across hosts by <c>_pool.lock</c> (an exclusive <see cref="FileShare.None"/>
     /// handle, see <see cref="TryLock"/>); under it the file is re-read, the new content
     /// written and flushed to a temp file, then moved over <c>_pool.json</c>. A crash at any point leaves either the old
-    /// or the new file, never an empty or partial one. Refuses a missing or unreadable file.
+    /// or the new file, never an empty or partial one. Refuses a missing or unreadable file, and (unless
+    /// <paramref name="force"/>) a file whose previous key is still in its grace period: rotating again would drop it at
+    /// once, refusing nodes that haven't picked up the current key yet.
     /// </summary>
-    public static PoolKeyResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace) => Rotate(poolPath, now, grace, beforeCommit: null);
+    public static PoolKeyRotateResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace, bool force = false) =>
+        Rotate(poolPath, now, grace, force, beforeCommit: null);
 
     /// <param name="beforeCommit">Test hook: runs after the temp file is written, before it replaces the key file.</param>
-    internal static PoolKeyResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace, Action? beforeCommit)
+    internal static PoolKeyRotateResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace, bool force, Action? beforeCommit)
     {
         var path = PathFor(poolPath);
         if (!File.Exists(path))
@@ -185,7 +196,7 @@ public static class PoolKeyFiles
 
         if (TryLock(poolPath, out var rotationLock) is { } lockFailure)
         {
-            return lockFailure;
+            return ToRotateResult(lockFailure);
         }
 
         using (rotationLock)
@@ -193,7 +204,12 @@ public static class PoolKeyFiles
             var read = Read(poolPath);
             if (read.Value is not PoolKeyFound { Key: var current })
             {
-                return read;
+                return ToRotateResult(read);
+            }
+
+            if (!force && current.PreviousInGrace(now))
+            {
+                return new PoolKeyPreviousInGrace(current.PreviousAuthKeyExpiresUtc!.Value);
             }
 
             var rotated = new PoolKey(NewKey(), now, current.AuthKey, now + grace).WithoutExpiredPrevious(now);
@@ -239,6 +255,15 @@ public static class PoolKeyFiles
             }
         }
     }
+
+    private static PoolKeyRotateResult ToRotateResult(PoolKeyResult result) => result.Value switch
+    {
+        PoolKeyFound found => found,
+        PoolKeyMissing missing => missing,
+        PoolKeyBusy busy => busy,
+        PoolKeyUnreadable unreadable => unreadable,
+        _ => new PoolKeyUnreadable("unexpected key file result"),
+    };
 
     private static readonly JsonDocumentOptions StrictJson = new() { AllowDuplicateProperties = false };
 

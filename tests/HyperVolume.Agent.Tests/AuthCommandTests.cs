@@ -142,6 +142,43 @@ public sealed class AuthCommandTests : IDisposable
     }
 
     [Fact]
+    public void RotateKey_AgainWithinTheGracePeriod_IsRefused_UnlessForced()
+    {
+        // AUTH-007: a second rotation silently dropped the previous key that nodes might still be using.
+        Auth("init");
+        Assert.Equal(AuthCommand.ExitSuccess, Auth("rotate-key", "--confirm").ExitCode);
+        var path = PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder));
+        var afterFirst = File.ReadAllText(path);
+        _clock.Advance(TimeSpan.FromMinutes(10));
+
+        var refused = Auth("rotate-key", "--confirm");
+
+        Assert.Equal(AuthCommand.ExitUsage, refused.ExitCode);
+        Assert.Contains("2026-12-02 13:00:00Z", refused.Error, StringComparison.Ordinal);
+        Assert.Contains("--force", refused.Error, StringComparison.Ordinal);
+        Assert.Equal(afterFirst, File.ReadAllText(path));
+        Assert.Empty(refused.Log.Events);
+
+        var current = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath(PoolNames.DefaultFolder)).Value).Key.AuthKey;
+        var forced = Auth("rotate-key", "--confirm", "--force");
+
+        Assert.Equal(AuthCommand.ExitSuccess, forced.ExitCode);
+        Assert.Equal(current, Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath(PoolNames.DefaultFolder)).Value).Key.PreviousAuthKey);
+        Assert.Contains("no longer accepted", forced.Output, StringComparison.Ordinal);
+        Assert.Equal(2, forced.Log.Events.Count(e => e.Level == Serilog.Events.LogEventLevel.Warning));
+    }
+
+    [Fact]
+    public void RotateKey_AfterTheGracePeriod_NeedsNoForce()
+    {
+        Auth("init");
+        Auth("rotate-key", "--confirm", "--grace-minutes", "30");
+        _clock.Advance(TimeSpan.FromMinutes(30));
+
+        Assert.Equal(AuthCommand.ExitSuccess, Auth("rotate-key", "--confirm").ExitCode);
+    }
+
+    [Fact]
     public void List_ShowsPoolsCreationAndGrace_ButNeverKeys()
     {
         Auth("init");
