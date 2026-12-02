@@ -6,7 +6,10 @@
     Silent install:  msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="C:\ClusterStorage\Volume1\hypervolume" /qn
     Fresh install without VHDROOT uses C:\ClusterStorage\Volume1\HyperVolume (created if its parent exists).
     Upgrade without VHDROOT leaves agent.json untouched.
-    Uninstall never touches VHDROOT, agent.json or the logs.
+    Uninstall never touches VHDROOT (its marker/storage ID, _config\cluster.json, _hosts), agent.json,
+    cluster.lastgood.json or the logs.
+    agent.json holds only per-host settings (Agent, Logging). The agent itself seeds the shared
+    VHDROOT\_config\cluster.json on first start and assigns the storage ID in the marker.
   -->
   <Package Name="HyperVolume Agent"
            Manufacturer="HyperVolume"

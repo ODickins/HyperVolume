@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
@@ -37,20 +38,20 @@ public sealed class CheckpointTests : IDisposable
         File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
         Directory.CreateDirectory(_root.Combine(DefaultPool));
         _rootState = new FakeRootState(_root.Path);
-        _leases = new LeaseStore(_rootState, _leaseOptions, new HostIdentity(), _time, new ListLogger<LeaseStore>());
+        _leases = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity(), _time, new ListLogger<LeaseStore>());
         _poolFolders = new PoolFolders(_rootState, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>());
         var capacityOptions = new CapacityOptions();
-        var capacity = new PoolCapacity(new FakeDiskSpace(), capacityOptions, new VirtualDiskSizeCache(_hyperV));
+        var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(capacityOptions), new VirtualDiskSizeCache(_hyperV));
         _handler = new VolumeRequestHandler(
             _rootState, _inventory, _poolFolders, _hyperV, _leases, _volumeLocks, new PoolLocks(),
-            new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(), capacity, capacityOptions, _time,
+            new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(), capacity, Opt.Of(capacityOptions), TestCluster.Configured, _time,
             new ListLogger<VolumeRequestHandler>());
         _poolHandler = new PoolRequestHandler(
             new CallerPools(_inventory, _rootState, _poolFolders), capacity, _leases, new VirtualDiskSizeCache(_hyperV),
             new CheckpointInspector(_hyperV), _time, new ListLogger<PoolRequestHandler>());
         _reconciler = new VolumeReconciler(
-            _options, _leaseOptions, _rootState, _hyperV, _leases, _volumeLocks, _inventory,
-            TestPools.Catalog(new PoolsOptions(), _options), _poolFolders, _time, _log);
+            Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _leases, _volumeLocks, _inventory,
+            TestPools.Catalog(new PoolsOptions(), _options), _poolFolders, TestCluster.Configured, _time, _log);
     }
 
     public void Dispose()
@@ -409,7 +410,7 @@ public sealed class CheckpointTests : IDisposable
         _hyperV.Checkpoints[vm.Id] = new VmCheckpoints(1, CheckpointType.Production);
         await Cycle();
 
-        var handshake = Assert.IsType<HandshakeResponse>(new HandshakeHandler(_rootState, _inventory, _poolFolders, new HostIdentity())
+        var handshake = Assert.IsType<HandshakeResponse>(new HandshakeHandler(_rootState, _inventory, _poolFolders, new HostIdentity(), TestCluster.Configured, new FakeHostSync())
             .Handle(new HandshakeRequest(), As(vm)).Value);
 
         var disk = Assert.Single(handshake.AttachedDisks);
@@ -426,7 +427,7 @@ public sealed class CheckpointTests : IDisposable
         var vm = _hyperV.AddVm("node-1", VmState.Running, FakeHyperVHost.Disk(DiskPath(volume)));
         await Cycle();
 
-        var handshake = Assert.IsType<HandshakeResponse>(new HandshakeHandler(_rootState, _inventory, _poolFolders, new HostIdentity())
+        var handshake = Assert.IsType<HandshakeResponse>(new HandshakeHandler(_rootState, _inventory, _poolFolders, new HostIdentity(), TestCluster.Configured, new FakeHostSync())
             .Handle(new HandshakeRequest(), As(vm)).Value);
 
         Assert.Empty(handshake.Warnings);

@@ -1,4 +1,5 @@
 using HyperVolume.Agent.Checkpoints;
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Leases;
@@ -6,6 +7,7 @@ using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Volumes;
 using HyperVolume.Protocol;
+using Microsoft.Extensions.Options;
 
 namespace HyperVolume.Agent.Reconciliation;
 
@@ -16,8 +18,8 @@ namespace HyperVolume.Agent.Reconciliation;
 /// nothing while the VHDX root is unavailable.
 /// </summary>
 public sealed class VolumeReconciler(
-    ReconcilerOptions options,
-    LeasesOptions leaseOptions,
+    IOptionsMonitor<ReconcilerOptions> reconcilerOptions,
+    IOptionsMonitor<LeasesOptions> leaseOptionsMonitor,
     IVhdRootState vhdRoot,
     IHyperVHost hyperV,
     ILeaseStore leases,
@@ -25,13 +27,21 @@ public sealed class VolumeReconciler(
     VolumeInventory inventory,
     PoolCatalog pools,
     PoolFolders poolFolders,
+    IClusterConfigState clusterConfig,
     TimeProvider timeProvider,
     ILogger<VolumeReconciler> logger) : BackgroundService
 {
     private readonly SemaphoreSlim _cycleLock = new(1, 1);
     private readonly RepeatSuppressor _repeats = new();
-    private readonly VmNamePatterns _allowedVms = new(options.EffectiveAllowedVmNamePatterns);
+    private VmNamePatterns _allowedVms = new(reconcilerOptions.CurrentValue.EffectiveAllowedVmNamePatterns);
+    private IReadOnlyList<string>? _allowedPatterns;
+    private bool _inactive;
     private readonly VirtualDiskSizeCache _sizes = new(hyperV);
+
+    /// <summary>Read live: cluster.json changes apply from the next cycle.</summary>
+    private ReconcilerOptions Options => reconcilerOptions.CurrentValue;
+
+    private LeasesOptions LeaseOptions => leaseOptionsMonitor.CurrentValue;
     private readonly CheckpointInspector _checkpoints = new(hyperV);
     private readonly TimedSuppressor _chainErrors = new(timeProvider, ChainErrorInterval);
     private HashSet<VolumeKey> _chained = [];
@@ -64,16 +74,25 @@ public sealed class VolumeReconciler(
         try
         {
             await vhdRoot.WhenFirstChecked.WaitAsync(stoppingToken).ConfigureAwait(false);
+            await clusterConfig.WhenFirstLoaded.WaitAsync(stoppingToken).ConfigureAwait(false);
             logger.LogInformation(
                 "Reconciler started: every {IntervalSeconds} s, allowed VM names {Patterns}, default pool {DefaultPool}, implicit pools {AllowImplicit}",
-                options.IntervalSeconds, options.EffectiveAllowedVmNamePatterns,
+                Options.IntervalSeconds, Options.EffectiveAllowedVmNamePatterns,
                 pools.DefaultEnabled ? "enabled" : "disabled", pools.AllowImplicit);
             WarnIfPathsMayBeTooLong();
 
             await RunCycleSafelyAsync(stoppingToken).ConfigureAwait(false);
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.IntervalSeconds), timeProvider);
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Options.IntervalSeconds), timeProvider);
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
             {
+                // Reconciler:IntervalSeconds is hot-reloadable.
+                var period = TimeSpan.FromSeconds(Options.IntervalSeconds);
+                if (timer.Period != period)
+                {
+                    logger.LogInformation("Reconcile interval changed to {IntervalSeconds} s", Options.IntervalSeconds);
+                    timer.Period = period;
+                }
+
                 await RunCycleSafelyAsync(stoppingToken).ConfigureAwait(false);
             }
         }
@@ -130,6 +149,31 @@ public sealed class VolumeReconciler(
     {
         // Volumes changed by requests after this point are skipped this cycle (see VolumeLocks).
         var cycleStamp = volumeLocks.CurrentStamp;
+
+        // 0. No cluster settings (no valid cluster.json, no last-known-good): take no actions at all.
+        if (!clusterConfig.Current.HasConfig)
+        {
+            if (!_inactive)
+            {
+                logger.LogWarning("Reconciler inactive: there are no cluster settings (no valid cluster.json and no last-known-good copy). Nothing is changed until there are.");
+                _inactive = true;
+            }
+
+            return;
+        }
+
+        if (_inactive)
+        {
+            logger.LogInformation("Reconciler active again: cluster settings from {Source}", clusterConfig.Current.Source);
+            _inactive = false;
+        }
+
+        // Reconciler:AllowedVmNamePatterns is hot-reloadable.
+        if (!ReferenceEquals(_allowedPatterns, Options.EffectiveAllowedVmNamePatterns))
+        {
+            _allowedPatterns = Options.EffectiveAllowedVmNamePatterns;
+            _allowedVms = new VmNamePatterns(_allowedPatterns);
+        }
 
         // 1. Never act blind: with the root unavailable we can't see leases, so we change nothing.
         if (vhdRoot.Path is not { } root || vhdRoot.Current.Value is VhdRootUnavailable)
@@ -289,6 +333,12 @@ public sealed class VolumeReconciler(
         foreach (var directory in Directory.EnumerateDirectories(root))
         {
             var folderName = Path.GetFileName(directory);
+            if (VolumeFiles.IsReservedFolder(folderName))
+            {
+                // _config and _hosts: HyperVolume's own folders, never pools or volumes.
+                continue;
+            }
+
             if (VolumeFiles.PoolFolderOrNull(folderName) is not { } pool)
             {
                 if (_repeats.IsNew($"folder|{folderName}"))
@@ -622,7 +672,7 @@ public sealed class VolumeReconciler(
         switch (lease.Value)
         {
             case LeaseFound { Lease: var owned } when owned.IsOwnedBy(vm.Id):
-                if (!owned.IsExpired(now) && now - owned.RenewedUtc < leaseOptions.RenewInterval)
+                if (!owned.IsExpired(now) && now - owned.RenewedUtc < LeaseOptions.RenewInterval)
                 {
                     return lease;
                 }

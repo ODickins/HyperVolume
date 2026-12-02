@@ -1,5 +1,6 @@
 using System.Globalization;
 using HyperVolume.Agent.Checkpoints;
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Leases;
@@ -8,6 +9,7 @@ using HyperVolume.Agent.Reconciliation;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Volumes;
 using HyperVolume.Protocol;
+using Microsoft.Extensions.Options;
 
 namespace HyperVolume.Agent.Handlers;
 
@@ -27,7 +29,8 @@ public sealed class VolumeRequestHandler(
     PoolQuotaLock poolQuotaLock,
     VmLocks vmLocks,
     PoolCapacity capacity,
-    CapacityOptions capacityOptions,
+    IOptionsMonitor<CapacityOptions> capacityOptions,
+    IClusterConfigState clusterConfig,
     TimeProvider timeProvider,
     ILogger<VolumeRequestHandler> logger)
 {
@@ -450,12 +453,20 @@ public sealed class VolumeRequestHandler(
         return Math.Max(rounded, MinSizeBytes);
     }
 
-    /// <summary>Name, caller's pool, root available, pool folder present. The pool comes from the caller's VM ID only.</summary>
+    /// <summary>
+    /// Name, cluster settings present, caller's pool, root available, pool folder present. The pool comes from the
+    /// caller's VM ID only. Every request here mutates something, so all are refused without cluster settings.
+    /// </summary>
     private Resolved Resolve(string? name, CallerContext caller)
     {
         if (VolumeNames.Validate(name).Value is InvalidVolumeName invalid)
         {
             return Error(ErrorCode.InvalidArgument, $"'{name}' is not a valid volume name: {invalid.Reason}.");
+        }
+
+        if (!clusterConfig.Current.HasConfig)
+        {
+            return ClusterConfigErrors.Unavailable();
         }
 
         return _callerPools.Resolve(caller).Value switch
@@ -518,9 +529,9 @@ public sealed class VolumeRequestHandler(
                 return Error(ErrorCode.QuotaExceeded, string.Create(CultureInfo.InvariantCulture,
                     $"Pool '{target.Pool.Name}' quota exceeded: requested {exceeded.RequestedBytes} bytes, {exceeded.RemainingBytes} remaining of {exceeded.QuotaBytes}."));
             case InsufficientSpace insufficient:
-                logger.LogWarning("Refused {Bytes} bytes in pool {Pool}: the CSV has no space beyond the {Percent}% reserve", additionalBytes, target.Pool.Name, capacityOptions.ReservePercent);
+                logger.LogWarning("Refused {Bytes} bytes in pool {Pool}: the CSV has no space beyond the {Percent}% reserve", additionalBytes, target.Pool.Name, capacityOptions.CurrentValue.ReservePercent);
                 return Error(ErrorCode.InsufficientSpace, string.Create(CultureInfo.InvariantCulture,
-                    $"No space for {insufficient.RequestedBytes} bytes: {insufficient.AvailableBytes} bytes available on the volume beyond the {capacityOptions.ReservePercent}% reserve."));
+                    $"No space for {insufficient.RequestedBytes} bytes: {insufficient.AvailableBytes} bytes available on the volume beyond the {capacityOptions.CurrentValue.ReservePercent}% reserve."));
             default:
                 return null;
         }

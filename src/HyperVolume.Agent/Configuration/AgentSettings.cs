@@ -4,7 +4,7 @@ using Serilog.Events;
 
 namespace HyperVolume.Agent.Configuration;
 
-/// <summary>The <c>Agent</c> section of agent.json.</summary>
+/// <summary>The <c>Agent</c> section of agent.json (local bootstrap settings).</summary>
 public sealed class AgentOptions
 {
     public const string SectionName = "Agent";
@@ -17,10 +17,13 @@ public sealed class AgentOptions
 
     public int RootPollIntervalSeconds { get; set; } = 15;
 
+    /// <summary>How often <c>&lt;VhdRoot&gt;\_config\cluster.json</c> is checked for changes.</summary>
+    public int ClusterConfigPollSeconds { get; set; } = 30;
+
     public string? VhdRootOrNull => string.IsNullOrWhiteSpace(VhdRoot) ? null : VhdRoot;
 }
 
-/// <summary>The <c>Logging</c> section of agent.json.</summary>
+/// <summary>The <c>Logging</c> section of agent.json (local bootstrap settings).</summary>
 public sealed class LoggingOptions
 {
     public const string SectionName = "Logging";
@@ -36,7 +39,7 @@ public sealed class LoggingOptions
     public int RetainedFileCount { get; set; } = 14;
 }
 
-/// <summary>The <c>Leases</c> section of agent.json.</summary>
+/// <summary>The <c>Leases</c> section of cluster.json.</summary>
 public sealed class LeasesOptions
 {
     public const string SectionName = "Leases";
@@ -52,7 +55,7 @@ public sealed class LeasesOptions
     public TimeSpan RenewInterval => TimeSpan.FromSeconds(RenewIntervalSeconds);
 }
 
-/// <summary>The <c>Reconciler</c> section of agent.json.</summary>
+/// <summary>The <c>Reconciler</c> section of cluster.json.</summary>
 public sealed class ReconcilerOptions
 {
     public const string SectionName = "Reconciler";
@@ -92,7 +95,7 @@ public sealed class PoolOverrideOptions
     public List<string>? VmNamePatterns { get; set; }
 }
 
-/// <summary>The <c>Pools</c> section of agent.json.</summary>
+/// <summary>The <c>Pools</c> section of cluster.json.</summary>
 public sealed class PoolsOptions
 {
     public const string SectionName = "Pools";
@@ -107,7 +110,7 @@ public sealed class PoolsOptions
     public IReadOnlyList<PoolOverrideOptions> EffectiveOverrides => Overrides ?? [];
 }
 
-/// <summary>The <c>Capacity</c> section of agent.json.</summary>
+/// <summary>The <c>Capacity</c> section of cluster.json.</summary>
 public sealed class CapacityOptions
 {
     public const string SectionName = "Capacity";
@@ -121,8 +124,30 @@ public sealed class CapacityOptions
     public int ReservePercent { get; set; } = 10;
 }
 
-/// <summary>Everything loaded from agent.json.</summary>
-public sealed record AgentSettings(AgentOptions Agent, LoggingOptions Logging, LeasesOptions Leases, ReconcilerOptions Reconciler, PoolsOptions Pools, CapacityOptions Capacity)
+/// <summary>
+/// Local bootstrap settings from <c>%ProgramData%\HyperVolume\agent.json</c>: what the agent needs before the CSV is
+/// reachable. Changing them needs a service restart.
+/// </summary>
+public sealed record AgentSettings(AgentOptions Agent, LoggingOptions Logging)
 {
-    public static AgentSettings Defaults() => new(new AgentOptions(), new LoggingOptions(), new LeasesOptions(), new ReconcilerOptions(), new PoolsOptions(), new CapacityOptions());
+    public static AgentSettings Defaults() => new(new AgentOptions(), new LoggingOptions());
+}
+
+/// <summary>
+/// Shared cluster settings from <c>&lt;VhdRoot&gt;\_config\cluster.json</c>: everything that must match on every host
+/// of the cluster. Applied live (see <c>ClusterConfigManager</c>).
+/// </summary>
+public sealed record ClusterSettings(int SchemaVersion, LeasesOptions Leases, ReconcilerOptions Reconciler, PoolsOptions Pools, CapacityOptions Capacity)
+{
+    /// <summary>The newest <c>schemaVersion</c> this agent understands.</summary>
+    public const int CurrentSchemaVersion = 1;
+
+    public const string SchemaVersionKey = "schemaVersion";
+
+    /// <summary>The top-level sections of cluster.json (also the cluster-scoped sections an old agent.json may still contain).</summary>
+    public static readonly IReadOnlyList<string> SectionNames =
+        [PoolsOptions.SectionName, LeasesOptions.SectionName, ReconcilerOptions.SectionName, CapacityOptions.SectionName];
+
+    public static ClusterSettings Defaults() =>
+        new(CurrentSchemaVersion, new LeasesOptions(), new ReconcilerOptions(), new PoolsOptions(), new CapacityOptions());
 }

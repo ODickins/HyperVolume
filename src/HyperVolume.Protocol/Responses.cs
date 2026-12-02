@@ -29,9 +29,36 @@ public enum HandshakeWarningCode
     /// <summary>The calling VM has checkpoints now; attaching is refused until they are merged or deleted.</summary>
     [JsonStringEnumMemberName("hasCheckpoints")]
     HasCheckpoints,
+
+    /// <summary>Another live agent on this storage has applied a different cluster.json (hosts and hashes in the message).</summary>
+    [JsonStringEnumMemberName("configOutOfSync")]
+    ConfigOutOfSync,
+
+    /// <summary>Another live agent reports a different storage ID for this VHDX root: hosts may be looking at different copies of it.</summary>
+    [JsonStringEnumMemberName("storageIdMismatch")]
+    StorageIdMismatch,
 }
 
 public sealed record HandshakeWarning(HandshakeWarningCode Code, string Message);
+
+/// <summary>Where the agent's cluster settings came from.</summary>
+public enum ClusterConfigSource
+{
+    /// <summary><c>&lt;VhdRoot&gt;\_config\cluster.json</c> on the shared storage.</summary>
+    [JsonStringEnumMemberName("shared")]
+    Shared,
+
+    /// <summary>The local last-known-good copy (cluster.json unreachable or invalid at startup).</summary>
+    [JsonStringEnumMemberName("lastKnownGood")]
+    LastKnownGood,
+
+    /// <summary>No cluster settings: every mutating request returns <c>clusterConfigUnavailable</c>.</summary>
+    [JsonStringEnumMemberName("none")]
+    None,
+}
+
+/// <summary>The cluster settings the agent is running on. <see cref="Hash"/> is the SHA-256 of the file's bytes (lowercase hex).</summary>
+public sealed record ClusterConfigInfo(ClusterConfigSource Source, string? Hash, int? SchemaVersion, DateTimeOffset? AppliedAtUtc);
 
 /// <summary>
 /// The pool the calling VM belongs to. <see cref="Name"/> is the pool's folder name under the VHDX root
@@ -96,6 +123,15 @@ public sealed record HandshakeResponse
 
     /// <summary>Conditions the node plugin should surface (checkpoints). Empty when there are none or while not ready.</summary>
     public IReadOnlyList<HandshakeWarning> Warnings { get; init; } = [];
+
+    /// <summary>
+    /// The storage ID from the VHDX root's marker: the stable identity of the storage this host can reach (future CSI
+    /// topology key). Null while the root is unavailable.
+    /// </summary>
+    public Guid? StorageId { get; init; }
+
+    /// <summary>The cluster settings in use; null only from an agent that doesn't report it.</summary>
+    public ClusterConfigInfo? ClusterConfig { get; init; }
 }
 
 /// <summary>Why a VM may not use the agent.</summary>

@@ -87,6 +87,13 @@ public enum ErrorCode
     /// <summary>The calling VM has checkpoints, so a disk attached now would be chained when they're applied. Retry once they're gone.</summary>
     [JsonStringEnumMemberName("vmHasCheckpoints")]
     VmHasCheckpoints,
+
+    /// <summary>
+    /// The agent has no cluster settings (no valid <c>cluster.json</c> and no last-known-good copy), so it changes
+    /// nothing. Retry: it keeps polling and resumes once a valid configuration appears.
+    /// </summary>
+    [JsonStringEnumMemberName("clusterConfigUnavailable")]
+    ClusterConfigUnavailable,
 }
 
 /// <summary>A message that could not be decoded or processed.</summary>

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
@@ -56,12 +57,12 @@ public class ConnectionSessionTests
     {
         var root = new FakeRootState(@"C:\ClusterStorage\Volume1\hypervolume", rootAvailable);
         var folders = new PoolFolders(root, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>());
-        var handshake = new HandshakeHandler(root, new VolumeInventory(), folders, new HostIdentity());
+        var handshake = new HandshakeHandler(root, new VolumeInventory(), folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
         var hyperV = new FakeHyperVHost();
-        var leases = new LeaseStore(root, new LeasesOptions(), new HostIdentity(), TimeProvider.System, new ListLogger<LeaseStore>());
+        var leases = new LeaseStore(root, Opt.Of(new LeasesOptions()), new HostIdentity(), TimeProvider.System, new ListLogger<LeaseStore>());
         var volumes = new VolumeRequestHandler(root, new VolumeInventory(), folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(),
-            new PoolCapacity(new FakeDiskSpace(), new CapacityOptions(), new VirtualDiskSizeCache(hyperV)), new CapacityOptions(), TimeProvider.System, new ListLogger<VolumeRequestHandler>());
-        var pools = new PoolRequestHandler(new CallerPools(new VolumeInventory(), root, folders), new PoolCapacity(new FakeDiskSpace(), new CapacityOptions(), new VirtualDiskSizeCache(hyperV)),
+            new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), new VirtualDiskSizeCache(hyperV)), Opt.Of(new CapacityOptions()), TestCluster.Configured, TimeProvider.System, new ListLogger<VolumeRequestHandler>());
+        var pools = new PoolRequestHandler(new CallerPools(new VolumeInventory(), root, folders), new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), new VirtualDiskSizeCache(hyperV)),
             leases, new VirtualDiskSizeCache(hyperV), new CheckpointInspector(hyperV), TimeProvider.System, new ListLogger<PoolRequestHandler>());
         var dispatcher = new RequestDispatcher(handshake, volumes, pools, new ListLogger<RequestDispatcher>());
         return new ConnectionSession(dispatcher, limits ?? ConnectionLimits.Default, new ListLogger<ConnectionSession>());

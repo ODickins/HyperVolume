@@ -2,11 +2,17 @@ using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Storage;
 
-/// <summary>The VHDX root is online, marked and writable.</summary>
-public sealed record VhdRootReady(string Path);
+/// <summary>
+/// The VHDX root is online, marked and writable. <see cref="Marker"/> carries its storage ID; <see cref="MarkerAssigned"/>
+/// is true when this check gave the marker its ID.
+/// </summary>
+public sealed record VhdRootReady(string Path, StorageMarker? Marker = null, bool MarkerAssigned = false);
 
-/// <summary>The VHDX root cannot be used right now.</summary>
-public sealed record VhdRootUnavailable(string? Path, string Reason)
+/// <summary>
+/// The VHDX root cannot be used right now. <see cref="NeedsAttention"/>: a human has to fix it (an unreadable marker),
+/// logged as an Error rather than a Warning.
+/// </summary>
+public sealed record VhdRootUnavailable(string? Path, string Reason, bool NeedsAttention = false)
 {
     public ProtocolError ToProtocolError() =>
         new(ErrorCode.VhdRootUnavailable, Path is null
@@ -25,6 +31,9 @@ public interface IVhdRootState
     VhdRootCheck Current { get; }
 
     bool IsAvailable { get; }
+
+    /// <summary>The storage ID from the root's marker; null while the root is unavailable.</summary>
+    Guid? StorageId => Current.Value is VhdRootReady { Marker: { } marker } ? marker.StorageId : null;
 
     DateTimeOffset? LastChecked { get; }
 

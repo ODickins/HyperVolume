@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Pools;
@@ -11,7 +12,13 @@ namespace HyperVolume.Agent.Handlers;
 /// Tells the calling VM which pool it belongs to and which managed disks it has, or why it is refused.
 /// Everything is keyed on the caller VM ID from the socket, never on anything in the request.
 /// </summary>
-public sealed class HandshakeHandler(IVhdRootState vhdRoot, IVolumeInventory inventory, PoolFolders poolFolders, HostIdentity host)
+public sealed class HandshakeHandler(
+    IVhdRootState vhdRoot,
+    IVolumeInventory inventory,
+    PoolFolders poolFolders,
+    HostIdentity host,
+    IClusterConfigState clusterConfig,
+    IHostSyncState hostSync)
 {
     public AgentResponse Handle(HandshakeRequest request, CallerContext caller)
     {
@@ -71,7 +78,7 @@ public sealed class HandshakeHandler(IVhdRootState vhdRoot, IVolumeInventory inv
                     ScsiFreeSlots = vm.Scsi?.FreeSlots,
                     ManagedAttachedCount = managed,
                     MaxManagedVolumes = vm.Scsi is { } scsi ? managed + scsi.FreeSlots : null,
-                    Warnings = Warnings(vm),
+                    Warnings = [.. Warnings(vm), .. SyncWarnings(hostSync.Current, clusterConfig.Current)],
                 };
 
             default:
@@ -89,7 +96,31 @@ public sealed class HandshakeHandler(IVhdRootState vhdRoot, IVolumeInventory inv
         InventoryReady = inventoryReady,
         Pool = pool,
         AttachedDisks = disks,
+        Warnings = SyncWarnings(hostSync.Current, clusterConfig.Current),
+        StorageId = vhdRoot.StorageId,
+        ClusterConfig = clusterConfig.Current.ToProtocol(),
     };
+
+    /// <summary>Other live hosts on a different cluster.json or a different storage ID (from their <c>_hosts</c> files).</summary>
+    internal static IReadOnlyList<HandshakeWarning> SyncWarnings(HostSyncFindings findings, ClusterConfigStatus config)
+    {
+        var warnings = new List<HandshakeWarning>();
+        if (findings.OutOfSync.Count > 0)
+        {
+            warnings.Add(new HandshakeWarning(HandshakeWarningCode.ConfigOutOfSync,
+                $"This host applied cluster settings {config.Hash ?? "none"}, but {HostStatusService.Describe(findings.OutOfSync)}. Every host should run the same <VhdRoot>\\_config\\cluster.json."));
+        }
+
+        if (findings.StorageIdMismatches.Count > 0)
+        {
+            warnings.Add(new HandshakeWarning(HandshakeWarningCode.StorageIdMismatch,
+                "Other hosts report a different storage ID for this VHDX root: "
+                + string.Join(", ", findings.StorageIdMismatches.Select(m => $"{m.HostName} reports {m.StorageId}"))
+                + ". Hosts may be looking at different copies of the root."));
+        }
+
+        return warnings;
+    }
 
     /// <summary>Checkpoint conditions on the calling VM, from the latest inventory.</summary>
     internal static IReadOnlyList<HandshakeWarning> Warnings(VmSnapshot vm)

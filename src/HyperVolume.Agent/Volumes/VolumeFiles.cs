@@ -60,9 +60,28 @@ public static class VolumeFiles
         };
     }
 
+    /// <summary><c>_config</c> (cluster.json) and <c>_hosts</c> (host status files): HyperVolume's own, never pools or volumes.</summary>
+    public const string ConfigFolder = "_config";
+
+    public const string HostsFolder = "_hosts";
+
+    public static readonly IReadOnlyList<string> ReservedFolders = [ConfigFolder, HostsFolder];
+
+    public static bool IsReservedFolder(string folderName) =>
+        ReservedFolders.Any(r => string.Equals(r, folderName, StringComparison.OrdinalIgnoreCase));
+
+    public static string ConfigFolderPath(string root) => Path.Combine(root, ConfigFolder);
+
+    public static string HostsFolderPath(string root) => Path.Combine(root, HostsFolder);
+
     /// <summary>Canonical pool folder name for a folder found under the root, or null if it isn't a pool folder.</summary>
     public static string? PoolFolderOrNull(string folderName)
     {
+        if (IsReservedFolder(folderName))
+        {
+            return null;
+        }
+
         if (string.Equals(folderName, PoolNames.DefaultFolder, StringComparison.OrdinalIgnoreCase))
         {
             return PoolNames.DefaultFolder;

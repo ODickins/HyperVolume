@@ -3,6 +3,7 @@ using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Reconciliation;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Volumes;
+using Microsoft.Extensions.Options;
 
 namespace HyperVolume.Agent.Pools;
 
@@ -37,11 +38,11 @@ public union SpaceCheckResult(AllocationAllowed, QuotaExceeded, InsufficientSpac
 /// (<see cref="InsufficientSpace"/>). VHDXs are dynamic, so their virtual size is not taken from the CSV up front.</item>
 /// </list>
 /// </summary>
-public sealed class PoolCapacity(IDiskSpaceProbe diskSpace, CapacityOptions options, VirtualDiskSizeCache sizes)
+public sealed class PoolCapacity(IDiskSpaceProbe diskSpace, IOptionsMonitor<CapacityOptions> options, VirtualDiskSizeCache sizes)
 {
     public CsvSpaceResult MeasureSpace(string poolPath) => diskSpace.Measure(poolPath).Value switch
     {
-        DiskSpace space => new CsvSpace(space.TotalBytes, space.FreeBytes, ReserveFor(space.TotalBytes, options.ReservePercent)),
+        DiskSpace space => new CsvSpace(space.TotalBytes, space.FreeBytes, ReserveFor(space.TotalBytes, options.CurrentValue.ReservePercent)),
         DiskSpaceUnavailable unavailable => unavailable,
         _ => new DiskSpaceUnavailable("unexpected disk space result"),
     };

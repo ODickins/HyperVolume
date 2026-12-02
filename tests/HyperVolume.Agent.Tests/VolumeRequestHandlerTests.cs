@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
@@ -37,13 +38,14 @@ public sealed class VolumeRequestHandlerTests : IDisposable
     private readonly PoolRequestHandler _poolHandler;
     private readonly FakeDiskSpace _disk = new();
     private readonly CapacityOptions _capacity = new();
+    private readonly FakeClusterConfig _clusterConfig = TestCluster.Configured;
     private readonly VirtualMachine _vm;
 
     public VolumeRequestHandlerTests()
     {
         File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
         _rootState = new FakeRootState(_root.Path);
-        _leases = new LeaseStore(_rootState, _leaseOptions, new HostIdentity(), _time, new ListLogger<LeaseStore>());
+        _leases = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity(), _time, new ListLogger<LeaseStore>());
         _poolFolders = new PoolFolders(_rootState, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>());
         _handler = NewHandler(_volumeLocks, new PoolQuotaLock(new ListLogger<PoolQuotaLock>()));
         _poolHandler = new PoolRequestHandler(new CallerPools(_inventory, _rootState, _poolFolders), NewCapacity(), _leases, new VirtualDiskSizeCache(_hyperV), new CheckpointInspector(_hyperV), _time, new ListLogger<PoolRequestHandler>());
@@ -53,16 +55,16 @@ public sealed class VolumeRequestHandlerTests : IDisposable
 
     public void Dispose() => _root.Dispose();
 
-    private PoolCapacity NewCapacity() => new(_disk, _capacity, new VirtualDiskSizeCache(_hyperV));
+    private PoolCapacity NewCapacity() => new(_disk, Opt.Of(_capacity), new VirtualDiskSizeCache(_hyperV));
 
     /// <summary>An agent: its own in-process locks; shares the CSV folder, Hyper-V, inventory and disk space.</summary>
     private VolumeRequestHandler NewHandler(VolumeLocks volumeLocks, PoolQuotaLock quotaLock) => new(
         _rootState, _inventory, _poolFolders, _hyperV, _leases, volumeLocks, new PoolLocks(), quotaLock, new VmLocks(),
-        NewCapacity(), _capacity, _time, new ListLogger<VolumeRequestHandler>());
+        NewCapacity(), Opt.Of(_capacity), _clusterConfig, _time, new ListLogger<VolumeRequestHandler>());
 
     private VolumeReconciler NewReconciler() => new(
-        _options, _leaseOptions, _rootState, _hyperV, _leases, _volumeLocks, _inventory,
-        TestPools.Catalog(_pools, _options), _poolFolders, _time, new ListLogger<VolumeReconciler>());
+        Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _leases, _volumeLocks, _inventory,
+        TestPools.Catalog(_pools, _options), _poolFolders, _clusterConfig, _time, new ListLogger<VolumeReconciler>());
 
     /// <summary>One reconcile cycle, so the inventory knows every VM and its pool.</summary>
     private async Task Inventory()
@@ -136,6 +138,40 @@ public sealed class VolumeRequestHandlerTests : IDisposable
 
         Assert.Equal(ErrorCode.VhdRootUnavailable, ErrorCodeOf(await Create("pvc-a", GiB)));
         Assert.Empty(_hyperV.Created);
+    }
+
+    [Fact]
+    public async Task NoClusterConfig_RefusesEveryMutatingRequest_WithRetryableCode()
+    {
+        await Inventory();
+        _clusterConfig.Current = ClusterConfigStatus.None;
+
+        Assert.Equal(ErrorCode.ClusterConfigUnavailable, ErrorCodeOf(await Create("pvc-a", GiB)));
+        Assert.Equal(ErrorCode.ClusterConfigUnavailable, ErrorCodeOf(await Attach("pvc-a")));
+        Assert.Equal(ErrorCode.ClusterConfigUnavailable, ErrorCodeOf(await Detach("pvc-a")));
+        Assert.Equal(ErrorCode.ClusterConfigUnavailable, ErrorCodeOf(await Resize("pvc-a", 2 * GiB)));
+        Assert.Equal(ErrorCode.ClusterConfigUnavailable, ErrorCodeOf(await Delete("pvc-a")));
+        Assert.Empty(_hyperV.Created);
+    }
+
+    [Fact]
+    public async Task NoClusterConfig_ReconcilerTakesNoAction()
+    {
+        _clusterConfig.Current = ClusterConfigStatus.None;
+        var off = _hyperV.AddVm("node-off", VmState.Off, FakeHyperVHost.Disk(_root.Combine(PoolNames.DefaultFolder, "pvc-x.vhdx")));
+        Directory.CreateDirectory(_root.Combine(PoolNames.DefaultFolder));
+        File.WriteAllText(_root.Combine(PoolNames.DefaultFolder, "pvc-x.vhdx"), "");
+
+        using var reconciler = NewReconciler();
+        await reconciler.RunCycleAsync(CancellationToken.None);
+
+        Assert.Empty(_hyperV.Removed);
+        Assert.Null(_inventory.Current);
+
+        _clusterConfig.Current = FakeClusterConfig.Shared;
+        await reconciler.RunCycleAsync(CancellationToken.None);
+
+        Assert.Contains(_hyperV.Removed, r => r.VmId == off.Id);
     }
 
     // ---- createVolume ----

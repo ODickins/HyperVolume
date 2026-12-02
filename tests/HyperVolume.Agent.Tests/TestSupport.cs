@@ -1,8 +1,10 @@
 using HyperVolume.Agent.Checkpoints;
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
+using HyperVolume.Protocol;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -27,7 +29,9 @@ public sealed class FakeRootState(string? path, bool available = true) : IVhdRoo
 
     public string? Path => path;
 
-    public VhdRootCheck Current => Available && path is not null ? new VhdRootReady(path) : new VhdRootUnavailable(path, "offline (test)");
+    public StorageMarker? Marker { get; set; }
+
+    public VhdRootCheck Current => Available && path is not null ? new VhdRootReady(path, Marker) : new VhdRootUnavailable(path, "offline (test)");
 
     public bool IsAvailable => Current.Value is VhdRootReady;
 
@@ -306,7 +310,7 @@ public sealed class PlainPoolFolderCreator : IPoolFolderCreator
 public static class TestPools
 {
     public static PoolCatalog Catalog(PoolsOptions? pools = null, ReconcilerOptions? reconciler = null) =>
-        new(Options.Create(pools ?? new PoolsOptions()), reconciler ?? new ReconcilerOptions());
+        new(Opt.Of(pools ?? new PoolsOptions()), Opt.Of(reconciler ?? new ReconcilerOptions()));
 }
 
 public sealed record LogEntry(LogLevel Level, string Message);
@@ -364,4 +368,80 @@ public sealed class TempDirectory : IDisposable
         {
         }
     }
+}
+
+/// <summary><see cref="IOptionsMonitor{T}"/> with a settable value; <see cref="Set"/> raises the change callbacks.</summary>
+public sealed class TestOptionsMonitor<T>(T value) : IOptionsMonitor<T>
+{
+    private readonly List<Action<T, string?>> _listeners = [];
+
+    public T CurrentValue { get; private set; } = value;
+
+    public T Get(string? name) => CurrentValue;
+
+    public IDisposable OnChange(Action<T, string?> listener)
+    {
+        lock (_listeners)
+        {
+            _listeners.Add(listener);
+        }
+
+        return new Unsubscribe(() =>
+        {
+            lock (_listeners)
+            {
+                _listeners.Remove(listener);
+            }
+        });
+    }
+
+    public void Set(T value)
+    {
+        CurrentValue = value;
+        Action<T, string?>[] listeners;
+        lock (_listeners)
+        {
+            listeners = [.. _listeners];
+        }
+
+        foreach (var listener in listeners)
+        {
+            listener(value, Options.DefaultName);
+        }
+    }
+
+    private sealed class Unsubscribe(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
+}
+
+public static class Opt
+{
+    public static TestOptionsMonitor<T> Of<T>(T value) => new(value);
+}
+
+/// <summary>Cluster config state under test control; configured (shared, hash "test") unless told otherwise.</summary>
+public sealed class FakeClusterConfig : IClusterConfigState
+{
+    public static readonly ClusterConfigStatus Shared =
+        new(ClusterConfigSource.Shared, "test", ClusterSettings.CurrentSchemaVersion, new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+
+    public ClusterConfigStatus Current { get; set; } = Shared;
+
+    public Task WhenFirstLoaded => Task.CompletedTask;
+
+    public event Action<ClusterConfigStatus>? Applied;
+
+    public void Raise() => Applied?.Invoke(Current);
+}
+
+public sealed class FakeHostSync : IHostSyncState
+{
+    public HostSyncFindings Current { get; set; } = HostSyncFindings.None;
+}
+
+public static class TestCluster
+{
+    public static FakeClusterConfig Configured => new();
 }

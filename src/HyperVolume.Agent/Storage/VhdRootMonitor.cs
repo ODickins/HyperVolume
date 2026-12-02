@@ -82,10 +82,37 @@ public sealed class VhdRootMonitor(
         }
     }
 
+    /// <summary>Information when the marker gets its storage ID; a Warning when the ID changes (regenerate-id, or another copy of the root).</summary>
+    private void LogStorageId(VhdRootCheck previous, VhdRootCheck current)
+    {
+        if (current.Value is not VhdRootReady { Marker: { } marker } ready)
+        {
+            return;
+        }
+
+        if (ready.MarkerAssigned)
+        {
+            logger.LogInformation("Gave VHDX root {VhdRoot} storage ID {StorageId} (marker {Marker})", ready.Path, marker.StorageId, VhdRootMarker.PathFor(ready.Path));
+        }
+
+        if (previous.Value is VhdRootReady { Marker: { } before } && before.StorageId != marker.StorageId)
+        {
+            logger.LogWarning("Storage ID of VHDX root {VhdRoot} changed from {OldStorageId} to {StorageId} (regenerate-id, or the root now points at another copy of the storage)",
+                ready.Path, before.StorageId, marker.StorageId);
+        }
+    }
+
     private void LogIfChanged(Snapshot previous, VhdRootCheck current)
     {
         var isFirst = previous.CheckedAt is null;
         var wasAvailable = previous.Check.Value is VhdRootReady;
+        LogStorageId(previous.Check, current);
+        if (current.Value is VhdRootUnavailable { NeedsAttention: true } attention
+            && previous.Check.Value is not VhdRootUnavailable { NeedsAttention: true })
+        {
+            logger.LogError("VHDX root {VhdRoot} is unavailable and needs attention: {Reason}", attention.Path, attention.Reason);
+            return;
+        }
 
         switch (current)
         {

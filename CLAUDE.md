@@ -6,7 +6,7 @@ Open-source Kubernetes CSI driver for Hyper-V. Each PVC is a VHDX on a Cluster S
 ## Architecture
 | Project | Target | Contains |
 |---|---|---|
-| `src/HyperVolume.Agent` | `net11.0-windows` | Windows Service on each Hyper-V host. `configure` command, settings, Serilog logging, VHDX root monitor, AF_HYPERV listener, request handlers, pools (names, assignment, folders, quota), lease store, Hyper-V CIM access (`IHyperVHost`), volume reconciler + inventory, volume requests (create/attach/detach/resize/delete), checkpoint chain detection. |
+| `src/HyperVolume.Agent` | `net11.0-windows` | Windows Service on each Hyper-V host. `configure` / `config validate` / `storage` commands, bootstrap settings + shared cluster settings (polling manager, custom config provider, last-known-good), host status files, Serilog logging, VHDX root monitor + storage ID, AF_HYPERV listener, request handlers, pools (names, assignment, folders, quota), lease store, Hyper-V CIM access (`IHyperVHost`), volume reconciler + inventory, volume requests (create/attach/detach/resize/delete), checkpoint chain detection. |
 | `src/HyperVolume.Csi` | `net11.0`, Linux | CSI gRPC services (Identity, Controller, Node). Runs in the k8s node VM; formats and mounts disks. |
 | `src/HyperVolume.Protocol` | `net11.0` | Wire messages (records + union types), `ProtocolCodec`, STJ source-gen context and union converters. No I/O. |
 | `src/HyperVolume.Transport` | `net11.0` | `HyperVServiceId` (port↔GUID), `HyperVolumeSocketEndPoint` (SOCKADDR_HV), `HyperVSockets` (socket factory, constants), NDJSON line reader/writer. |
@@ -33,6 +33,8 @@ The CSIDriver uses `attachRequired: false`: there is no ControllerPublish; attac
 - **A pool is the trust boundary.** One pool = one Kubernetes cluster. A VM belongs to exactly one pool, and every operation for that VM is confined to its pool's folder. Within a pool, a compromised node can reach other volumes in the same pool; this matches Kubernetes' own threat model, where a compromised node can already reach any volume the scheduler could place on it. Never let an operation cross pools.
 - Nothing is ever created under VhdRoot (pool folders included) while the root monitor reports it unavailable: with a CSV offline, a path under `C:\ClusterStorage` can resolve to the system drive.
 - Volume names are validated, never sanitised: two different names must never map to the same file.
+- Cluster settings are validated in full before they're applied; invalid or partial content never replaces a working configuration. With no cluster settings at all the agent changes nothing (mutating requests refused, reconciler idle).
+- The storage ID is generated once and never overwritten automatically (an unreadable marker makes the root unavailable instead); only `storage regenerate-id --confirm` changes it.
 
 ## Platform rules
 - Agent is Windows-only. Csi is Linux-only (assembly marked `[SupportedOSPlatform("linux")]`).
@@ -58,14 +60,23 @@ Outputs: `artifacts/publish/agent/HyperVolume.Agent.exe`, `artifacts/msi/HyperVo
 
 Local debugging: run the agent exe from a console (it detects it isn't a service). Set `HYPERVOLUME_AGENT_SETTINGS` to use a settings file other than the ProgramData one.
 
-## Agent settings
-`%ProgramData%\HyperVolume\agent.json`, loaded with Microsoft.Extensions.Configuration (JSON) and validated (`SettingsValidator`). More sections will be added; unknown keys are ignored.
+## Agent settings: per-host bootstrap + shared cluster file
+Settings are split so every agent in a Hyper-V cluster runs the same configuration:
+
+| File | Where | Holds | Changes need |
+|---|---|---|---|
+| `agent.json` (bootstrap) | `%ProgramData%\HyperVolume\` on each host | `Agent` (VhdRoot, Port, RootPollIntervalSeconds, ClusterConfigPollSeconds) and `Logging` | an agent restart |
+| `cluster.json` (shared) | `<VhdRoot>\_config\` on the CSV | `schemaVersion`, `Pools`, `Leases`, `Reconciler`, `Capacity` | nothing: picked up within `ClusterConfigPollSeconds` |
+| `cluster.lastgood.json` | beside `agent.json` | last successfully applied `cluster.json`, byte for byte | (written by the agent) |
+
+Bootstrap (`agent.json`, loaded with Microsoft.Extensions.Configuration, validated by `SettingsValidator.Validate(AgentSettings)`):
 ```json
 {
   "Agent": {
     "VhdRoot": "C:\\ClusterStorage\\Volume1\\hypervolume",
     "Port": 54810,
-    "RootPollIntervalSeconds": 15
+    "RootPollIntervalSeconds": 15,
+    "ClusterConfigPollSeconds": 30
   },
   "Logging": {
     "Directory": "C:\\ProgramData\\HyperVolume\\logs",
@@ -73,48 +84,69 @@ Local debugging: run the agent exe from a console (it detects it isn't a service
     "RollingInterval": "Day",
     "FileSizeLimitMB": 50,
     "RetainedFileCount": 14
-  },
-  "Leases": {
-    "TtlSeconds": 120,
-    "RenewIntervalSeconds": 30
-  },
-  "Reconciler": {
-    "IntervalSeconds": 10,
-    "AllowedVmNamePatterns": [ "*" ]
-  },
-  "Pools": {
-    "Default": { "Enabled": true, "QuotaGB": null },
-    "AllowImplicit": true,
-    "Overrides": [
-      { "Name": "prod-k3s", "QuotaGB": 2000, "VmNamePatterns": [ "prod-k3s-*" ] }
-    ]
-  },
-  "Capacity": {
-    "ReservePercent": 10
   }
 }
 ```
-- `Capacity:ReservePercent` (whole percent, 0–50, default 10; validated at load like everything else, so out of range is fatal at startup): the share of the VHDX root's volume (the CSV) HyperVolume never allocates into, so it can't fill the volume the VMs' own disks live on. `configure` writes it into a new file.
-- Validation: `TtlSeconds` 30–3600; `RenewIntervalSeconds` ≥ 1 and ≤ TTL/3; `Reconciler:IntervalSeconds` 1..`RenewIntervalSeconds`; patterns non-empty strings. Patterns use `*`/`?` wildcards, are case-insensitive and must match the whole VM name. Missing key → `["*"]`; explicit `[]` → no VM allowed (handled specially in `SettingsLoader`, because the binder drops empty arrays).
-- Pools validation (`PoolsOptionsValidator`): every `Pools:Overrides[].Name` goes through `PoolNames.Normalise`. An **invalid** name (missing/null, `con`, `___`, `a_b`, `-bad`, 64+ chars, …) and **duplicate** names after normalisation (`Prod-K3s` + `_prod-k3s`) are both **fatal at startup**. All overrides are checked first and **every** problem is reported together, each naming the entry's index, its original value and the reason (e.g. `Pools:Overrides[1]:Name 'con' is not a valid pool name: 'con' is a reserved Windows device name.`). `QuotaGB` is null (unlimited) or 1–1048576. The same validator runs at load (agent and `configure`, which then refuses to write and leaves the file untouched) and as `IValidateOptions<PoolsOptions>` with `ValidateOnStart`, so it always fails before any background service starts.
-- The settings file a default MSI install writes (default pool enabled, no overrides) puts every VM in `_default` with no further configuration.
-- `HyperVolume.Agent.exe configure [--vhd-root <path>] [--create-vhd-root] [--port n] [--root-poll-interval s] [--log-directory p] [--log-level l]`: creates the file with defaults if missing, otherwise changes only the keys passed (comments and unknown keys elsewhere are kept; it never writes an invalid file). Writes the `.hypervolume` marker into VhdRoot. `--create-vhd-root` creates the root folder if missing, but only its last segment: the parent (the CSV mount point) must exist. Exit codes: 0 ok, 1 failure, 2 usage.
-- Missing file → agent runs with defaults (root unconfigured) and logs a warning. Invalid or unreadable file (including invalid or duplicate pool override names) → agent logs Fatal with every error (file + Event Log) and exits 1. That is the only reason it exits; every other config or environment problem is logged and retried.
+Cluster (`<VhdRoot>\_config\cluster.json`, `ClusterSettingsLoader`, validated by `SettingsValidator.Validate(ClusterSettings)` incl. `PoolsOptionsValidator`):
+```json
+{
+  "schemaVersion": 1,
+  "Leases": { "TtlSeconds": 120, "RenewIntervalSeconds": 30 },
+  "Reconciler": { "IntervalSeconds": 10, "AllowedVmNamePatterns": [ "*" ] },
+  "Pools": {
+    "Default": { "Enabled": true, "QuotaGB": null },
+    "AllowImplicit": true,
+    "Overrides": [ { "Name": "prod-k3s", "QuotaGB": 2000, "VmNamePatterns": [ "prod-k3s-*" ] } ]
+  },
+  "Capacity": { "ReservePercent": 10 }
+}
+```
+- `Agent:ClusterConfigPollSeconds` 1–3600, default 30.
+- `schemaVersion` is **required** (int ≥ 1; missing, `{}`, garbage → invalid). Higher than `ClusterSettings.CurrentSchemaVersion` (1) → Warning, known keys still applied. Unknown keys → ignored, Debug log (a reflection walk over the option types finds them).
+- `Capacity:ReservePercent` (whole percent, 0–50, default 10): the share of the VHDX root's volume (the CSV) HyperVolume never allocates into, so it can't fill the volume the VMs' own disks live on.
+- Validation: `TtlSeconds` 30–3600; `RenewIntervalSeconds` ≥ 1 and ≤ TTL/3; `Reconciler:IntervalSeconds` 1..`RenewIntervalSeconds`; patterns non-empty strings. Patterns use `*`/`?` wildcards, are case-insensitive and must match the whole VM name. Missing key → `["*"]`; explicit `[]` → no VM allowed (`ClusterSettingsLoader.FixEmptyPatterns`, also run as a `PostConfigure`, because the binder drops empty arrays).
+- Pools validation (`PoolsOptionsValidator`): every `Pools:Overrides[].Name` goes through `PoolNames.Normalise`. An **invalid** name (missing/null, `con`, `___`, `a_b`, `-bad`, 64+ chars, …) and **duplicate** names after normalisation (`Prod-K3s` + `_prod-k3s`) make the file invalid. All overrides are checked and **every** problem is reported together, each naming the entry's index, its original value and the reason (e.g. `Pools:Overrides[1]:Name 'con' is not a valid pool name: 'con' is a reserved Windows device name.`). `QuotaGB` is null (unlimited) or 1–1048576. Also registered as `IValidateOptions<PoolsOptions>` (defence in depth; the manager never applies invalid data).
+
+**Loading and hot reload (`Cluster/ClusterConfigManager`, `Configuration/ClusterConfigurationProvider`):**
+- `ClusterConfigurationProvider` is a custom `ConfigurationProvider` behind its own `IConfiguration`; `AddClusterOptions` binds `Pools`/`Leases`/`Reconciler`/`Capacity` from it with `services.Configure<T>(section)`. The manager validates a file in full, then calls `provider.Apply(data)`: it swaps the provider's `Data` and calls `OnReload()`, which fires the configuration reload token; the options infrastructure (`IOptionsMonitor<T>`) clears its cache, rebinds and raises `OnChange`. Consumers read `CurrentValue` at use: `LeaseStore` (TTL), `PoolCapacity` (reserve), `VolumeRequestHandler`, `PoolCatalog` (rebuilds its snapshot when the options instance changes), `VolumeReconciler` (allow-list, lease timings, and its `PeriodicTimer.Period` for `IntervalSeconds`).
+- **Polling only** (no `FileSystemWatcher`: unreliable for edits made from another node of a CSV). Every `ClusterConfigPollSeconds` the file is read and SHA-256 hashed (lowercase hex of the bytes); same hash as applied → nothing. The hash, not the last-write time, decides (a timestamp misses an edit within its resolution or a copy that preserves it; the file is tiny). A changed hash is validated in full; valid → applied; invalid → current config kept, **one** Error listing every problem (the rejected hash is remembered, so it isn't repeated until the content changes again), retried next poll. A torn or partial read fails validation and is simply retried. Never applies partial or invalid data.
+- Every apply logs Information with old → new hash and the changed sections; updates `ClusterConfigStatus(Source, Hash, SchemaVersion, AppliedAtUtc)` (`IClusterConfigState`); raises `Applied`; when the source is the shared file, writes `cluster.lastgood.json` atomically (temp + `File.Move(overwrite: true)`).
+- **Startup order:** (1) `agent.json`: invalid → Fatal, exit 1 (the only fatal config error); (2) shared `cluster.json` if the root is available and the file valid (seeded first if missing); (3) else `cluster.lastgood.json` with a Warning; (4) else **no config**: handshake works (`clusterConfig.source: none`), every mutating request (create/attach/detach/resize/delete) returns retryable `clusterConfigUnavailable`, the reconciler takes no actions and publishes no inventory (so capacity/listVolumes are `notReady`). Polling continues; the first valid shared file is applied. On LKG, the shared file replaces it as soon as it's valid (same hash → just switches the source to shared).
+- **Seeding:** while the root is available, its marker exists and `cluster.json` is missing, the agent creates it **exclusively**: written to a temp file in `_config`, then `File.Move(overwrite: false)`; the loser of a race gets an IOException and reads the winner's file. Seed = the legacy cluster sections still in the local `agent.json` (pre-split layout; pools and quotas preserved), else built-in defaults (`ClusterSettingsLoader.DefaultDocument()`). Invalid legacy sections → Error and **no** seeding (seeding defaults would silently drop the pools).
+- Once `cluster.json` exists, cluster sections in a local `agent.json` are ignored with **one** Warning naming them. The agent never edits `agent.json`.
+- **Hot reload scope:** `Pools`, `Capacity`, `Reconciler` (allow-list, interval) and `Leases` (TTL applies on the next acquire/renew) are live. A VM whose pool changes while it has disks attached keeps them: nothing is moved or detached; the reconciler's cross-pool rule (Error, change nothing) applies. Removing a pool never deletes its folder. Bootstrap settings still need a restart.
+- `HyperVolume.Agent.exe configure [--vhd-root <path>] [--create-vhd-root] [--port n] [--root-poll-interval s] [--cluster-config-poll s] [--log-directory p] [--log-level l]`: creates `agent.json` (Agent + Logging only) with defaults if missing, otherwise changes only the keys passed (comments, unknown keys and any legacy cluster sections are kept untouched; it never writes an invalid file). Writes the legacy `.hypervolume` marker into VhdRoot if missing; never touches the storage ID or `cluster.json`. `--create-vhd-root` creates the root folder if missing, but only its last segment: the parent (the CSV mount point) must exist. Exit codes: 0 ok, 1 failure, 2 usage.
+- `HyperVolume.Agent.exe config validate <path>`: validates with exactly the agent's rules and prints every problem. A file with `schemaVersion` (or without `Agent`/`Logging`) is checked as `cluster.json`, else as a local `agent.json`. Exit 0 valid, 1 invalid/unreadable, 2 usage.
+- Missing `agent.json` → agent runs with defaults (root unconfigured) and logs a warning. The default MSI install yields the `_default` pool enabled, no overrides: every VM in `_default` with no further configuration.
 - Logging: Serilog rolling file (`agent-YYYYMMDD.log`, rolls by interval and by size, `RetainedFileCount` caps total files). Windows Event Log (source "HyperVolume Agent") gets only start/stop (`AgentLifecycle` category) and Fatal.
 
-## VHDX root monitor
-`VhdRootMonitor` (exposed as `IVhdRootState`) checks VhdRoot at startup and every `RootPollIntervalSeconds`. Available = folder exists + contains `.hypervolume` + a probe file can be created. Probes time out after 10 s (hung storage). Logs one startup line, then only transitions. Every volume request calls `IVhdRootState.RequireAvailable()` first and, on `VhdRootUnavailable`, return its `ToProtocolError()` (`vhdRootUnavailable`).
+## Host status and sync check (`Cluster/HostStatusService`)
+- Each agent writes `<VhdRoot>\_hosts\<hostname>.json` atomically (temp + move): `hostName`, `agentVersion`, `appliedConfigHash`, `appliedAtUtc`, `lastHeartbeatUtc`, `storageId`. Written on every apply (and storage ID change) and at least every 5 minutes; only while the root is available and the marker exists.
+- Every `ClusterConfigPollSeconds` it reads the other hosts' files. Heartbeat older than 15 minutes → stale, ignored. Unreadable → skipped (Debug).
+- Different `appliedConfigHash` on a live host → `ConfigOutOfSync`: Warning at most every 10 minutes, and handshake warning `configOutOfSync` listing hosts and hashes.
+- Different `storageId` on a live host → `StorageIdMismatch`: Error at most every 10 minutes, and handshake warning `storageIdMismatch`.
+
+## VHDX root monitor and storage ID
+`VhdRootMonitor` (exposed as `IVhdRootState`) checks VhdRoot at startup and every `RootPollIntervalSeconds`. Available = folder exists + contains `.hypervolume` + the marker has (or is given) a storage ID + a probe file can be created. Probes time out after 10 s (hung storage). Logs one startup line, then only transitions. Every volume request calls `IVhdRootState.RequireAvailable()` first and, on `VhdRootUnavailable`, returns its `ToProtocolError()` (`vhdRootUnavailable`). `IVhdRootState.StorageId` is the current ID (null while unavailable).
+
+**Storage ID (`Storage/StorageIds`).** The marker `<VhdRoot>\.hypervolume` is JSON `{storageId, createdUtc, createdByHost, note}`: a UUID generated once, naming this copy of the data.
+- **Why it lives with the data, not in config:** the ID identifies the *storage*, so it must travel with it. Every host that mounts the CSV reads the same marker and gets the same ID without coordination; a restored or replicated copy of the root carries its ID with it (so a copy is detectable as a duplicate); and it can't drift through a config edit or a per-host typo. It is never in `cluster.json` or `agent.json`.
+- A missing marker is **never** created by the agent (its absence means the root isn't the real, online folder); `configure` writes it.
+- Marker present without a `storageId` (legacy empty/plain-text marker, or JSON without the key): the agent upgrades it in place under an exclusive open (`FileShare.None`, `WriteThrough`, re-read after opening, sharing violations retried with jitter), so racing hosts agree on one ID. Logged at Information when assigned, Warning if a running agent sees it change.
+- Marker present but **unreadable** (bad JSON, non-UUID `storageId`) → root unavailable with an Error ("needs attention"); never overwritten automatically.
+- Handshake `storageId` (null while the root is unavailable). The `_hosts` comparison gives `StorageIdMismatch` (see above).
+- `HyperVolume.Agent.exe storage show`: prints ID, created time and creating host (root from `agent.json`). `storage regenerate-id --confirm`: new UUID in the marker (refused without `--confirm`, exit 2; refused on an unreadable or missing marker), logged at Warning in the agent log, and prints that PVs bound to the old ID won't schedule. Only for an intentional copy of a root.
 
 ## Volumes: the VHDX root is the database
 - **Layout:** `VhdRoot\<poolFolder>\<name>.vhdx` and `<name>.lease` beside it. `<name>` is the CSI volume name; with the default external-provisioner that's `pvc-<uid>`, the same as the Kubernetes PV name, so files on disk match `kubectl get pv`. **The volume ID is the volume name**; names only need to be unique within a pool. Internally a volume is `VolumeKey(Pool, Name)` (logged as `pool/name`).
 - Files directly in VhdRoot are not managed (a `.vhdx`/`.lease` there gets one warning per file). Folders that aren't pool folders, subfolders of pool folders and invalid names are ignored (logged once).
-- **Reserved prefix:** folders and files starting with `_` belong to HyperVolume (`_default` today). User pool names have all leading `_` stripped, so they can never reach a reserved folder; volume names starting with `_` are invalid.
+- **Reserved prefix:** folders and files starting with `_` belong to HyperVolume. `_default` is the only `_` pool folder; `_config` (`cluster.json`) and `_hosts` (host status files) are reserved folders (`VolumeFiles.ReservedFolders`): never pools, never scanned for volumes or leases, never listed, never warned about. They are created only while the root is available and its marker exists, with the same SYSTEM + Administrators-only ACL as pool folders (`IPoolFolderCreator`). User pool names have all leading `_` stripped, so they can never reach a reserved folder; volume names starting with `_` are invalid.
 - **Volume names** (`VolumeNames.Validate`, validate, never sanitise): 1–128 chars of `[a-z0-9.-]`, starting and ending with `[a-z0-9]`, no `..`, not a Windows device name once any extension is removed (`con`, `con.x`, `nul`, `com3`, `lpt1.tar.gz`). Uppercase is invalid. On disk a name must be valid exactly as written; extensions match case-insensitively. Hyper-V-reported paths have ASCII case folded first (NTFS is case-insensitive).
 - `VolumeFiles` owns naming and the "managed disk" test: the disk's parent folder is a pool folder directly under VhdRoot and its file is `<valid name>.vhdx`. Paths are compared case-insensitively after normalising (`\\?\`, `\??\` prefixes stripped, `GetFullPath`, trailing separator trimmed).
 - Path length: at startup the reconciler warns if VhdRoot + longest possible pool folder (63 with implicit pools, else the longest configured) + 128 + `.lease` exceeds 240 characters. The MSI default root (37 chars) fits.
 
 ## Volume requests (`VolumeRequestHandler`)
-- Prelude for every request: name valid (`invalidArgument`) → caller's pool from the inventory, by socket VM ID only (`notReady` if unknown, `poolRefused`) → root available (`vhdRootUnavailable`) → pool folder ensured. The path is always `VhdRoot\<caller's pool>\<name>.vhdx`, so a VM can only ever see its own pool's volumes (another pool's volume is `notFound`).
+- Prelude for every request: name valid (`invalidArgument`) → cluster settings loaded (`clusterConfigUnavailable`, retry; see Agent settings) → caller's pool from the inventory, by socket VM ID only (`notReady` if unknown, `poolRefused`) → root available (`vhdRootUnavailable`) → pool folder ensured. The path is always `VhdRoot\<caller's pool>\<name>.vhdx`, so a VM can only ever see its own pool's volumes (another pool's volume is `notFound`).
 - Each request holds the volume's `VolumeLocks` lock throughout (same lock as the reconciler). Attach/detach/delete also `MarkChangedOnExit`: the reconciler skips a volume changed since its cycle started (its VM listing would be stale and could release a just-taken lease).
 - **Checkpoint gates** (attach, detach, resize, delete): see **Checkpoints**. A chained volume is refused with `inCheckpointChain`; attach to a VM with checkpoints with `vmHasCheckpoints`.
 - **create** `{name, sizeBytes}`: size 1..64 TiB, rounded up to a whole MiB, minimum 3 MiB. Under the pool's `PoolLocks` lock and the cross-host `PoolQuotaLock` (every pool; held until the create finishes): existing file with the same virtual size → success `created:false` (no quota or space check); different → `alreadyExists`; unreadable → `hyperVError` (never replaced). Then the **quota and space rules** (see Capacity) → `quotaExceeded` / `insufficientSpace`. Dynamic VHDX only (no fixed-size option), 1 MiB blocks, 512/4096 sectors.
@@ -181,22 +213,25 @@ Local debugging: run the agent exe from a console (it detects it isn't a service
 - handshake `maxManagedVolumes` → CSI `NodeGetInfo.max_volumes_per_node`.
 - `ResizeVirtualDiskAsync(path, size)`: `Msvm_ImageManagementService.ResizeVirtualHardDisk(Path, MaxInternalSize)`.
 
-## Future: CSI topology (multi Hyper-V cluster)
-Design decision, NOT yet implemented (neither in the agent nor in `HyperVolume.Csi`).
-- **Problem:** a Kubernetes cluster may span node VMs on more than one Hyper-V failover cluster. A HyperVolume disk lives on one Hyper-V cluster's CSV and can only be attached to VMs running on that Hyper-V cluster. Without topology, Kubernetes could schedule a pod onto a node that can never attach its volume.
-- **Agent requirement (to do before or alongside the CSI driver):** the handshake must report the Hyper-V **failover cluster name** of the host (via the Failover Cluster WMI API, `root\MSCluster`), or null for a standalone host. It must be stable across all hosts in the same cluster.
+## Future: CSI topology (storage ID)
+Design decision, NOT yet implemented in `HyperVolume.Csi`. The agent side (storage ID in the marker, handshake `storageId`) is done.
+- **Problem:** a Kubernetes cluster may span node VMs that can't all reach the same storage: several Hyper-V failover clusters, standalone hosts, or several CSVs. A HyperVolume disk lives under one VHDX root and can only be attached to VMs on hosts that mount that root. Without topology, Kubernetes could schedule a pod onto a node that can never attach its volume.
+- **Topology key:** `csi.hypervolume.io/storage` = the VHDX root's **storage ID** from the handshake. No failover-cluster name is needed (and the agent doesn't report one).
+- **Rationale:** the storage ID names exactly what matters, "which hosts can reach this data": every host mounting the CSV reads the same marker, so they share a segment automatically; a standalone host's local root gets its own ID, pinning its volumes to it; two roots on one Hyper-V cluster (two CSVs) are two segments, which a cluster name couldn't express. It needs no WMI cluster queries, works the same on standalone hosts, and survives cluster renames. It's stored with the data (see **VHDX root monitor and storage ID**), so it can't drift through configuration.
 - **CSI design (when the driver is built):**
   - The plugin declares the `VOLUME_ACCESSIBILITY_CONSTRAINTS` capability.
-  - `NodeGetInfo` returns `accessible_topology` with the key `csi.hypervolume.io/hyperv-cluster` = the cluster name from the handshake. Standalone hosts use the host name instead, so their volumes are pinned to that host.
-  - `CreateVolume` uses the topology requirement from the request (preferred segment first) and returns the volume's `accessible_topology` set to the Hyper-V cluster the volume was created on.
-  - The StorageClass uses `volumeBindingMode: WaitForFirstConsumer`, so the pod is scheduled first and the volume is created on that node's Hyper-V cluster.
-  - The controller can only create volumes on its own host's Hyper-V cluster (it talks to its local agent). If the requested topology doesn't match, return `ResourceExhausted` so the provisioner retries. Each Hyper-V cluster needs a controller replica able to serve it (e.g. one controller per topology segment, or controller replicas spread across segments).
-- **Why it matters even for single-cluster users:** it's harmless when there's only one segment, and it makes standalone Hyper-V hosts (no failover cluster) work correctly by pinning volumes to their host.
+  - `NodeGetInfo` returns `accessible_topology` `{csi.hypervolume.io/storage: <storageId>}` from the node's handshake (no storage ID → the plugin isn't ready; don't register a node without a segment).
+  - `CreateVolume` honours the request's topology requirement (preferred segments first) and returns the volume's `accessible_topology` = the storage ID of the root it was created on.
+  - The StorageClass uses `volumeBindingMode: WaitForFirstConsumer`, so the pod is scheduled first and the volume is created where that node can reach it.
+  - A controller can only create volumes on its local agent's root. If the requested topology doesn't include its storage ID, return `ResourceExhausted` so the provisioner retries elsewhere. Each storage domain (storage ID) needs a controller replica able to serve it (one controller per segment, or replicas spread across segments).
+- **Topology changes:** PV node affinity is immutable once the PV exists. The node plugin re-checks the storage ID through the handshake (periodically and on reconnect) and restarts itself when it changes, so the kubelet re-registers the node with the new `accessible_topology`; volumes bound to the old ID won't schedule on it any more (that is the point of `storage regenerate-id`'s warning).
+- **Duplicates:** a copied root (restored backup, storage replication, cloned CSV) carries the same storage ID. If both copies are mounted live, Kubernetes would treat them as one segment and attach "the same" volume from two different copies. Run `HyperVolume.Agent.exe storage regenerate-id --confirm` on the copy before using it, and **never run two live roots with the same storage ID**. Hosts that see a different ID in another live host's `_hosts` file report `StorageIdMismatch`.
+- **Why it matters even for single-cluster users:** with one segment it's harmless, and it makes standalone hosts and multi-CSV setups correct without extra configuration.
 
 ## Volume reconciler
-`VolumeReconciler` (BackgroundService) waits for the first root check, then runs every `Reconciler:IntervalSeconds`, one cycle at a time; each volume is handled under its own `VolumeLocks` semaphore (volume requests take the same lock; volumes changed by a request since the cycle started are skipped until the next cycle). One failing volume never stops the cycle. A cycle:
+`VolumeReconciler` (BackgroundService) waits for the first root check and the first cluster-config load, then runs every `Reconciler:IntervalSeconds` (live: the timer period follows a `cluster.json` change), one cycle at a time. With no cluster settings at all (`ClusterConfigSource.None`) a cycle does nothing and publishes no inventory (Warning once, Information when it resumes); each volume is handled under its own `VolumeLocks` semaphore (volume requests take the same lock; volumes changed by a request since the cycle started are skipped until the next cycle). One failing volume never stops the cycle. A cycle:
 1. Root unavailable → do nothing, create nothing (logged once).
-2. Enumerate pool folders (`_default` plus every immediate subfolder whose name is already a normalised pool name; others logged once and ignored), and the `<name>.vhdx` / `<name>.lease` files directly in each.
+2. Enumerate pool folders (`_default` plus every immediate subfolder whose name is already a normalised pool name; `_config`/`_hosts` skipped silently; others logged once and ignored), and the `<name>.vhdx` / `<name>.lease` files directly in each.
 3. List VMs on this host (Hyper-V error → log, keep the previous snapshot), assign each to a pool (refusals: Error for conflicting/invalid tags, Warning for no pool / pool not allowed), and create missing pool folders for assigned pools.
 4. For each managed disk attached to a VM (directly, or through a checkpoint chain; see **Checkpoints**):
    - VM not on the allow-list → Warning, never touched.
@@ -245,9 +280,9 @@ Design decision, NOT yet implemented (neither in the agent nor in `HyperVolume.C
 - Newline-delimited JSON: one UTF-8 JSON object per line, `\n` (or `\r\n`) terminated, max 64 KB per line. One response line per request line.
 - Every message has a `type` discriminator; every response has `protocolVersion` (currently **1**).
 - Requests: `AgentRequest` union (`handshake`, `createVolume`, `attachVolume`, `detachVolume`, `resizeVolume`, `deleteVolume`, `capacity`, `listVolumes {maxEntries?, startingToken?}`; no request ever carries a VM ID). Extra responses: `capacity {pool,csvTotalBytes,csvFreeBytes,reserveBytes,quotaBytes,usedVirtualBytes,usedFileBytes,allocatableBytes}` and `volumeList {pool,volumes,nextToken}`. Responses: `AgentResponse` union (`handshake` | `handshakeRefused` | `volume {pool,name,path,sizeBytes,created?|resized?}` | `volumeAttached {pool,name,path,controllerNumber,controllerLocation,controllerVmbusId,virtualSizeBytes,alreadyAttached}` | `volumeDetached {pool,name,wasAttached}` | `volumeDeleted {pool,name,deleted}` | `error`). In the guest, LUN = `controllerLocation` on the VMBus device `controllerVmbusId`.
-- Error codes: `invalidJson`, `missingType`, `unknownType`, `invalidMessage`, `messageTooLarge`, `internalError`, `vhdRootUnavailable`, `invalidArgument`, `notFound`, `alreadyExists`, `volumeInUse`, `quotaExceeded`, `notReady` (retry), `poolRefused`, `noFreeSlot`, `hyperVError`, `controllerUnresolved` (attached, but the controller's VMBus ID couldn't be read; disk stays attached, lease held), `insufficientSpace` (no CSV space beyond the reserve), `invalidToken` (`listVolumes`), `inCheckpointChain` (retry; volume chained by a checkpoint), `vmHasCheckpoints` (retry; attach to a VM with checkpoints). Retryable codes: `notReady`, `vhdRootUnavailable`, `inCheckpointChain`, `vmHasCheckpoints`. Add a new message by adding a record with `TypeName`, a union case, a `ProtocolCodec` dispatch arm, a converter `Write` arm, a `[JsonSerializable]` entry, and tests.
+- Error codes: `invalidJson`, `missingType`, `unknownType`, `invalidMessage`, `messageTooLarge`, `internalError`, `vhdRootUnavailable`, `invalidArgument`, `notFound`, `alreadyExists`, `volumeInUse`, `quotaExceeded`, `notReady` (retry), `poolRefused`, `noFreeSlot`, `hyperVError`, `controllerUnresolved` (attached, but the controller's VMBus ID couldn't be read; disk stays attached, lease held), `insufficientSpace` (no CSV space beyond the reserve), `invalidToken` (`listVolumes`), `inCheckpointChain` (retry; volume chained by a checkpoint), `vmHasCheckpoints` (retry; attach to a VM with checkpoints), `clusterConfigUnavailable` (retry; no valid cluster settings, see Agent settings). Retryable codes: `notReady`, `vhdRootUnavailable`, `inCheckpointChain`, `vmHasCheckpoints`, `clusterConfigUnavailable`. Add a new message by adding a record with `TypeName`, a union case, a `ProtocolCodec` dispatch arm, a converter `Write` arm, a `[JsonSerializable]` entry, and tests.
 - Unknown type / bad JSON → `{"type":"error","protocolVersion":1,"code":"unknownType|invalidJson|missingType|invalidMessage|...","message":"..."}`; the connection stays open. An oversized line gets `messageTooLarge` and the connection closes. Idle connections close after 30 s.
-- `handshake` request: `{"type":"handshake"}`. Response (`type: "handshake"`) fields: `protocolVersion`, `agentVersion`, `hostName`, `hostFqdn`, `callerVmId` (from the socket), `vhdRootAvailable`, `inventoryReady` (false until the inventory includes the calling VM: first cycle not done, or a brand-new VM; retry), `pool` (`{name, path, isDefault, quotaGB, usedVirtualGB, usedFileGB}`, null when not ready; `name` is the folder name, `_default` for the default pool; usage in GiB, 2 decimals), `attachedDisks` (`[{pool, name, path, controllerNumber, controllerLocation, controllerVmbusId, attachedPath, inCheckpointChain}]`, `path` = the volume's `.vhdx`, `attachedPath` = the file Hyper-V has attached (an `.avhdx` when `inCheckpointChain`), `controllerVmbusId` null if unresolvable: managed disks from the caller's own pool attached to the *caller* VM per the latest inventory, ordered by controller then location), `scsiControllerCount`, `scsiFreeSlots`, `managedAttachedCount`, `maxManagedVolumes` (see SCSI slot rules; null until ready), `warnings` (`[{code, message}]`: `checkpointsEnabled` when the caller's checkpoint type isn't Disabled, `hasCheckpoints` when it has any; empty until ready). The handshake also creates the pool folder on first use (only while the root is available).
+- `handshake` request: `{"type":"handshake"}`. Response (`type: "handshake"`) fields: `protocolVersion`, `agentVersion`, `hostName`, `hostFqdn`, `callerVmId` (from the socket), `vhdRootAvailable`, `inventoryReady` (false until the inventory includes the calling VM: first cycle not done, or a brand-new VM; retry), `pool` (`{name, path, isDefault, quotaGB, usedVirtualGB, usedFileGB}`, null when not ready; `name` is the folder name, `_default` for the default pool; usage in GiB, 2 decimals), `attachedDisks` (`[{pool, name, path, controllerNumber, controllerLocation, controllerVmbusId, attachedPath, inCheckpointChain}]`, `path` = the volume's `.vhdx`, `attachedPath` = the file Hyper-V has attached (an `.avhdx` when `inCheckpointChain`), `controllerVmbusId` null if unresolvable: managed disks from the caller's own pool attached to the *caller* VM per the latest inventory, ordered by controller then location), `scsiControllerCount`, `scsiFreeSlots`, `managedAttachedCount`, `maxManagedVolumes` (see SCSI slot rules; null until ready), `warnings` (`[{code, message}]`: `checkpointsEnabled` when the caller's checkpoint type isn't Disabled, `hasCheckpoints` when it has any (both empty until ready); `configOutOfSync` (another live host applied a different cluster.json hash; lists hosts and hashes) and `storageIdMismatch` (another live host reports a different storage ID), reported whether or not the inventory is ready), `storageId` (the VHDX root's storage ID, null while the root is unavailable), `clusterConfig` (`{source: shared|lastKnownGood|none, hash, schemaVersion, appliedAtUtc}`, always present). The handshake also creates the pool folder on first use (only while the root is available).
 - A refused VM gets `{"type":"handshakeRefused","protocolVersion":1,"agentVersion":…,"hostName":…,"callerVmId":…,"reason":"noPool|conflictingTags|invalidPoolName|poolNotAllowed|vmNotAllowed","message":"…"}`.
 - From a Linux guest: `echo '{"type":"handshake"}' | socat -t 60 - VSOCK-CONNECT:2:54810` (same for `{"type":"createVolume","name":"pvc-x","sizeBytes":1073741824}` etc.). Keep `-t 60`: socat's default waits only 0.5 s for the reply after stdin closes, which silently drops the reply to slow requests like create.
 
@@ -286,5 +321,6 @@ Verified on a real host with VM `K3S` (ID `9fb76e3e-96b6-475b-b29f-fc92db5d87a1`
 ## Installer
 - Per-machine, `Program Files\HyperVolume\Agent`, fixed UpgradeCode + MajorUpgrade. Service `HyperVolumeAgent` ("HyperVolume Agent"), auto start, restart on failure ×3 after 10 s.
 - `VHDROOT` property: dialog with browse, or `msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="C:\ClusterStorage\Volume1\hypervolume" /qn`. Fresh install with no VHDROOT defaults to `<system drive>\ClusterStorage\Volume1\HyperVolume`. A deferred, non-impersonated custom action runs `HyperVolume.Agent.exe configure --vhd-root "[VHDROOT]" --create-vhd-root` before the service starts. On upgrade without VHDROOT nothing is written.
-- Uninstall removes program files, service, event source and the GuestCommunicationServices key. It never touches VhdRoot, agent.json or logs.
+- Uninstall removes program files, service, event source and the GuestCommunicationServices key. It never touches VhdRoot (marker, `_config`, `_hosts`), agent.json, `cluster.lastgood.json` or logs.
+- The MSI only writes the bootstrap `agent.json` (via `configure`) and the legacy marker. On first start the agent gives the marker its storage ID and seeds `<VhdRoot>\_config\cluster.json` from defaults (or from cluster sections left in an older `agent.json`), so a fresh default install works with no further steps.
 - **TODO:** the service runs as LocalSystem for v0.1. Move to a virtual account (`NT SERVICE\HyperVolumeAgent`) in Hyper-V Administrators once we've confirmed what Hyper-V socket binding (and WMI disk operations) need.

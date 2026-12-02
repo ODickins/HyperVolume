@@ -73,7 +73,9 @@ A **pool** is the trust boundary: one pool per Kubernetes cluster. Every volume 
 
 ```
 C:\ClusterStorage\Volume1\hypervolume\
-├── .hypervolume                      marker: proves the folder is the real, online volume
+├── .hypervolume                      marker: proves the folder is the real, online volume; holds the storage ID
+├── _config\cluster.json              shared settings for every host (see Configuration)
+├── _hosts\<host>.json                each agent's status: applied settings, heartbeat
 ├── _default\                         the default pool
 │   ├── pvc-0f3c2a9e-….vhdx           = kubectl get pv pvc-0f3c2a9e-…
 │   └── pvc-0f3c2a9e-….lease          which VM currently holds the disk
@@ -94,7 +96,7 @@ Set-VM -Name prod-k3s-node-1 -Notes "hypervolume:pool=prod-k3s"
 $vm = Get-VM prod-k3s-node-2; Set-VM -VM $vm -Notes ($vm.Notes + "`nhypervolume:pool=prod-k3s")
 ```
 
-Alternatively, map VM names to pools (and give pools quotas) in `agent.json`:
+Alternatively, map VM names to pools (and give pools quotas) in the shared `cluster.json` (see [Configuration](#configuration)):
 
 ```json
 "Pools": {
@@ -108,6 +110,56 @@ A tag wins over a name pattern, which wins over the default pool. A VM with an i
 
 > [!NOTE]
 > Pools separate clusters from each other. Inside one pool, a compromised node could reach other volumes of the same pool, which matches Kubernetes' own model: a compromised node can already reach any volume the scheduler could place on it.
+
+## Configuration
+
+The agent reads two files:
+
+| File | Where | What | When changes apply |
+| --- | --- | --- | --- |
+| `agent.json` | `C:\ProgramData\HyperVolume\` on **each host** | This host only: the VHDX root folder, the socket port, poll intervals, logging | After restarting the agent |
+| `cluster.json` | `<VHDX root>\_config\` on the **shared CSV** | Everything the hosts must agree on: pools and quotas, leases, the reconciler, the capacity reserve | Within about 30 seconds, on every host |
+
+**Edit `cluster.json` once, on the CSV**, and every agent picks it up. You don't need to touch each host. The agent creates it with defaults on first start (or from the cluster settings an older `agent.json` still holds), so a default install needs no editing at all.
+
+```json
+{
+  "schemaVersion": 1,
+  "Pools": {
+    "Default": { "Enabled": true, "QuotaGB": null },
+    "AllowImplicit": true,
+    "Overrides": [ { "Name": "prod-k3s", "QuotaGB": 2000, "VmNamePatterns": [ "prod-k3s-*" ] } ]
+  },
+  "Leases": { "TtlSeconds": 120, "RenewIntervalSeconds": 30 },
+  "Reconciler": { "IntervalSeconds": 10, "AllowedVmNamePatterns": [ "*" ] },
+  "Capacity": { "ReservePercent": 10 }
+}
+```
+
+To change it safely:
+
+1. **Validate first.** Edit a copy and check it with the same rules the agent uses:
+   ```powershell
+   & "C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe" config validate .\cluster.json
+   ```
+   It prints every problem and exits 0 only if the file is valid.
+2. **Save atomically.** Copy the validated file over the original in one step (for example `Copy-Item .\cluster.json C:\ClusterStorage\Volume1\hypervolume\_config\cluster.json`) rather than editing it in place with an editor that writes in chunks.
+
+An invalid file is never applied: each agent keeps its current settings, logs one Error listing every problem, and applies the file as soon as it's fixed. Each host also keeps a last-known-good copy (`C:\ProgramData\HyperVolume\cluster.lastgood.json`), so it can start with the right settings while the CSV is unreachable. With no valid settings at all, an agent answers handshakes but refuses every change until a valid `cluster.json` appears.
+
+Every agent records the settings it applied in `_hosts\<host>.json`. If a live host has applied a different version, the others log a warning and report `configOutOfSync` in the handshake.
+
+## Storage ID
+
+Each VHDX root has a **storage ID**: a UUID stored in its `.hypervolume` marker, beside the data. The agent assigns it the first time it sees the root, and every host that mounts the same CSV reads the same ID. The CSI driver will use it as the topology key (`csi.hypervolume.io/storage`), so Kubernetes only schedules pods on nodes whose hosts can actually reach the volume.
+
+```powershell
+HyperVolume.Agent.exe storage show                     # ID, when it was created and by which host
+HyperVolume.Agent.exe storage regenerate-id --confirm  # only for a copy of a root (see below)
+```
+
+> [!WARNING]
+> If you copy a VHDX root (restore it from backup, replicate it, clone the CSV) and mount the copy alongside the original, both have the same storage ID. Run `storage regenerate-id --confirm` on the copy before using it. Never run two live roots with the same ID. Regenerating changes the topology of every volume on that root: PersistentVolumes created under the old ID won't schedule any more.
 
 ## Backups and checkpoints
 

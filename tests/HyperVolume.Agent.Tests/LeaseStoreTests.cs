@@ -1,4 +1,5 @@
 using System.Text.Json;
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.Leases;
@@ -28,7 +29,7 @@ public sealed class LeaseStoreTests : IDisposable
 
     public void Dispose() => _root.Dispose();
 
-    private LeaseStore CreateStore(TimeProvider time) => new(_rootState, Options, Host, time, new ListLogger<LeaseStore>());
+    private LeaseStore CreateStore(TimeProvider time) => new(_rootState, Opt.Of(Options), Host, time, new ListLogger<LeaseStore>());
 
     private string LeasePath => VolumeFiles.LeasePath(_root.Path, _volume);
 

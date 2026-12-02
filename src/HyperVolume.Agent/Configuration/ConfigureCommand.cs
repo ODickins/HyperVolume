@@ -7,8 +7,9 @@ using HyperVolume.Agent.Storage;
 namespace HyperVolume.Agent.Configuration;
 
 /// <summary>
-/// <c>HyperVolume.Agent.exe configure [options]</c>: creates agent.json with defaults if missing, otherwise
-/// updates only the keys passed and preserves everything else. Used by the MSI and by administrators.
+/// <c>HyperVolume.Agent.exe configure [options]</c>: creates the per-host agent.json (Agent + Logging only) with defaults if missing, otherwise
+/// updates only the keys passed and preserves everything else. Cluster settings live in <c>&lt;VhdRoot&gt;\_config\cluster.json</c> and are
+/// never written here; neither is the storage ID (the agent assigns it in the marker). Used by the MSI and by administrators.
 /// </summary>
 public static class ConfigureCommand
 {
@@ -41,6 +42,8 @@ public static class ConfigureCommand
             "Hyper-V socket (vsock) port. The matching service ID must be registered.", ParseInt),
         new("--root-poll-interval", AgentOptions.SectionName, nameof(AgentOptions.RootPollIntervalSeconds), "<seconds>",
             "How often the VHDX root is checked.", ParseInt),
+        new("--cluster-config-poll", AgentOptions.SectionName, nameof(AgentOptions.ClusterConfigPollSeconds), "<seconds>",
+            @"How often <VhdRoot>\_config\cluster.json is checked for changes.", ParseInt),
         new("--log-directory", LoggingOptions.SectionName, nameof(LoggingOptions.Directory), "<path>",
             "Folder for rolling log files.", value => new OptionValue(JsonValue.Create(value), null)),
         new("--log-level", LoggingOptions.SectionName, nameof(LoggingOptions.MinimumLevel), "<level>",
@@ -214,6 +217,7 @@ public static class ConfigureCommand
                 [nameof(AgentOptions.VhdRoot)] = defaults.Agent.VhdRoot,
                 [nameof(AgentOptions.Port)] = defaults.Agent.Port,
                 [nameof(AgentOptions.RootPollIntervalSeconds)] = defaults.Agent.RootPollIntervalSeconds,
+                [nameof(AgentOptions.ClusterConfigPollSeconds)] = defaults.Agent.ClusterConfigPollSeconds,
             },
             [LoggingOptions.SectionName] = new JsonObject
             {
@@ -222,30 +226,6 @@ public static class ConfigureCommand
                 [nameof(LoggingOptions.RollingInterval)] = defaults.Logging.RollingInterval.ToString(),
                 [nameof(LoggingOptions.FileSizeLimitMB)] = defaults.Logging.FileSizeLimitMB,
                 [nameof(LoggingOptions.RetainedFileCount)] = defaults.Logging.RetainedFileCount,
-            },
-            [LeasesOptions.SectionName] = new JsonObject
-            {
-                [nameof(LeasesOptions.TtlSeconds)] = defaults.Leases.TtlSeconds,
-                [nameof(LeasesOptions.RenewIntervalSeconds)] = defaults.Leases.RenewIntervalSeconds,
-            },
-            [ReconcilerOptions.SectionName] = new JsonObject
-            {
-                [nameof(ReconcilerOptions.IntervalSeconds)] = defaults.Reconciler.IntervalSeconds,
-                [nameof(ReconcilerOptions.AllowedVmNamePatterns)] = new JsonArray([.. ReconcilerOptions.DefaultAllowedVmNamePatterns.Select(p => (JsonNode?)p)]),
-            },
-            [PoolsOptions.SectionName] = new JsonObject
-            {
-                [nameof(PoolsOptions.Default)] = new JsonObject
-                {
-                    [nameof(DefaultPoolOptions.Enabled)] = defaults.Pools.Default.Enabled,
-                    [nameof(DefaultPoolOptions.QuotaGB)] = null,
-                },
-                [nameof(PoolsOptions.AllowImplicit)] = defaults.Pools.AllowImplicit,
-                [nameof(PoolsOptions.Overrides)] = new JsonArray(),
-            },
-            [CapacityOptions.SectionName] = new JsonObject
-            {
-                [nameof(CapacityOptions.ReservePercent)] = defaults.Capacity.ReservePercent,
             },
         };
     }

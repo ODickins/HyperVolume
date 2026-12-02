@@ -56,7 +56,7 @@ public sealed class CapacityAndSlotTests
     [InlineData(51, false)]
     public void ReservePercent_IsValidatedAtLoad(int percent, bool valid)
     {
-        var settings = AgentSettings.Defaults() with { Capacity = new CapacityOptions { ReservePercent = percent } };
+        var settings = ClusterSettings.Defaults() with { Capacity = new CapacityOptions { ReservePercent = percent } };
 
         var errors = SettingsValidator.Validate(settings);
 
@@ -64,17 +64,16 @@ public sealed class CapacityAndSlotTests
     }
 
     [Fact]
-    public void ReservePercent_IsReadFromTheFile_AndWrittenByConfigure()
+    public void ReservePercent_IsReadFromClusterJson_AndSeededByDefault()
     {
-        using var dir = new TempDirectory();
-        var path = dir.Combine("agent.json");
-        File.WriteAllText(path, """{ "Capacity": { "ReservePercent": 25 } }""");
+        var loaded = ClusterSettingsLoader.FromJson("cluster.json", System.Text.Encoding.UTF8.GetBytes("""{ "schemaVersion": 1, "Capacity": { "ReservePercent": 25 } }"""));
+        Assert.Equal(25, Assert.IsType<ClusterSettingsLoaded>(loaded.Value).Settings.Capacity.ReservePercent);
 
-        Assert.Equal(25, Assert.IsType<SettingsLoaded>(SettingsLoader.Load(path).Value).Settings.Capacity.ReservePercent);
-        Assert.Equal(10, (int)ConfigureCommand.DefaultDocument()["Capacity"]!["ReservePercent"]!);
+        var seeded = ClusterSettingsLoader.FromJson("cluster.json", System.Text.Encoding.UTF8.GetBytes(ClusterSettingsLoader.DefaultDocument()));
+        Assert.Equal(10, Assert.IsType<ClusterSettingsLoaded>(seeded.Value).Settings.Capacity.ReservePercent);
 
-        File.WriteAllText(path, """{ "Capacity": { "ReservePercent": 60 } }""");
-        Assert.IsType<SettingsInvalid>(SettingsLoader.Load(path).Value);
+        var invalid = ClusterSettingsLoader.FromJson("cluster.json", System.Text.Encoding.UTF8.GetBytes("""{ "schemaVersion": 1, "Capacity": { "ReservePercent": 60 } }"""));
+        Assert.IsType<ClusterSettingsInvalid>(invalid.Value);
     }
 
     // ---- Slot choice ----

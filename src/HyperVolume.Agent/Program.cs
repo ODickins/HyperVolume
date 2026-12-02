@@ -1,10 +1,27 @@
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Hosting;
+using HyperVolume.Agent.Storage;
 
-if (args is [var command, ..] && string.Equals(command, ConfigureCommand.Name, StringComparison.OrdinalIgnoreCase))
+if (args is [var command, ..])
 {
-    var settingsPath = SettingsPaths.SettingsFile;
-    return ConfigureCommand.Run(args[1..], settingsPath, Console.Out, Console.Error, secureSettingsDirectory: SettingsPaths.IsDefault(settingsPath));
+    if (string.Equals(command, ConfigureCommand.Name, StringComparison.OrdinalIgnoreCase))
+    {
+        var settingsPath = SettingsPaths.SettingsFile;
+        return ConfigureCommand.Run(args[1..], settingsPath, Console.Out, Console.Error, secureSettingsDirectory: SettingsPaths.IsDefault(settingsPath));
+    }
+
+    if (string.Equals(command, ConfigValidateCommand.Name, StringComparison.OrdinalIgnoreCase))
+    {
+        return ConfigValidateCommand.Run(args[1..], Console.Out, Console.Error);
+    }
+
+    if (string.Equals(command, StorageCommand.Name, StringComparison.OrdinalIgnoreCase))
+    {
+        var settingsPath = SettingsPaths.SettingsFile;
+        var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
+        await using var log = LoggingSetup.CreateLogger(logging, writeToConsole: false);
+        return StorageCommand.Run(args[1..], settingsPath, Environment.MachineName, TimeProvider.System, log, Console.Out, Console.Error);
+    }
 }
 
 return await AgentHost.RunAsync(args);

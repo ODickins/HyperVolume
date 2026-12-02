@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using HyperVolume.Agent.Checkpoints;
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
 using HyperVolume.Agent.HyperV;
@@ -96,18 +97,11 @@ public static class AgentHost
         services.AddSingleton(loaded);
         services.AddSingleton(loaded.Settings.Agent);
         services.AddSingleton(loaded.Settings.Logging);
-        services.AddSingleton(loaded.Settings.Leases);
-        services.AddSingleton(loaded.Settings.Reconciler);
-        services.AddSingleton<IValidateOptions<PoolsOptions>, PoolsOptionsValidator>();
-        services.AddOptions<PoolsOptions>()
-            .Configure(options =>
-            {
-                var pools = loaded.Settings.Pools;
-                options.Default = pools.Default;
-                options.AllowImplicit = pools.AllowImplicit;
-                options.Overrides = pools.Overrides;
-            })
-            .ValidateOnStart();
+
+        // Cluster settings (Pools, Leases, Reconciler, Capacity) come from <VhdRoot>\_config\cluster.json through this
+        // provider; ClusterConfigManager polls the file and pushes each validated version into it (IOptionsMonitor).
+        services.AddClusterOptions(new ClusterConfigurationProvider());
+        services.AddSingleton(ClusterConfigFiles.BesideSettings(loaded.Path));
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<HostIdentity>();
 
@@ -118,6 +112,14 @@ public static class AgentHost
         services.AddSingleton<IVhdRootState>(sp => sp.GetRequiredService<VhdRootMonitor>());
         services.AddHostedService(sp => sp.GetRequiredService<VhdRootMonitor>());
 
+        services.AddSingleton<IPoolFolderCreator, RestrictedPoolFolderCreator>();
+        services.AddSingleton<ClusterConfigManager>();
+        services.AddSingleton<IClusterConfigState>(sp => sp.GetRequiredService<ClusterConfigManager>());
+        services.AddHostedService(sp => sp.GetRequiredService<ClusterConfigManager>());
+        services.AddSingleton<HostStatusService>();
+        services.AddSingleton<IHostSyncState>(sp => sp.GetRequiredService<HostStatusService>());
+        services.AddHostedService(sp => sp.GetRequiredService<HostStatusService>());
+
         services.AddSingleton<ScsiControllerResolver>();
         services.AddSingleton<IHyperVHost, CimHyperVHost>();
         services.AddSingleton<ILeaseStore, LeaseStore>();
@@ -127,14 +129,12 @@ public static class AgentHost
         services.AddSingleton<VmLocks>();
         services.AddSingleton<VirtualDiskSizeCache>();
         services.AddSingleton<PoolCatalog>();
-        services.AddSingleton<IPoolFolderCreator, RestrictedPoolFolderCreator>();
         services.AddSingleton<PoolFolders>();
         services.AddSingleton<PoolQuota>();
         services.AddSingleton<VolumeInventory>();
         services.AddSingleton<IVolumeInventory>(sp => sp.GetRequiredService<VolumeInventory>());
         services.AddHostedService<VolumeReconciler>();
 
-        services.AddSingleton(loaded.Settings.Capacity);
         services.AddSingleton<IDiskSpaceProbe, Win32DiskSpaceProbe>();
         services.AddSingleton<PoolCapacity>();
         services.AddSingleton<CallerPools>();

@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
 using HyperVolume.Agent.Hosting;
@@ -34,7 +35,7 @@ public sealed class VolumeReconcilerTests : IDisposable
     {
         File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
         _rootState = new FakeRootState(_root.Path);
-        _leases = new LeaseStore(_rootState, _leaseOptions, new HostIdentity(), _time, new ListLogger<LeaseStore>());
+        _leases = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity(), _time, new ListLogger<LeaseStore>());
         _poolFolders = new PoolFolders(_rootState, _folderCreator, new ListLogger<PoolFolders>());
     }
 
@@ -45,10 +46,10 @@ public sealed class VolumeReconcilerTests : IDisposable
     }
 
     private VolumeReconciler Reconciler => _reconciler ??= new VolumeReconciler(
-        _options, _leaseOptions, _rootState, _hyperV, _leases, new VolumeLocks(), _inventory,
-        TestPools.Catalog(_pools, _options), _poolFolders, _time, _log);
+        Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _leases, new VolumeLocks(), _inventory,
+        TestPools.Catalog(_pools, _options), _poolFolders, TestCluster.Configured, _time, _log);
 
-    private HandshakeHandler Handshake => new(_rootState, _inventory, _poolFolders, new HostIdentity());
+    private HandshakeHandler Handshake => new(_rootState, _inventory, _poolFolders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
 
     private Task Cycle() => Reconciler.RunCycleAsync(CancellationToken.None);
 
@@ -390,6 +391,25 @@ public sealed class VolumeReconcilerTests : IDisposable
     // ---- Pools and name-based files ----
 
     [Fact]
+    public async Task ConfigAndHostsFolders_AreNeverPoolsOrVolumes_AndNeverWarnedAbout()
+    {
+        foreach (var folder in VolumeFiles.ReservedFolders)
+        {
+            Directory.CreateDirectory(_root.Combine(folder));
+            File.WriteAllText(_root.Combine(folder, "pvc-a.vhdx"), "");
+            File.WriteAllText(_root.Combine(folder, "pvc-a.lease"), "{}");
+        }
+
+        File.WriteAllText(_root.Combine(VolumeFiles.ConfigFolder, "cluster.json"), "{}");
+        await Cycle();
+
+        Assert.Empty(_inventory.Current!.Volumes);
+        Assert.DoesNotContain(_inventory.Current.Pools.Keys, k => VolumeFiles.IsReservedFolder(k));
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning && (e.Message.Contains("_config", StringComparison.Ordinal) || e.Message.Contains("_hosts", StringComparison.Ordinal)));
+        Assert.True(File.Exists(_root.Combine(VolumeFiles.ConfigFolder, "pvc-a.lease")));
+    }
+
+    [Fact]
     public async Task SameNameInTwoPools_IsTwoVolumes_TrackedSeparately()
     {
         var inDefault = NewVolume(DefaultPool, "data-1");
@@ -565,8 +585,8 @@ public sealed class VolumeReconcilerTests : IDisposable
     {
         var longRoot = @"C:\ClusterStorage\Volume1\" + new string('x', 60);
         using var reconciler = new VolumeReconciler(
-            _options, _leaseOptions, new FakeRootState(longRoot), _hyperV, _leases, new VolumeLocks(), _inventory,
-            TestPools.Catalog(_pools, _options), _poolFolders, _time, _log);
+            Opt.Of(_options), Opt.Of(_leaseOptions), new FakeRootState(longRoot), _hyperV, _leases, new VolumeLocks(), _inventory,
+            TestPools.Catalog(_pools, _options), _poolFolders, TestCluster.Configured, _time, _log);
 
         reconciler.WarnIfPathsMayBeTooLong();
 
@@ -578,8 +598,8 @@ public sealed class VolumeReconcilerTests : IDisposable
     {
         // The MSI default (37 chars) leaves room for implicit 63-char pools and 128-char names.
         using var reconciler = new VolumeReconciler(
-            _options, _leaseOptions, new FakeRootState(@"C:\ClusterStorage\Volume1\HyperVolume"), _hyperV, _leases, new VolumeLocks(), _inventory,
-            TestPools.Catalog(_pools, _options), _poolFolders, _time, _log);
+            Opt.Of(_options), Opt.Of(_leaseOptions), new FakeRootState(@"C:\ClusterStorage\Volume1\HyperVolume"), _hyperV, _leases, new VolumeLocks(), _inventory,
+            TestPools.Catalog(_pools, _options), _poolFolders, TestCluster.Configured, _time, _log);
 
         reconciler.WarnIfPathsMayBeTooLong();
 

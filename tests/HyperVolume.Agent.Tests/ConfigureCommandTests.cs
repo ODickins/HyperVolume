@@ -38,46 +38,38 @@ public sealed class ConfigureCommandTests : IDisposable
         Assert.Equal("Day", (string?)json["Logging"]!["RollingInterval"]);
         Assert.Equal(50, (int)json["Logging"]!["FileSizeLimitMB"]!);
         Assert.Equal(14, (int)json["Logging"]!["RetainedFileCount"]!);
-        Assert.Equal(120, (int)json["Leases"]!["TtlSeconds"]!);
-        Assert.Equal(30, (int)json["Leases"]!["RenewIntervalSeconds"]!);
-        Assert.Equal(10, (int)json["Reconciler"]!["IntervalSeconds"]!);
-        Assert.Equal("*", (string?)json["Reconciler"]!["AllowedVmNamePatterns"]![0]);
-        Assert.True((bool)json["Pools"]!["Default"]!["Enabled"]!);
-        Assert.Null(json["Pools"]!["Default"]!["QuotaGB"]);
-        Assert.True((bool)json["Pools"]!["AllowImplicit"]!);
-        Assert.Empty(json["Pools"]!["Overrides"]!.AsArray());
-        var loaded = Assert.IsType<SettingsLoaded>(SettingsLoader.Load(SettingsPath).Value);
-        Assert.Equal(["*"], loaded.Settings.Reconciler.EffectiveAllowedVmNamePatterns);
-        Assert.True(loaded.Settings.Pools.Default.Enabled);
-        Assert.Empty(loaded.Settings.Pools.EffectiveOverrides);
+        Assert.Equal(30, (int)json["Agent"]!["ClusterConfigPollSeconds"]!);
+        // Cluster settings live in <VhdRoot>\_config\cluster.json, never in the local file.
+        foreach (var section in ClusterSettings.SectionNames)
+        {
+            Assert.Null(json[section]);
+        }
+
+        Assert.IsType<SettingsLoaded>(SettingsLoader.Load(SettingsPath).Value);
     }
 
     [Fact]
-    public void InvalidOverrideName_FailsWithSameMessage_AndLeavesFileUntouched()
+    public void LegacyClusterSections_AreKeptUntouched_AndNotValidated()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-        const string original = """{ "Agent": { "Port": 5000 }, "Pools": { "Overrides": [ { "Name": "con" }, { "Name": "a" }, { "Name": "A" } ] } }""";
-        File.WriteAllText(SettingsPath, original);
+        File.WriteAllText(SettingsPath, """{ "Agent": { "Port": 5000 }, "Pools": { "Overrides": [ { "Name": "con" } ] } }""");
 
-        Assert.Equal(1, Run("--log-level", "Debug"));
+        Assert.Equal(0, Run("--log-level", "Debug"));
 
-        Assert.Equal(original, File.ReadAllText(SettingsPath));
-        var expected = Assert.IsType<SettingsInvalid>(SettingsLoader.Load(SettingsPath).Value).Errors;
-        Assert.Equal(2, expected.Count);
-        Assert.All(expected, message => Assert.Contains(message, _err.ToString(), StringComparison.Ordinal));
-        Assert.Contains("Pools:Overrides[0]:Name 'con'", _err.ToString(), StringComparison.Ordinal);
+        var json = ReadSettings();
+        Assert.Equal("Debug", (string?)json["Logging"]!["MinimumLevel"]);
+        Assert.Equal("con", (string?)json["Pools"]!["Overrides"]![0]!["Name"]);
     }
 
     [Fact]
-    public void InvalidOverrideName_FailsEvenWithNoOptions()
+    public void ClusterConfigPoll_IsWritten_AndValidated()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-        const string original = """{ "Pools": { "Overrides": [ { "Name": "___" } ] } }""";
-        File.WriteAllText(SettingsPath, original);
+        Assert.Equal(0, Run("--cluster-config-poll", "60"));
+        Assert.Equal(60, (int)ReadSettings()["Agent"]!["ClusterConfigPollSeconds"]!);
 
-        Assert.NotEqual(0, Run());
-
-        Assert.Equal(original, File.ReadAllText(SettingsPath));
+        Assert.Equal(1, Run("--cluster-config-poll", "0"));
+        Assert.Equal(60, (int)ReadSettings()["Agent"]!["ClusterConfigPollSeconds"]!);
+        Assert.Contains("Agent:ClusterConfigPollSeconds", _err.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

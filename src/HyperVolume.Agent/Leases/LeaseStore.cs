@@ -3,6 +3,7 @@ using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Volumes;
+using Microsoft.Extensions.Options;
 
 namespace HyperVolume.Agent.Leases;
 
@@ -27,7 +28,7 @@ public interface ILeaseStore
 /// </summary>
 public sealed class LeaseStore(
     IVhdRootState vhdRoot,
-    LeasesOptions options,
+    IOptionsMonitor<LeasesOptions> options,
     HostIdentity host,
     TimeProvider timeProvider,
     ILogger<LeaseStore> logger) : ILeaseStore
@@ -125,7 +126,7 @@ public sealed class LeaseStore(
         HostName = host.HostName,
         AcquiredUtc = now,
         RenewedUtc = now,
-        ExpiresUtc = now + options.Ttl,
+        ExpiresUtc = now + options.CurrentValue.Ttl,
         Generation = generation,
         AgentVersion = AgentInfo.Version,
     };
@@ -135,7 +136,7 @@ public sealed class LeaseStore(
         OwnerVmName = vmName,
         HostName = host.HostName,
         RenewedUtc = now,
-        ExpiresUtc = now + options.Ttl,
+        ExpiresUtc = now + options.CurrentValue.Ttl,
         AgentVersion = AgentInfo.Version,
     };
 
@@ -261,7 +262,7 @@ public sealed class LeaseStore(
 
     private FileState ReadState(FileStream stream, VolumeKey volume)
     {
-        var heldUntil = new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero) + options.Ttl;
+        var heldUntil = new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero) + options.CurrentValue.Ttl;
         if (stream.Length is 0 or > MaxLeaseFileBytes)
         {
             return new CorruptFile($"lease file is {stream.Length} bytes", heldUntil);

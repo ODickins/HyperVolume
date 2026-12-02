@@ -145,7 +145,7 @@ public class PoolAssignmentTests
     [Fact]
     public void DefaultSettings_PutEveryVmInTheDefaultPool()
     {
-        var assigned = Assigned(TestPools.Catalog(AgentSettings.Defaults().Pools, AgentSettings.Defaults().Reconciler).Assign("any-vm", "some notes"));
+        var assigned = Assigned(TestPools.Catalog(ClusterSettings.Defaults().Pools, ClusterSettings.Defaults().Reconciler).Assign("any-vm", "some notes"));
 
         Assert.Equal(PoolNames.DefaultFolder, assigned.Pool.Name);
         Assert.Null(assigned.Pool.QuotaGB);

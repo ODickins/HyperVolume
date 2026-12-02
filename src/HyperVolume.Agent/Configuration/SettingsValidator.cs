@@ -27,6 +27,11 @@ public static class SettingsValidator
             errors.Add($"Agent:RootPollIntervalSeconds must be between 1 and {MaxPollIntervalSeconds} (got {agent.RootPollIntervalSeconds}).");
         }
 
+        if (agent.ClusterConfigPollSeconds is < 1 or > MaxPollIntervalSeconds)
+        {
+            errors.Add($"Agent:ClusterConfigPollSeconds must be between 1 and {MaxPollIntervalSeconds} (got {agent.ClusterConfigPollSeconds}).");
+        }
+
         if (string.IsNullOrWhiteSpace(logging.Directory) || !IsAbsolutePath(logging.Directory))
         {
             errors.Add($"Logging:Directory must be an absolute path (got '{logging.Directory}').");
@@ -50,6 +55,19 @@ public static class SettingsValidator
         if (logging.RetainedFileCount is < 1 or > MaxRetainedFileCount)
         {
             errors.Add($"Logging:RetainedFileCount must be between 1 and {MaxRetainedFileCount} (got {logging.RetainedFileCount}).");
+        }
+
+        return errors;
+    }
+
+    /// <summary>Every rule for the shared cluster settings (cluster.json). All problems are reported together.</summary>
+    public static IReadOnlyList<string> Validate(ClusterSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var errors = new List<string>();
+        if (settings.SchemaVersion < 1)
+        {
+            errors.Add($"{ClusterSettings.SchemaVersionKey} must be a whole number of at least 1 (got {settings.SchemaVersion}).");
         }
 
         ValidateLeasesAndReconciler(settings.Leases, settings.Reconciler, errors);

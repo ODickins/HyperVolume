@@ -17,6 +17,8 @@ public class ProtocolCodecTests
         InventoryReady = true,
         Pool = new PoolDetails("prod-k3s", @"C:\ClusterStorage\Volume1\hypervolume\prod-k3s", false, 2000, 12.5, 3.25),
         AttachedDisks = [new AttachedDisk("prod-k3s", "pvc-0f3c", @"C:\ClusterStorage\Volume1\hypervolume\prod-k3s\pvc-0f3c.vhdx", 0, 3, Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), @"C:\ClusterStorage\Volume1\hypervolume\prod-k3s\pvc-0f3c.vhdx", false)],
+        StorageId = Guid.Parse("5b8e1c2d-7a64-4f1e-9c3b-2d0e8f7a6b51"),
+        ClusterConfig = new ClusterConfigInfo(ClusterConfigSource.LastKnownGood, "ab12", 1, new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero)),
     };
 
     private static HandshakeRefusedResponse SampleRefusal(PoolRefusalReason reason) => new()
@@ -61,7 +63,7 @@ public class ProtocolCodecTests
         var json = Utf8(ProtocolCodec.Encode(new AgentResponse(SampleHandshake())));
 
         Assert.Equal(
-            """{"type":"handshake","protocolVersion":1,"agentVersion":"0.1.0","hostName":"HV01","hostFqdn":"hv01.example.local","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","vhdRootAvailable":true,"inventoryReady":true,"pool":{"name":"prod-k3s","path":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s","isDefault":false,"quotaGB":2000,"usedVirtualGB":12.5,"usedFileGB":3.25},"attachedDisks":[{"pool":"prod-k3s","name":"pvc-0f3c","path":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s\\pvc-0f3c.vhdx","controllerNumber":0,"controllerLocation":3,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedPath":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s\\pvc-0f3c.vhdx","inCheckpointChain":false}],"scsiControllerCount":null,"scsiFreeSlots":null,"managedAttachedCount":null,"maxManagedVolumes":null,"warnings":[]}""",
+            """{"type":"handshake","protocolVersion":1,"agentVersion":"0.1.0","hostName":"HV01","hostFqdn":"hv01.example.local","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","vhdRootAvailable":true,"inventoryReady":true,"pool":{"name":"prod-k3s","path":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s","isDefault":false,"quotaGB":2000,"usedVirtualGB":12.5,"usedFileGB":3.25},"attachedDisks":[{"pool":"prod-k3s","name":"pvc-0f3c","path":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s\\pvc-0f3c.vhdx","controllerNumber":0,"controllerLocation":3,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedPath":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s\\pvc-0f3c.vhdx","inCheckpointChain":false}],"scsiControllerCount":null,"scsiFreeSlots":null,"managedAttachedCount":null,"maxManagedVolumes":null,"warnings":[],"storageId":"5b8e1c2d-7a64-4f1e-9c3b-2d0e8f7a6b51","clusterConfig":{"source":"lastKnownGood","hash":"ab12","schemaVersion":1,"appliedAtUtc":"2026-12-02T12:00:00+00:00"}}""",
             json);
     }
 
@@ -114,6 +116,7 @@ public class ProtocolCodecTests
     [Theory]
     [InlineData(ErrorCode.InCheckpointChain, "inCheckpointChain")]
     [InlineData(ErrorCode.VmHasCheckpoints, "vmHasCheckpoints")]
+    [InlineData(ErrorCode.ClusterConfigUnavailable, "clusterConfigUnavailable")]
     public void CheckpointErrorCodes_EncodeCamelCase(ErrorCode code, string wire)
     {
         var bytes = ProtocolCodec.Encode(new AgentResponse(new ErrorResponse { Code = code, Message = "m" }));
@@ -121,6 +124,31 @@ public class ProtocolCodecTests
         Assert.Equal(wire, doc.RootElement.GetProperty("code").GetString());
     }
 
+
+    [Fact]
+    public void HandshakeResponse_SyncWarnings_StorageId_AndClusterConfig_RoundTrip()
+    {
+        var response = SampleHandshake() with
+        {
+            Warnings =
+            [
+                new HandshakeWarning(HandshakeWarningCode.ConfigOutOfSync, "sync"),
+                new HandshakeWarning(HandshakeWarningCode.StorageIdMismatch, "id"),
+            ],
+            ClusterConfig = new ClusterConfigInfo(ClusterConfigSource.None, null, null, null),
+            StorageId = null,
+        };
+
+        var bytes = ProtocolCodec.Encode(new AgentResponse(response));
+        using var doc = JsonDocument.Parse(bytes);
+
+        Assert.Equal("""[{"code":"configOutOfSync","message":"sync"},{"code":"storageIdMismatch","message":"id"}]""", doc.RootElement.GetProperty("warnings").GetRawText());
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("storageId").ValueKind);
+        Assert.Equal("""{"source":"none","hash":null,"schemaVersion":null,"appliedAtUtc":null}""", doc.RootElement.GetProperty("clusterConfig").GetRawText());
+        var decoded = Assert.IsType<HandshakeResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value).Value);
+        Assert.Equal(response.Warnings, decoded.Warnings);
+        Assert.Equal(response.ClusterConfig, decoded.ClusterConfig);
+    }
     [Fact]
     public void HandshakeResponse_UnresolvedController_EncodesNullVmbusId_AndRoundTrips()
     {
