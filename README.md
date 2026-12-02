@@ -276,7 +276,7 @@ If an `.avhdx` is left behind with no VM or checkpoint (the agent logs it as an 
 Before the CSI driver exists, you can drive the agent by hand from a Linux node VM with `socat`:
 
 ```bash
-K='<key from auth show-key on the host>'
+read -rs -p 'authKey: ' K; echo                    # paste the key from 'auth show-key' (not echoed, not in shell history)
 q() { echo "$1" | socat -t 60 - VSOCK-CONNECT:2:54810; }   # -t 60: wait for slow replies (create)
 q '{"type":"ping"}'                                 # no key needed
 q '{"type":"handshake","authKey":"'$K'"}'
