@@ -15,6 +15,38 @@ internal interface IAcceptedClient : IDisposable
     Stream OpenStream();
 }
 
+/// <summary>A bound, listening socket as the listener sees it: AF_HYPERV in production, a fake in tests.</summary>
+internal interface IListeningSocket : IDisposable
+{
+    ValueTask<IAcceptedClient> AcceptAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>An AF_HYPERV socket bound to the wildcard VM ID and listening on the agent's service ID.</summary>
+internal sealed class ListeningSocket : IListeningSocket
+{
+    private const int Backlog = 64;
+    private readonly Socket _socket = HyperVSockets.CreateStreamSocket();
+
+    public ListeningSocket(Guid serviceId)
+    {
+        try
+        {
+            _socket.Bind(new HyperVolumeSocketEndPoint(HyperVSockets.WildcardVmId, serviceId));
+            _socket.Listen(Backlog);
+        }
+        catch
+        {
+            _socket.Dispose();
+            throw;
+        }
+    }
+
+    public async ValueTask<IAcceptedClient> AcceptAsync(CancellationToken cancellationToken) =>
+        new SocketClient(await _socket.AcceptAsync(cancellationToken).ConfigureAwait(false));
+
+    public void Dispose() => _socket.Dispose();
+}
+
 /// <summary>
 /// An accepted socket. The caller's identity comes from the socket's remote endpoint, never from a
 /// message.
@@ -51,7 +83,6 @@ internal sealed class SocketClient(Socket socket) : IAcceptedClient
 public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession session, ConnectionAdmission admission, ILogger<HyperVSocketListener> logger)
     : BackgroundService
 {
-    private const int Backlog = 64;
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
 
     /// <summary>Pause after consecutive failed accepts, so an error that persists can't spin the loop.</summary>
@@ -63,39 +94,37 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
     private readonly VmLogThrottle _connectionFailureLog = new(TimeProvider.System);
     private long _nextConnectionId;
     private volatile bool _acceptedSinceBind;
-    private string? _lastListenError;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var serviceId = HyperVServiceId.FromPort((uint)options.Port);
-        await ListenWithRebindAsync(async ct =>
-        {
-            using var listener = HyperVSockets.CreateStreamSocket();
-            listener.Bind(new HyperVolumeSocketEndPoint(HyperVSockets.WildcardVmId, serviceId));
-            listener.Listen(Backlog);
-            logger.LogInformation("Listening on Hyper-V socket port {Port} (service ID {ServiceId})", options.Port, serviceId);
-            _lastListenError = null;
-            await AcceptLoopAsync(async c => new SocketClient(await listener.AcceptAsync(c).ConfigureAwait(false)), ct).ConfigureAwait(false);
-        }, Task.Delay, stoppingToken).ConfigureAwait(false);
-
+        await ListenWithRebindAsync(() => new ListeningSocket(HyperVServiceId.FromPort((uint)options.Port)), TimeProvider.System, stoppingToken)
+            .ConfigureAwait(false);
         await Task.WhenAll(_connections.Values).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Runs <paramref name="listen"/> (bind, listen, accept loop) until shutdown, rebinding after a listener-level error
-    /// or a failed bind. R5-008: the first error is retried at once, so one such error (should a guest ever be able to
-    /// cause one) doesn't take the agent away from every VM for <see cref="RetryDelay"/>; only an error repeated without
-    /// a connection accepted in between waits <see cref="RetryDelay"/> (Hyper-V off, service ID not registered).
+    /// Binds with <paramref name="bind"/> and runs the accept loop until shutdown, rebinding after a listener-level error
+    /// or a failed bind. R5-008: an isolated error is retried at once, so one such error (should a guest ever be able to
+    /// cause one) doesn't take the agent away from every VM for <see cref="RetryDelay"/>. An error is isolated when it is
+    /// the first, or when the listener it ended accepted a connection or stayed up for <see cref="RetryDelay"/>; any other
+    /// (a failed bind after an error, or an accept that fails straight after every bind) waits <see cref="RetryDelay"/>
+    /// on <paramref name="time"/>, so a listener that can't stay up rebinds at most once per <see cref="RetryDelay"/>.
     /// </summary>
-    internal async Task ListenWithRebindAsync(Func<CancellationToken, Task> listen, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken stoppingToken)
+    internal async Task ListenWithRebindAsync(Func<IListeningSocket> bind, TimeProvider time, CancellationToken stoppingToken)
     {
+        var serviceId = HyperVServiceId.FromPort((uint)options.Port);
+        string? lastError = null;
         var retriedAtOnce = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             _acceptedSinceBind = false;
+            long? boundAt = null;
             try
             {
-                await listen(stoppingToken).ConfigureAwait(false);
+                using var listener = bind();
+                boundAt = time.GetTimestamp();
+                logger.LogInformation("Listening on Hyper-V socket port {Port} (service ID {ServiceId})", options.Port, serviceId);
+                await AcceptLoopAsync(listener.AcceptAsync, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -103,23 +132,24 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
             }
             catch (Exception ex)
             {
-                if (ex.Message != _lastListenError)
+                if (_acceptedSinceBind || (boundAt is { } at && time.GetElapsedTime(at) >= RetryDelay))
+                {
+                    retriedAtOnce = false; // the listener was healthy since the last error: this one is isolated
+                    lastError = null;
+                }
+
+                if (ex.Message != lastError)
                 {
                     logger.LogError(ex,
                         "Cannot listen on Hyper-V socket port {Port} (service ID {ServiceId}); retrying at once, then every {RetrySeconds} s while it keeps failing. Check that Hyper-V is enabled and the service ID is registered under GuestCommunicationServices.",
-                        options.Port, HyperVServiceId.FromPort((uint)options.Port), RetryDelay.TotalSeconds);
+                        options.Port, serviceId, RetryDelay.TotalSeconds);
                 }
                 else
                 {
                     logger.LogDebug("Still cannot listen on Hyper-V socket port {Port}: {Error}", options.Port, ex.Message);
                 }
 
-                _lastListenError = ex.Message;
-            }
-
-            if (_acceptedSinceBind)
-            {
-                retriedAtOnce = false; // it served connections since the last error: this one is a first
+                lastError = ex.Message;
             }
 
             if (!retriedAtOnce)
@@ -130,7 +160,7 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
 
             try
             {
-                await delay(RetryDelay, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(RetryDelay, time, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

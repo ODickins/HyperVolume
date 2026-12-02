@@ -100,6 +100,18 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
         }
     }
 
+    /// <summary>Timers waiting to fire (with <see cref="ControlsTimers"/>): a test can tell a delay has started before advancing.</summary>
+    public int PendingTimers
+    {
+        get
+        {
+            lock (_timers)
+            {
+                return _timers.Count(t => t.DueAt != long.MaxValue);
+            }
+        }
+    }
+
     public static ManualTimeProvider AtDefaultStart() => new(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
 
     public override DateTimeOffset GetUtcNow() => _now;

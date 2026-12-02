@@ -789,36 +789,121 @@ public sealed class ListenerConnectionTrackingTests : IDisposable
     {
         // R5-008: every listener-level error waited 30 s before rebinding: an outage for every VM on the host.
         var (listener, _) = _f.Listener();
-        using var stop = new CancellationTokenSource();
-        var events = new List<string>();
-        var binds = 0;
-        Task Listen(CancellationToken ct)
+        var rebinds = new FakeRebinds(listener, bind => bind is 1 or 4 ? 1 : 0); // binds 1 and 4 accept a connection first
+
+        await rebinds.ExpectBindsThenWaitAsync(2);  // bind 1 served, then failed: rebound at once; bind 2 failed: waits
+        await rebinds.AdvanceAsync(3);              // bind 3 failed again: waits
+        await rebinds.AdvanceAsync(5);              // bind 4 served, then failed: rebound at once; bind 5 failed: waits
+
+        await rebinds.StopAsync();
+        await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task AnAcceptThatFailsAfterEveryBind_RebindsOncePerRetryDelay_NotInATightLoop()
+    {
+        // R5-008 follow-up: through the real bind-then-accept flow, with no connection ever accepted, a listener whose
+        // accept fails straight after every successful bind must back off, not rebind in a tight loop.
+        var (listener, _) = _f.Listener();
+        var rebinds = new FakeRebinds(listener, _ => 0);
+
+        await rebinds.ExpectBindsThenWaitAsync(2); // the first error is retried at once, the second waits
+        for (var minute = 1; minute <= 10; minute++)
         {
-            events.Add("bind");
-            var serves = ++binds is 1 or 4; // binds 1 and 4 accept a connection before the listening socket fails
-            var accepted = false;
-            return listener.AcceptLoopAsync(_ =>
+            await rebinds.AdvanceAsync(2 + minute * 2, by: TimeSpan.FromMinutes(1)); // two 30 s waits a minute
+        }
+
+        Assert.Equal(22, rebinds.Binds); // 10 simulated minutes: 2 + 20, not thousands
+        await rebinds.StopAsync();
+    }
+
+    [Fact]
+    public async Task AnErrorAfterTheListenerStayedUp_IsIsolated_AndRebindsAtOnce()
+    {
+        // An idle host (no connection accepted) whose listener ran for longer than the retry delay: its error is a first.
+        var (listener, _) = _f.Listener();
+        var rebinds = new FakeRebinds(listener, _ => 0, failAfter: bind => bind == 2 ? TimeSpan.FromHours(1) : TimeSpan.Zero);
+
+        await rebinds.ExpectBindsThenWaitAsync(2); // bind 1 failed (rebound at once); bind 2 is up for an hour
+        await rebinds.AdvanceAsync(3, by: TimeSpan.FromHours(1)); // bind 2 failed after an hour: rebound at once; bind 3 waits
+
+        await rebinds.StopAsync();
+    }
+
+    /// <summary>
+    /// Drives <see cref="HyperVSocketListener.ListenWithRebindAsync"/> through its real bind-then-accept flow on a
+    /// manual clock: each bind accepts <c>serves(bind)</c> connections, then (after <c>failAfter(bind)</c> of simulated
+    /// time) its accept fails with a listener-level error.
+    /// </summary>
+    private sealed class FakeRebinds
+    {
+        private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero)) { ControlsTimers = true };
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _run;
+        private int _binds;
+
+        public FakeRebinds(HyperVSocketListener listener, Func<int, int> serves, Func<int, TimeSpan>? failAfter = null)
+        {
+            _run = listener.ListenWithRebindAsync(
+                () => new Socket(Interlocked.Increment(ref _binds), serves, failAfter ?? (_ => TimeSpan.Zero), _clock), _clock, _stop.Token);
+        }
+
+        public int Binds => Volatile.Read(ref _binds);
+
+        /// <summary>Waits until exactly <paramref name="binds"/> binds happened and the loop is parked on a timer.</summary>
+        public async Task ExpectBindsThenWaitAsync(int binds)
+        {
+            Assert.True(SpinWait.SpinUntil(() => Binds >= binds && _clock.PendingTimers == 1, TimeSpan.FromSeconds(10)),
+                $"{Binds} bind(s), {_clock.PendingTimers} pending timer(s); expected {binds} and a wait");
+            await Task.Yield();
+            Assert.Equal(binds, Binds);
+            Assert.False(_run.IsCompleted);
+        }
+
+        public Task AdvanceAsync(int binds, TimeSpan? by = null)
+        {
+            var step = TimeSpan.FromSeconds(30);
+            for (var left = by ?? step; left > TimeSpan.Zero; left -= step)
             {
-                if (serves && !accepted)
+                _clock.Advance(step < left ? step : left);
+                Assert.True(SpinWait.SpinUntil(() => _clock.PendingTimers == 1, TimeSpan.FromSeconds(10)), "the loop never waited again");
+            }
+
+            return ExpectBindsThenWaitAsync(binds);
+        }
+
+        public async Task StopAsync()
+        {
+            await _stop.CancelAsync();
+            await _run.WaitAsync(TimeSpan.FromSeconds(10));
+            _stop.Dispose();
+        }
+
+        private sealed class Socket(int bind, Func<int, int> serves, Func<int, TimeSpan> failAfter, ManualTimeProvider clock) : IListeningSocket
+        {
+            private int _accepted;
+
+            public async ValueTask<IAcceptedClient> AcceptAsync(CancellationToken cancellationToken)
+            {
+                await Task.Yield(); // a regression to a tight loop then spins on the pool and fails the test, not hangs it
+                if (_accepted < serves(bind))
                 {
-                    accepted = true;
-                    return ValueTask.FromResult<IAcceptedClient>(new FakeClient(null, ""));
+                    _accepted++;
+                    return new FakeClient(null, "");
+                }
+
+                if (failAfter(bind) > TimeSpan.Zero)
+                {
+                    await Task.Delay(failAfter(bind), clock, cancellationToken);
                 }
 
                 throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.OperationAborted);
-            }, ct);
+            }
+
+            public void Dispose()
+            {
+            }
         }
-
-        Task Delay(TimeSpan by, CancellationToken ct)
-        {
-            events.Add($"wait {by.TotalSeconds}");
-            return binds == 5 ? stop.CancelAsync() : Task.CompletedTask;
-        }
-
-        await listener.ListenWithRebindAsync(Listen, Delay, stop.Token);
-
-        Assert.Equal(["bind", "bind", "wait 30", "bind", "wait 30", "bind", "bind", "wait 30"], events);
-        await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
