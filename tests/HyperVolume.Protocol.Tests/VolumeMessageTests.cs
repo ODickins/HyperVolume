@@ -1,0 +1,85 @@
+using System.Text;
+using System.Text.Json;
+
+namespace HyperVolume.Protocol.Tests;
+
+public class VolumeMessageTests
+{
+    private static string Utf8(byte[] bytes) => Encoding.UTF8.GetString(bytes);
+
+    public static TheoryData<string, AgentRequest> Requests => new()
+    {
+        { """{"type":"createVolume","name":"pvc-a","sizeBytes":1073741824}""", new CreateVolumeRequest { Name = "pvc-a", SizeBytes = 1073741824 } },
+        { """{"type":"attachVolume","name":"pvc-a"}""", new AttachVolumeRequest { Name = "pvc-a" } },
+        { """{"type":"detachVolume","name":"pvc-a"}""", new DetachVolumeRequest { Name = "pvc-a" } },
+        { """{"type":"resizeVolume","name":"pvc-a","sizeBytes":2147483648}""", new ResizeVolumeRequest { Name = "pvc-a", SizeBytes = 2147483648 } },
+        { """{"type":"deleteVolume","name":"pvc-a"}""", new DeleteVolumeRequest { Name = "pvc-a" } },
+    };
+
+    [Theory]
+    [MemberData(nameof(Requests))]
+    public void Request_EncodesExactly_AndRoundTrips(string json, AgentRequest request)
+    {
+        Assert.Equal(json, Utf8(ProtocolCodec.Encode(request)));
+
+        var decoded = Assert.IsType<AgentRequest>(ProtocolCodec.DecodeRequest(Encoding.UTF8.GetBytes(json)).Value);
+        Assert.Equal(request.Value, decoded.Value);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"createVolume","name":"pvc-a"}""")]
+    [InlineData("""{"type":"createVolume","sizeBytes":5}""")]
+    [InlineData("""{"type":"attachVolume"}""")]
+    [InlineData("""{"type":"resizeVolume","name":"pvc-a","sizeBytes":"big"}""")]
+    [InlineData("""{"type":"deleteVolume","name":null}""")]
+    public void Request_MissingOrBadField_IsInvalidMessage(string json)
+    {
+        var error = Assert.IsType<ProtocolError>(ProtocolCodec.DecodeRequest(Encoding.UTF8.GetBytes(json)).Value);
+        Assert.Equal(ErrorCode.InvalidMessage, error.Code);
+    }
+
+    [Fact]
+    public void Request_VmIdFieldIsIgnored_NeverPartOfTheMessage()
+    {
+        var decoded = Assert.IsType<AgentRequest>(ProtocolCodec.DecodeRequest(
+            """{"type":"attachVolume","name":"pvc-a","vmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b"}"""u8).Value);
+
+        Assert.Equal(new AttachVolumeRequest { Name = "pvc-a" }, decoded.Value);
+    }
+
+    [Fact]
+    public void VolumeResponse_OmitsTheFlagThatDoesntApply()
+    {
+        var created = Utf8(ProtocolCodec.Encode(new AgentResponse(new VolumeResponse
+        {
+            Pool = "_default", Name = "pvc-a", Path = "/r/_default/pvc-a.vhdx", SizeBytes = 3145728, Created = true,
+        })));
+
+        Assert.Equal(
+            """{"type":"volume","protocolVersion":1,"pool":"_default","name":"pvc-a","path":"/r/_default/pvc-a.vhdx","sizeBytes":3145728,"created":true}""",
+            created);
+    }
+
+    public static TheoryData<AgentResponse> Responses => new()
+    {
+        new AgentResponse(new VolumeResponse { Pool = "p", Name = "pvc-a", Path = "x", SizeBytes = 1, Resized = false }),
+        new AgentResponse(new VolumeAttachedResponse
+        {
+            Pool = "p", Name = "pvc-a", Path = "x", SizeBytes = 1, ControllerNumber = 0, ControllerLocation = 3, NewlyAttached = true,
+        }),
+        new AgentResponse(new VolumeDetachedResponse { Pool = "p", Name = "pvc-a", WasAttached = true }),
+        new AgentResponse(new VolumeDeletedResponse { Pool = "p", Name = "pvc-a", Deleted = false }),
+    };
+
+    [Theory]
+    [MemberData(nameof(Responses))]
+    public void Response_RoundTrips_WithVersion(AgentResponse response)
+    {
+        var bytes = ProtocolCodec.Encode(response);
+        using var doc = JsonDocument.Parse(bytes);
+        Assert.Equal(ProtocolInfo.Version, doc.RootElement.GetProperty("protocolVersion").GetInt32());
+
+        var decoded = Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value);
+        Assert.Equal(response.Value, decoded.Value);
+    }
+}

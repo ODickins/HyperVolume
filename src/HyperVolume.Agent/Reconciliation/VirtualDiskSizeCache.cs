@@ -1,14 +1,15 @@
+using System.Collections.Concurrent;
 using HyperVolume.Agent.HyperV;
 
 namespace HyperVolume.Agent.Reconciliation;
 
 /// <summary>
 /// Virtual disk sizes keyed by file path + last-write time, so Hyper-V is only asked again after a file changes.
-/// Used only from inside a reconcile cycle (one at a time), so it needs no locking.
+/// Thread-safe: the reconciler and the request handlers each use their own instance.
 /// </summary>
-internal sealed class VirtualDiskSizeCache(IHyperVHost hyperV)
+public sealed class VirtualDiskSizeCache(IHyperVHost hyperV)
 {
-    private readonly Dictionary<string, (DateTime LastWriteUtc, long Size)> _sizes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (DateTime LastWriteUtc, long Size)> _sizes = new(StringComparer.OrdinalIgnoreCase);
 
     public async Task<VirtualDiskSizeResult> GetAsync(string path, DateTime lastWriteUtc, CancellationToken cancellationToken)
     {
@@ -31,7 +32,7 @@ internal sealed class VirtualDiskSizeCache(IHyperVHost hyperV)
     {
         foreach (var path in _sizes.Keys.Where(p => !paths.Contains(p)).ToList())
         {
-            _sizes.Remove(path);
+            _sizes.TryRemove(path, out _);
         }
     }
 }

@@ -168,6 +168,15 @@ public class ProtocolCodecTests
     [InlineData(ErrorCode.MessageTooLarge, "messageTooLarge")]
     [InlineData(ErrorCode.InternalError, "internalError")]
     [InlineData(ErrorCode.VhdRootUnavailable, "vhdRootUnavailable")]
+    [InlineData(ErrorCode.InvalidArgument, "invalidArgument")]
+    [InlineData(ErrorCode.NotFound, "notFound")]
+    [InlineData(ErrorCode.AlreadyExists, "alreadyExists")]
+    [InlineData(ErrorCode.VolumeInUse, "volumeInUse")]
+    [InlineData(ErrorCode.QuotaExceeded, "quotaExceeded")]
+    [InlineData(ErrorCode.NotReady, "notReady")]
+    [InlineData(ErrorCode.PoolRefused, "poolRefused")]
+    [InlineData(ErrorCode.NoFreeSlot, "noFreeSlot")]
+    [InlineData(ErrorCode.HyperVError, "hyperVError")]
     public void ErrorResponse_RoundTripsEveryCode(ErrorCode code, string wireName)
     {
         var bytes = ProtocolCodec.Encode(new AgentResponse(new ErrorResponse { Code = code, Message = "m" }));

@@ -13,8 +13,8 @@ public sealed record QuotaUsageUnknown(string Reason);
 public union QuotaCheckResult(AllocationAllowed, QuotaExceeded, QuotaUsageUnknown);
 
 /// <summary>
-/// Pool quotas count virtual (maximum) disk size, in GiB. Report-only for now: <see cref="CanAllocate"/> is
-/// ready for CreateVolume but nothing enforces it yet.
+/// Pool quotas count virtual (maximum) disk size, in GiB. <see cref="CanAllocate"/> checks against the last inventory;
+/// create/resize requests enforce quotas against live usage in <see cref="Handlers.VolumeRequestHandler"/>.
 /// </summary>
 public sealed class PoolQuota(IVolumeInventory inventory)
 {

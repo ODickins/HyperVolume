@@ -54,7 +54,8 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         continue;
 
                     case LineRead line:
-                        await SendAsync(stream, dispatcher.Dispatch(line.Bytes.Span, caller), cancellationToken).ConfigureAwait(false);
+                        var pending = dispatcher.DispatchAsync(line.Bytes.Span, caller, cancellationToken);
+                        await SendAsync(stream, await pending.ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
                         break;
                 }
             }

@@ -79,8 +79,20 @@ public sealed class FakeHyperVHost : IHyperVHost
 
     public VirtualMachine Get(Guid vmId) => _vms.Single(v => v.Id == vmId);
 
-    public Task<VirtualMachineQueryResult> GetVirtualMachinesAsync(CancellationToken cancellationToken) =>
-        Task.FromResult<VirtualMachineQueryResult>(QueryError is { } error ? new HyperVError(error) : new VirtualMachineList([.. _vms]));
+    /// <summary>One-shot: runs after the next VM listing is taken (so that listing is stale), then clears itself.</summary>
+    public Func<Task>? AfterNextVmQuery { get; set; }
+
+    public async Task<VirtualMachineQueryResult> GetVirtualMachinesAsync(CancellationToken cancellationToken)
+    {
+        VirtualMachineQueryResult result = QueryError is { } error ? new HyperVError(error) : new VirtualMachineList([.. _vms]);
+        if (AfterNextVmQuery is { } hook)
+        {
+            AfterNextVmQuery = null;
+            await hook();
+        }
+
+        return result;
+    }
 
     public Task<DiskRemovalResult> RemoveDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken)
     {
@@ -93,6 +105,86 @@ public sealed class FakeHyperVHost : IHyperVHost
         _vms[index] = _vms[index] with { Disks = [.. _vms[index].Disks.Where(d => d != disk)] };
         Removed.Add((vmId, disk));
         return Task.FromResult<DiskRemovalResult>(new DiskRemoved());
+    }
+
+    public List<(string Path, long Size)> Created { get; } = [];
+
+    public List<(Guid VmId, AttachedVirtualDisk Disk)> Attached { get; } = [];
+
+    public List<(string Path, long Size)> Resized { get; } = [];
+
+    public string? CreateError { get; set; }
+
+    public string? AttachError { get; set; }
+
+    public string? ResizeError { get; set; }
+
+    /// <summary>SCSI controllers per VM and locations per controller (the real limit is 64).</summary>
+    public int ControllersPerVm { get; set; } = 1;
+
+    public int LocationsPerController { get; set; } = 64;
+
+    /// <summary>Slots taken by something that isn't a managed disk (OS disk, DVD drive), per VM.</summary>
+    public Dictionary<Guid, List<(int Controller, int Location)>> OtherDevices { get; } = [];
+
+    /// <summary>Writes an empty file (so File.Exists works) and records its virtual size.</summary>
+    public Task<DiskCreateResult> CreateVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken)
+    {
+        if (CreateError is { } error)
+        {
+            return Task.FromResult<DiskCreateResult>(new HyperVError(error));
+        }
+
+        File.WriteAllText(path, "");
+        VirtualSizes[path] = sizeBytes;
+        Created.Add((path, sizeBytes));
+        return Task.FromResult<DiskCreateResult>(new VirtualDiskCreated(path, sizeBytes));
+    }
+
+    public Task<DiskAttachResult> AttachDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
+    {
+        if (AttachError is { } error)
+        {
+            return Task.FromResult<DiskAttachResult>(new HyperVError(error));
+        }
+
+        var index = _vms.FindIndex(v => v.Id == vmId);
+        var vm = _vms[index];
+        var occupied = vm.Disks.Select(d => (d.ControllerNumber, d.ControllerLocation))
+            .Concat(OtherDevices.GetValueOrDefault(vmId) ?? [])
+            .ToHashSet();
+        for (var controller = 0; controller < ControllersPerVm; controller++)
+        {
+            for (var location = 0; location < LocationsPerController; location++)
+            {
+                if (!occupied.Contains((controller, location)))
+                {
+                    var disk = Disk(path, controller, location);
+                    _vms[index] = vm with { Disks = [.. vm.Disks, disk] };
+                    Attached.Add((vmId, disk));
+                    return Task.FromResult<DiskAttachResult>(disk);
+                }
+            }
+        }
+
+        return Task.FromResult<DiskAttachResult>(new NoFreeScsiSlot(ControllersPerVm));
+    }
+
+    public Task<DiskResizeResult> ResizeVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken)
+    {
+        if (ResizeError is { } error)
+        {
+            return Task.FromResult<DiskResizeResult>(new HyperVError(error));
+        }
+
+        VirtualSizes[path] = sizeBytes;
+        Resized.Add((path, sizeBytes));
+        if (File.Exists(path))
+        {
+            File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(path).AddSeconds(1)); // Hyper-V rewrites the header
+        }
+
+        return Task.FromResult<DiskResizeResult>(new VirtualDiskResized(path, sizeBytes));
     }
 }
 

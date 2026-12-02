@@ -7,7 +7,7 @@ namespace HyperVolume.Agent.HyperV;
 /// <see cref="IHyperVHost"/> over the Hyper-V WMI provider (<c>root\virtualization\v2</c>) using
 /// Microsoft.Management.Infrastructure (CIM) against the local machine.
 /// </summary>
-public sealed class CimHyperVHost(ILogger<CimHyperVHost> logger) : IHyperVHost
+public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger) : IHyperVHost
 {
     private const string Namespace = @"root\virtualization\v2";
     private const string Wql = "WQL";

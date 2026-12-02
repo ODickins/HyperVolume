@@ -116,4 +116,11 @@ public sealed record ErrorResponse
 
 /// <summary>Every response the agent can send.</summary>
 [JsonConverter(typeof(AgentResponseJsonConverter))]
-public union AgentResponse(HandshakeResponse, HandshakeRefusedResponse, ErrorResponse);
+public union AgentResponse(
+    HandshakeResponse,
+    HandshakeRefusedResponse,
+    VolumeResponse,
+    VolumeAttachedResponse,
+    VolumeDetachedResponse,
+    VolumeDeletedResponse,
+    ErrorResponse);

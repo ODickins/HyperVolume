@@ -116,6 +116,9 @@ public sealed class VolumeReconciler(
 
     private async Task RunCycleCoreAsync(CancellationToken cancellationToken)
     {
+        // Volumes changed by requests after this point are skipped this cycle (see VolumeLocks).
+        var cycleStamp = volumeLocks.CurrentStamp;
+
         // 1. Never act blind: with the root unavailable we can't see leases, so we change nothing.
         if (vhdRoot.Path is not { } root || vhdRoot.Current.Value is VhdRootUnavailable)
         {
@@ -201,6 +204,15 @@ public sealed class VolumeReconciler(
             {
                 using (await volumeLocks.AcquireAsync(key, cancellationToken).ConfigureAwait(false))
                 {
+                    if (volumeLocks.ChangedSince(key, cycleStamp))
+                    {
+                        // An attach/detach request changed it after this cycle's scan and VM listing: our view is stale.
+                        logger.LogDebug("Volume {Volume} changed during this cycle; checking it next cycle", key);
+                        var current = context.HasLeaseFile ? await leases.ReadAsync(key, cancellationToken).ConfigureAwait(false) : new NoLease();
+                        snapshots.Add(Snapshot(context, current));
+                        continue;
+                    }
+
                     snapshots.Add(await ReconcileVolumeAsync(context, cancellationToken).ConfigureAwait(false));
                 }
             }

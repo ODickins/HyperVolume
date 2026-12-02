@@ -38,6 +38,19 @@ public union DiskRemovalResult(DiskRemoved, HyperVError);
 
 public union VirtualDiskSizeResult(VirtualDiskSize, HyperVError);
 
+public sealed record VirtualDiskCreated(string Path, long VirtualSizeBytes);
+
+public union DiskCreateResult(VirtualDiskCreated, HyperVError);
+
+/// <summary>Every location (0..63) on every SCSI controller of the VM is taken (disks, DVD drives, empty drives).</summary>
+public sealed record NoFreeScsiSlot(int ControllerCount);
+
+public union DiskAttachResult(AttachedVirtualDisk, NoFreeScsiSlot, HyperVError);
+
+public sealed record VirtualDiskResized(string Path, long VirtualSizeBytes);
+
+public union DiskResizeResult(VirtualDiskResized, HyperVError);
+
 /// <summary>All Hyper-V access goes through here, and only ever for VMs on this host.</summary>
 public interface IHyperVHost
 {
@@ -49,6 +62,18 @@ public interface IHyperVHost
 
     /// <summary>Virtual size of a VHDX file (works whether or not it is attached). Read-only.</summary>
     Task<VirtualDiskSizeResult> GetVirtualDiskSizeAsync(string path, CancellationToken cancellationToken);
+
+    /// <summary>Creates a new dynamic VHDX (1 MiB blocks, 512/4096 sectors). Fails if the file exists.</summary>
+    Task<DiskCreateResult> CreateVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Adds a synthetic disk drive at the lowest free SCSI location of the VM (controllers in order) and inserts the VHDX.
+    /// Callers serialise attaches per VM so two never pick the same slot.
+    /// </summary>
+    Task<DiskAttachResult> AttachDiskAsync(Guid vmId, string path, CancellationToken cancellationToken);
+
+    /// <summary>Expands a VHDX to <paramref name="sizeBytes"/> (works online on SCSI).</summary>
+    Task<DiskResizeResult> ResizeVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken);
 }
 
 public static class VmStateMapper

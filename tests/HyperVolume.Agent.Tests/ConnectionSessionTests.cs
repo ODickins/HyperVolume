@@ -3,10 +3,12 @@ using System.Text.Json;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
 using HyperVolume.Agent.Hosting;
+using HyperVolume.Agent.Leases;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Reconciliation;
 using HyperVolume.Agent.Sockets;
 using HyperVolume.Agent.Storage;
+using HyperVolume.Agent.Volumes;
 using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Tests;
@@ -54,7 +56,11 @@ public class ConnectionSessionTests
         var root = new FakeRootState(@"C:\ClusterStorage\Volume1\hypervolume", rootAvailable);
         var folders = new PoolFolders(root, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>());
         var handshake = new HandshakeHandler(root, new VolumeInventory(), folders, new HostIdentity());
-        var dispatcher = new RequestDispatcher(handshake, new ListLogger<RequestDispatcher>());
+        var hyperV = new FakeHyperVHost();
+        var leases = new LeaseStore(root, new LeasesOptions(), new HostIdentity(), TimeProvider.System, new ListLogger<LeaseStore>());
+        var volumes = new VolumeRequestHandler(root, new VolumeInventory(), folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new VmLocks(),
+            new VirtualDiskSizeCache(hyperV), TimeProvider.System, new ListLogger<VolumeRequestHandler>());
+        var dispatcher = new RequestDispatcher(handshake, volumes, new ListLogger<RequestDispatcher>());
         return new ConnectionSession(dispatcher, limits ?? ConnectionLimits.Default, new ListLogger<ConnectionSession>());
     }
 

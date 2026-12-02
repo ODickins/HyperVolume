@@ -116,11 +116,27 @@ A tag wins over a name pattern, which wins over the default pool. A VM with an i
 | Host agent (Windows service) | 🚧 In progress |
 | MSI installer | 🚧 In progress |
 | Hyper-V socket transport + handshake | 🚧 In progress |
-| Disk create / attach / detach / delete | ⏳ Planned |
+| Disk create / attach / detach / resize / delete (agent) | 🚧 In progress |
 | CSI driver (controller + node plugin) | ⏳ Planned |
 | Helm chart | ⏳ Planned |
 | Online volume expansion | ⏳ Planned |
 | Snapshots | 💭 Under consideration |
+
+### Trying the agent from a VM
+
+Before the CSI driver exists, you can drive the agent by hand from a Linux node VM with `socat`:
+
+```bash
+q() { echo "$1" | socat - VSOCK-CONNECT:2:54810; }
+q '{"type":"handshake"}'
+q '{"type":"createVolume","name":"pvc-test","sizeBytes":2147483648}'
+q '{"type":"attachVolume","name":"pvc-test"}'      # LUN in lsblk -S = controllerLocation
+q '{"type":"resizeVolume","name":"pvc-test","sizeBytes":4294967296}'
+q '{"type":"detachVolume","name":"pvc-test"}'
+q '{"type":"deleteVolume","name":"pvc-test"}'      # only once detached
+```
+
+Every request is idempotent and acts only on the calling VM and its own pool.
 
 ## Requirements
 

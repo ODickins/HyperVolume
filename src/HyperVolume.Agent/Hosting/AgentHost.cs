@@ -120,6 +120,9 @@ public static class AgentHost
         services.AddSingleton<IHyperVHost, CimHyperVHost>();
         services.AddSingleton<ILeaseStore, LeaseStore>();
         services.AddSingleton<VolumeLocks>();
+        services.AddSingleton<PoolLocks>();
+        services.AddSingleton<VmLocks>();
+        services.AddSingleton<VirtualDiskSizeCache>();
         services.AddSingleton<PoolCatalog>();
         services.AddSingleton<IPoolFolderCreator, RestrictedPoolFolderCreator>();
         services.AddSingleton<PoolFolders>();
@@ -129,6 +132,7 @@ public static class AgentHost
         services.AddHostedService<VolumeReconciler>();
 
         services.AddSingleton<HandshakeHandler>();
+        services.AddSingleton<VolumeRequestHandler>();
         services.AddSingleton<RequestDispatcher>();
         services.AddSingleton(ConnectionLimits.Default);
         services.AddSingleton<ConnectionSession>();

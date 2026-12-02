@@ -2,24 +2,33 @@ using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Handlers;
 
-/// <summary>Turns one request line into exactly one response. Never throws.</summary>
-public sealed class RequestDispatcher(HandshakeHandler handshake, ILogger<RequestDispatcher> logger)
+/// <summary>Turns one request line into exactly one response. Never throws (except on shutdown cancellation).</summary>
+public sealed class RequestDispatcher(HandshakeHandler handshake, VolumeRequestHandler volumes, ILogger<RequestDispatcher> logger)
 {
-    public AgentResponse Dispatch(ReadOnlySpan<byte> line, CallerContext caller) =>
+    public Task<AgentResponse> DispatchAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
         ProtocolCodec.DecodeRequest(line) switch
         {
-            AgentRequest request => Handle(request, caller),
-            ProtocolError error => Reject(error, caller),
+            AgentRequest request => HandleAsync(request, caller, cancellationToken),
+            ProtocolError error => Task.FromResult<AgentResponse>(Reject(error, caller)),
         };
 
-    private AgentResponse Handle(AgentRequest request, CallerContext caller)
+    private async Task<AgentResponse> HandleAsync(AgentRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
         try
         {
             return request switch
             {
                 HandshakeRequest handshakeRequest => handshake.Handle(handshakeRequest, caller),
+                CreateVolumeRequest create => await volumes.CreateAsync(create, caller, cancellationToken).ConfigureAwait(false),
+                AttachVolumeRequest attach => await volumes.AttachAsync(attach, caller, cancellationToken).ConfigureAwait(false),
+                DetachVolumeRequest detach => await volumes.DetachAsync(detach, caller, cancellationToken).ConfigureAwait(false),
+                ResizeVolumeRequest resize => await volumes.ResizeAsync(resize, caller, cancellationToken).ConfigureAwait(false),
+                DeleteVolumeRequest delete => await volumes.DeleteAsync(delete, caller, cancellationToken).ConfigureAwait(false),
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

@@ -33,6 +33,11 @@ public static class ProtocolCodec
             return type switch
             {
                 HandshakeRequest.TypeName => new AgentRequest(Deserialize(root, Context.HandshakeRequest)),
+                CreateVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.CreateVolumeRequest)),
+                AttachVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.AttachVolumeRequest)),
+                DetachVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.DetachVolumeRequest)),
+                ResizeVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.ResizeVolumeRequest)),
+                DeleteVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.DeleteVolumeRequest)),
                 _ => UnknownType(type, "request"),
             };
         }
@@ -50,6 +55,10 @@ public static class ProtocolCodec
             {
                 HandshakeResponse.TypeName => new AgentResponse(Deserialize(root, Context.HandshakeResponse)),
                 HandshakeRefusedResponse.TypeName => new AgentResponse(Deserialize(root, Context.HandshakeRefusedResponse)),
+                VolumeResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeResponse)),
+                VolumeAttachedResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeAttachedResponse)),
+                VolumeDetachedResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeDetachedResponse)),
+                VolumeDeletedResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeDeletedResponse)),
                 ErrorResponse.TypeName => new AgentResponse(Deserialize(root, Context.ErrorResponse)),
                 _ => UnknownType(type, "response"),
             };
