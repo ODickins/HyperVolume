@@ -200,9 +200,11 @@ Cluster (`<VhdRoot>\_config\cluster.json`, `ClusterSettingsLoader`, validated by
 
 **Request checks** (`RequestAuthoriser`, called by `RequestDispatcher` for every request except `ping`), in order:
 1. Caller's pool from the inventory by socket VM ID. Unknown → `notReady`. Refused → the existing refusal (`handshakeRefused` for a handshake, `poolRefused` otherwise).
-2. Root available (else retryable `vhdRootUnavailable` with a generic message, never `unauthorized`), pool folder ensured, key file loaded (else retryable `poolKeyUnavailable`, generic message).
-3. `KeyComparer.Matches`: `CryptographicOperations.FixedTimeEquals` on UTF-8 bytes, against the current key and, during grace, the previous one.
-4. Missing/empty → `unauthorized` `missingKey`; wrong → `invalidKey` (or `rateLimited` while the VM is throttled, see below). The message points at the `hypervolume-auth` Secret; it never names a pool or says which part was wrong. **The right key is always accepted**, even while the VM is throttled.
+2. Root available (in-memory monitor state; else retryable `vhdRootUnavailable` with a generic message, never `unauthorized`).
+3. No key (missing/empty `authKey`) → `missingKey` (or `rateLimited`) **before any file I/O** (R2-006: a keyless loop must not drive CSV metadata traffic; nothing is created either).
+4. Pool folder ensured, key file loaded (else retryable `poolKeyUnavailable`, generic message). For a VM that is currently rate-limited, the cached key is used without touching the file if it was loaded less than `RefreshInterval` ago (`PoolKeyStore.TryGetFresh`); older → the normal load.
+5. `KeyComparer.Matches`: `CryptographicOperations.FixedTimeEquals` on UTF-8 bytes, against the current key and, during grace, the previous one.
+6. Wrong → `invalidKey` (or `rateLimited` while the VM is throttled, see below). The message points at the `hypervolume-auth` Secret; it never names a pool or says which part was wrong. **The right key is always accepted**, even while the VM is throttled.
 
 **What a caller learns before its key is checked** (decision, AUTH-013): some replies necessarily come before the key comparison, because the key can't be checked without the VM's pool and its readable key file. They say no more than necessary: `notReady` (VM not in the inventory yet), `handshakeRefused`/`poolRefused` with the reason code only (generic message, **no host name**, no pool or tag details: the reconciler logs those for the admin), and the retryable `vhdRootUnavailable` / `poolKeyUnavailable` codes (kept: the CSI needs them to back off and retry) with generic messages (no root path, pool name or folder reason). Host name, FQDN, storage ID, cluster-config status, pool and disks are only ever in replies to a request that passed the key check.
 

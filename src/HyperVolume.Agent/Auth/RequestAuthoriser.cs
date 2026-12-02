@@ -12,8 +12,9 @@ public sealed record Authorised(PoolInfo Pool);
 /// The second factor of every request except <c>ping</c>. VM identity (from the socket) decides the pool; the request
 /// must carry <b>that</b> pool's key. In order:
 /// caller's pool from the inventory (<c>notReady</c> if unknown; a refused VM gets the existing refusal) →
-/// VHDX root available (<c>vhdRootUnavailable</c>, never <c>unauthorized</c>) → pool folder ensured → pool key file
-/// (<c>poolKeyUnavailable</c>) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
+/// VHDX root available (<c>vhdRootUnavailable</c>, never <c>unauthorized</c>; in memory) → no key: <c>missingKey</c>
+/// before any file I/O → pool folder ensured → pool key file (<c>poolKeyUnavailable</c>; for a rate-limited VM the
+/// cached key, without file I/O) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
 /// <c>rateLimited</c> while the VM is throttled). The right key is accepted even while the VM is throttled: the limit
 /// applies to failing requests only. A key from one pool never authorises anything in another. Never logs a key.
 /// </summary>
@@ -57,27 +58,45 @@ public sealed class RequestAuthoriser(
             return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
         }
 
-        string poolPath;
-        switch (poolFolders.Ensure(pool).Value)
-        {
-            case PoolFolderReady ready:
-                poolPath = ready.Path;
-                break;
-            case PoolFolderUnavailable:
-                return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
-            default:
-                return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
-        }
-
-        if ((await keys.GetAsync(poolPath, pool.Name, cancellationToken).ConfigureAwait(false)).Value is not PoolKeyFound { Key: var key })
-        {
-            return Error(ErrorCode.PoolKeyUnavailable,
-                "This VM's pool key can't be read on the Hyper-V host right now; retry. If it persists, an administrator must check the agent log.");
-        }
-
+        // R2-006: no key → nothing to compare, so no file I/O at all (a keyless loop must not drive CSV metadata traffic).
         if (presented is null || string.IsNullOrEmpty(presented.Value))
         {
             return Fail(UnauthorizedReason.MissingKey, callerVmId, vm.VmName, pool.Name);
+        }
+
+        PoolKey key;
+        if (failures.IsRateLimited(callerVmId) && poolFolders.PathFor(pool) is { } knownPath
+            && keys.TryGetFresh(knownPath) is { } cached)
+        {
+            // A rate-limited VM is checked against the cached key (at most RefreshInterval old), without touching the
+            // file: its failures cost no I/O, and the right key is still accepted.
+            if (cached.Value is not PoolKeyFound { Key: var cachedKey })
+            {
+                return PoolKeyUnavailable();
+            }
+
+            key = cachedKey;
+        }
+        else
+        {
+            string poolPath;
+            switch (poolFolders.Ensure(pool).Value)
+            {
+                case PoolFolderReady ready:
+                    poolPath = ready.Path;
+                    break;
+                case PoolFolderUnavailable:
+                    return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
+                default:
+                    return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
+            }
+
+            if ((await keys.GetAsync(poolPath, pool.Name, cancellationToken).ConfigureAwait(false)).Value is not PoolKeyFound { Key: var loaded })
+            {
+                return PoolKeyUnavailable();
+            }
+
+            key = loaded;
         }
 
         if (KeyComparer.Matches(presented.Value, key.AuthKey))
@@ -124,6 +143,9 @@ public sealed class RequestAuthoriser(
             "VM {VmName} ({VmId}) in pool {Pool} authenticated with the pool's previous key, accepted until {Expires:u}. Update the {Secret} Secret its CSI pods use.",
             vmName, vmId, pool, expires, SecretName);
     }
+
+    private static ErrorResponse PoolKeyUnavailable() => Error(ErrorCode.PoolKeyUnavailable,
+        "This VM's pool key can't be read on the Hyper-V host right now; retry. If it persists, an administrator must check the agent log.");
 
     private static UnauthorizedResponse Unauthorized(UnauthorizedReason reason, string message) => new() { Reason = reason, Message = message };
 

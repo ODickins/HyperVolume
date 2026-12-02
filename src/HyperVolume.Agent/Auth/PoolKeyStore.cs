@@ -101,6 +101,15 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     }
 
     /// <summary>
+    /// The cached result for a pool folder if it was loaded less than <see cref="RefreshInterval"/> ago, without any
+    /// file I/O (not even a stat); null otherwise. For callers that accept that much staleness (rate-limited VMs).
+    /// </summary>
+    public PoolKeyResult? TryGetFresh(string poolPath) =>
+        _cache.TryGetValue(PoolKeyFiles.PathFor(poolPath), out var cached) && timeProvider.GetElapsedTime(cached.LoadedAt) < RefreshInterval
+            ? (PoolKeyResult?)cached.Result
+            : null;
+
+    /// <summary>
     /// The shared load: stat, then the cached result if the file is unchanged and fresh, else a read (or create, if
     /// missing).
     /// </summary>

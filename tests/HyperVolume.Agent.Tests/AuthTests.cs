@@ -43,7 +43,7 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.IsType<PoolFolderReady>(_f.Folders.Ensure(pool).Value);
         Assert.False(File.Exists(PoolKeyFiles.PathFor(_f.PoolPath(pool)))); // not on the folder check (R2-002: request thread)
 
-        Assert.Equal(UnauthorizedReason.MissingKey, Assert.IsType<UnauthorizedResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm)).Value).Reason);
+        Assert.Equal(UnauthorizedReason.InvalidKey, Assert.IsType<UnauthorizedResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Value).Reason);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(_f.PoolPath(pool)).Value);
     }
 
@@ -87,7 +87,7 @@ public sealed class PoolKeyFileTests : IDisposable
         File.WriteAllText(Path.Combine(poolPath, "_quota.lock"), "");
         File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"), "{");
 
-        await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm);
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
 
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value);
     }
@@ -796,6 +796,64 @@ public sealed class RequestAuthorisationTests : IDisposable
         var logged = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
         Assert.Contains("Authenticated Users", logged.Message, StringComparison.Ordinal);
         Assert.Contains(_f.PoolPath(AuthTestFixture.Pool("cluster-a")), _f.Acl.FoldersChecked);
+    }
+
+    [Fact]
+    public async Task KeylessRequests_AreAnsweredWithoutAnyFileIo()
+    {
+        // R2-006: a keyless request used to stat the pool folder and key file (and create them) before missingKey.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var reads = 0;
+        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog) { Reader = (path, ct) => { Interlocked.Increment(ref reads); return PoolKeyFiles.ReadAsync(path, ct); } };
+        var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>());
+        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
+
+        for (var i = 0; i < 1000; i++)
+        {
+            var result = await authoriser.AuthoriseAsync(i % 2 == 0 ? null : new AuthKey(""), vm, CancellationToken.None);
+            Assert.IsType<UnauthorizedResponse>(result.Value);
+        }
+
+        Assert.Equal(0, reads);
+        Assert.False(Directory.Exists(_f.PoolPath(pool))); // not even the folder check created anything
+        Assert.Empty(_f.Acl.Checked);
+    }
+
+    [Fact]
+    public async Task RateLimitedVm_IsCheckedAgainstTheCachedKey_WithoutRereadingTheFile()
+    {
+        // R2-006: while a VM is rate-limited its requests use the cached key (at most RefreshInterval old): no file I/O.
+        var pool = AuthTestFixture.DefaultPool;
+        var vm = _f.AddVm("node-1", pool);
+        var key = _f.KeyFor(pool);
+        var reads = 0;
+        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog) { Reader = (path, ct) => { Interlocked.Increment(ref reads); return PoolKeyFiles.ReadAsync(path, ct); } };
+        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, _f.Folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
+        for (var i = 0; i < 6; i++)
+        {
+            await authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None);
+        }
+
+        Assert.True(_f.Tracker.IsRateLimited(vm));
+        Assert.Equal(1, reads);
+
+        // A change a stat would notice (new content and last-write time): a normal request would re-read the file.
+        var path = PoolKeyFiles.PathFor(_f.PoolPath(pool));
+        File.WriteAllText(path, PoolKeyFiles.Serialise(new PoolKey(PoolKeyFiles.NewKey(), _f.Clock.GetUtcNow(), null, null)) + " ");
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(5));
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.Equal(UnauthorizedReason.RateLimited, Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None)).Value).Reason);
+        }
+
+        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value); // the cached (right) key
+        Assert.Equal(1, reads);
+
+        // Once the cached copy is older than RefreshInterval, it is refreshed like any other request's.
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
+        Assert.Equal(2, reads);
     }
 
     [Fact]
