@@ -70,10 +70,6 @@ public enum UnauthorizedReason
     /// <summary>The <c>authKey</c> isn't the key (or the previous key during its grace period) of the caller's pool.</summary>
     [JsonStringEnumMemberName("invalidKey")]
     InvalidKey,
-
-    /// <summary>Too many failed authorisations from this VM recently; requests without the right key are refused for a while (the right key is still accepted).</summary>
-    [JsonStringEnumMemberName("rateLimited")]
-    RateLimited,
 }
 
 /// <summary>Reply to a request without the right pool key. Never says which pool, or which part of the key, was wrong.</summary>
@@ -90,12 +86,4 @@ public sealed record UnauthorizedResponse
     public required UnauthorizedReason Reason { get; init; }
 
     public required string Message { get; init; }
-
-    /// <summary>
-    /// With <see cref="UnauthorizedReason.RateLimited"/> only: what this request itself failed with
-    /// (<see cref="UnauthorizedReason.MissingKey"/> or <see cref="UnauthorizedReason.InvalidKey"/>), so a CSI pod with a
-    /// stale key on a VM throttled by another process's failures can still tell it has the wrong key. Omitted otherwise.
-    /// </summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public UnauthorizedReason? Cause { get; init; }
 }

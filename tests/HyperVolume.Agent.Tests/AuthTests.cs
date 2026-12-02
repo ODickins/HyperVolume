@@ -84,7 +84,7 @@ public sealed class PoolKeyFileTests : IDisposable
             Stat = path => failing() ? new KeyFileStatFailed("The specified network name is no longer available (test)") : DefaultStat(path),
         };
         var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>());
-        return (new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog), store);
+        return (new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Clock, _f.AuthoriserLog), store);
     }
 
     private static KeyFileStat DefaultStat(string path) =>
@@ -233,9 +233,7 @@ public sealed class PoolKeyFileTests : IDisposable
         var path = PoolKeyFiles.PathFor(_f.PoolPath(pool));
         File.WriteAllText(path, content);
 
-        // More than AuthFailureTracker.MaxFailures requests, so the IsRateLimited assertion below could fail if a
-        // poolKeyUnavailable reply were counted as an auth failure (with 3 it never could).
-        for (var i = 0; i < AuthFailureTracker.MaxFailures + 2; i++)
+        for (var i = 0; i < 3; i++)
         {
             var response = await _f.SendAsync(AuthTestFixture.WithKey("capacity", "abc"), vm);
             var error = Assert.IsType<ErrorResponse>(response.Value);
@@ -246,7 +244,6 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.IsType<PoolKeyUnreadable>(PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.Zero).Value);
         Assert.Equal(content, File.ReadAllText(path));
         Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
-        Assert.False(_f.Tracker.IsRateLimited(vm));
     }
 
     [Fact]
@@ -396,7 +393,7 @@ public sealed class PoolKeyFileTests : IDisposable
                 return Directory.Exists(path);
             },
         };
-        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
+        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Clock, _f.AuthoriserLog);
 
         var started = System.Diagnostics.Stopwatch.StartNew();
         var requests = Enumerable.Range(0, 10).Select(_ => authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None)).ToList();
@@ -405,7 +402,6 @@ public sealed class PoolKeyFileTests : IDisposable
         var results = await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.All(results, r => Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>(r.Value).Code));
         Assert.Equal(1, Volatile.Read(ref checks));
-        Assert.False(_f.Tracker.IsRateLimited(vm));
 
         gate.Set();
         await (store.InFlight(_f.PoolPath(AuthTestFixture.DefaultPool)) ?? Task.CompletedTask);
@@ -431,7 +427,7 @@ public sealed class PoolKeyFileTests : IDisposable
         var key = _f.KeyFor(AuthTestFixture.DefaultPool);
         using var gate = new ManualResetEventSlim();
         var store = BlockingStore(gate, () => { }, loadTimeout: TimeSpan.FromMilliseconds(200));
-        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, _f.Folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
+        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, _f.Folders, store, _f.Clock, _f.AuthoriserLog);
 
         var result = await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None);
 
@@ -695,7 +691,7 @@ public sealed class RequestAuthorisationTests : IDisposable
     private static UnauthorizedResponse Unauthorized(AgentResponse response) => Assert.IsType<UnauthorizedResponse>(response.Value);
 
     [Fact]
-    public async Task Ping_NeedsNoKey_EvenForAnUnknownOrRateLimitedVm()
+    public async Task Ping_NeedsNoKey_EvenForAnUnknownVmOrOneWithFailures()
     {
         var known = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
         for (var i = 0; i < 6; i++)
@@ -947,7 +943,6 @@ public sealed class RequestAuthorisationTests : IDisposable
         Assert.Contains(principal, logged.Message, StringComparison.Ordinal);
         Assert.Contains("cluster-a", logged.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(key[..8], string.Join("\n", _f.AllLogMessages), StringComparison.OrdinalIgnoreCase);
-        Assert.False(_f.Tracker.IsRateLimited(vm));
     }
 
     [Fact]
@@ -1106,7 +1101,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         var reads = 0;
         var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog) { Reader = (path, ct) => { Interlocked.Increment(ref reads); return PoolKeyFiles.ReadAsync(path, ct); } };
         var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>());
-        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
+        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Clock, _f.AuthoriserLog);
 
         for (var i = 0; i < 1000; i++)
         {
@@ -1120,154 +1115,48 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
-    public async Task RateLimitedVm_WithTheRightKey_IsAccepted()
-    {
-        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
-        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
-        for (var i = 0; i < 6; i++)
-        {
-            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
-        }
-
-        Assert.True(_f.Tracker.IsRateLimited(vm));
-        Assert.IsType<Authorised>((await _f.Authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
-    }
-
-    [Fact]
-    public async Task StaleKeyPod_OnAVmThrottledByAnotherProcess_StillLearnsItsKeyIsInvalid()
-    {
-        // R2-008: six keyless requests from a co-tenant turned the stale-key pod's invalidKey into a bare rateLimited.
-        var pool = AuthTestFixture.Pool("cluster-a");
-        var vm = _f.AddVm("node-1", pool);
-        var old = _f.KeyFor(pool);
-        PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.Zero);
-        _f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
-        for (var i = 0; i < 6; i++)
-        {
-            await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm);
-        }
-
-        var stale = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm));
-        var keyless = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm));
-
-        Assert.Equal(UnauthorizedReason.RateLimited, stale.Reason);
-        Assert.Equal(UnauthorizedReason.InvalidKey, stale.Cause);
-        Assert.Equal(UnauthorizedReason.MissingKey, keyless.Cause);
-        Assert.Null(Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), _f.AddVm("node-2", pool))).Cause);
-    }
-
-    [Fact]
-    public async Task SixFailuresInAMinute_RateLimitThatVmOnly_ForAMinute()
-    {
-        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
-        var other = _f.AddVm("node-2", AuthTestFixture.DefaultPool);
-        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
-
-        for (var i = 0; i < 5; i++)
-        {
-            Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
-            _f.Clock.Advance(TimeSpan.FromSeconds(5));
-        }
-
-        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value); // 5 failures: not yet
-        Assert.Equal(UnauthorizedReason.MissingKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm)).Reason); // 6th
-
-        var limited = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", "wrong"), vm));
-        Assert.Equal(UnauthorizedReason.RateLimited, limited.Reason);
-        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), other)).Reason);
-        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), other)).Value);
-
-        _f.Clock.Advance(TimeSpan.FromSeconds(59));
-        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm)).Reason);
-        _f.Clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
-        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
-    }
-
-    [Fact]
-    public async Task RateLimitedVm_StillGetsEveryRequestWithTheRightKey_ButFailingOnesStayRateLimited()
+    public async Task EveryFailingRequest_GetsItsRealReason_HoweverManyFail_AndTheRightKeyIsAlwaysAccepted()
     {
         // AUTH-002: a pod with no key on the same node VM must not be able to lock that node's CSI pods out.
-        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
-        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
-        for (var i = 0; i < 6; i++)
+        // R2-008: a co-tenant's failures used to turn a stale-key pod's invalidKey into rateLimited. There is no per-VM
+        // lockout any more: every failing request says what was wrong with it, and connections pay for failures instead.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var other = _f.AddVm("node-2", pool);
+        var old = _f.KeyFor(pool);
+        PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.Zero);
+        var key = TestKeys.KeyIn(_f.PoolPath(pool));
+        _f.Clock.Advance(PoolKeyStore.FreshWindow);
+
+        for (var i = 0; i < 100; i++)
         {
-            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+            Assert.Equal(UnauthorizedReason.MissingKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm)).Reason);
+            Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
         }
 
-        Assert.True(_f.Tracker.IsRateLimited(vm));
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Reason);
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
         Assert.IsType<HandshakeResponse>((await _f.SendAsync(AuthTestFixture.WithKey("handshake", key), vm)).Value);
-        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
-        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm)).Reason);
-    }
-
-    [Fact]
-    public async Task KeylessRequestFlood_AtTheDispatcher_DoesNotDenyTheNodesCsiPods_AndRateLimitedFailuresAreOnlyCountedInTheLog()
-    {
-        // Requests only, one at a time; the same flood over connections (admission, eviction) is
-        // ConnectionEvictionTests.KeylessFlood_ThroughConnectionAdmission_DoesNotDenyTheNodesCsiPods.
-        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
-        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
-
-        for (var i = 0; i < 20; i++)
-        {
-            await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm);
-        }
-
-        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
-        _f.Clock.Advance(TimeSpan.FromSeconds(30));
-        for (var i = 0; i < 20; i++)
-        {
-            Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm)).Reason);
-        }
-
-        Assert.IsType<HandshakeResponse>((await _f.SendAsync(AuthTestFixture.WithKey("handshake", key), vm)).Value);
-
-        // Rate-limited failures don't extend the limit: a minute after it started, failures are counted (and logged) again.
-        _f.Clock.Advance(TimeSpan.FromSeconds(30));
-        Assert.Equal(UnauthorizedReason.MissingKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm)).Reason);
-        var refusals = _f.TrackerLog.Entries.Where(e => e.Message.StartsWith("Refused", StringComparison.Ordinal)).ToList();
-        Assert.Equal(2, refusals.Count);
-        Assert.Contains("39 similar", refusals[1].Message, StringComparison.Ordinal);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), other)).Value);
     }
 
     [Theory]
     [InlineData(-60)]
     [InlineData(60)]
-    public async Task RateLimit_FollowsTheMonotonicClock_NotWallClockSteps(int stepMinutes)
+    public async Task FailureLog_FollowsTheMonotonicClock_NotWallClockSteps(int stepMinutes)
     {
-        // AUTH-009: a time-sync step of the host's wall clock must neither stretch nor cut short a limit.
+        // AUTH-009: a time-sync step of the host's wall clock must neither stretch nor cut short the log throttle.
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
         _f.KeyFor(AuthTestFixture.DefaultPool);
-        for (var i = 0; i < 6; i++)
-        {
-            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
-        }
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
 
         _f.Clock.StepWallClock(TimeSpan.FromMinutes(stepMinutes));
-        Assert.True(_f.Tracker.IsRateLimited(vm));
-        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+        Assert.Single(_f.AuthoriserLog.Entries, e => e.Level == LogLevel.Warning);
 
-        _f.Clock.Advance(AuthFailureTracker.LockoutDuration);
-
-        Assert.False(_f.Tracker.IsRateLimited(vm));
-        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
-    }
-
-    [Fact]
-    public async Task FailuresOutsideTheWindow_DontAddUp()
-    {
-        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
-        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
-
-        for (var i = 0; i < 12; i++)
-        {
-            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
-            _f.Clock.Advance(TimeSpan.FromSeconds(15)); // 4 per minute
-        }
-
-        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+        _f.Clock.Advance(VmLogThrottle.Interval);
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+        Assert.Equal(2, _f.AuthoriserLog.Entries.Count(e => e.Level == LogLevel.Warning));
     }
 
     [Fact]
@@ -1281,7 +1170,7 @@ public sealed class RequestAuthorisationTests : IDisposable
             await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
         }
 
-        var first = Assert.Single(_f.TrackerLog.Entries);
+        var first = Assert.Single(_f.AuthoriserLog.Entries);
         Assert.Equal(LogLevel.Warning, first.Level);
         Assert.Contains("node-1", first.Message, StringComparison.Ordinal);
         Assert.Contains(vm.ToString(), first.Message, StringComparison.Ordinal);
@@ -1290,8 +1179,8 @@ public sealed class RequestAuthorisationTests : IDisposable
         _f.Clock.Advance(TimeSpan.FromMinutes(1));
         await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
 
-        Assert.Equal(2, _f.TrackerLog.Entries.Count);
-        Assert.Contains("2 similar", _f.TrackerLog.Entries[1].Message, StringComparison.Ordinal);
+        Assert.Equal(2, _f.AuthoriserLog.Entries.Count);
+        Assert.Contains("2 similar", _f.AuthoriserLog.Entries[1].Message, StringComparison.Ordinal);
         Assert.DoesNotContain(_f.AuthoriserLog.Entries, e => e.Level == LogLevel.Information); // success isn't logged per request
     }
 
@@ -1309,7 +1198,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm);
         for (var i = 0; i < 7; i++)
         {
-            await _f.SendAsync(AuthTestFixture.WithKey("capacity", nearMiss), vm);              // failures, rate limit
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", nearMiss), vm);              // failures
         }
 
         await _f.SendAsync("{\"type\":\"capacity\",\"authKey\":" + JsonSerializer.Serialize(current) + ",\"bogus\":", vm); // invalid JSON

@@ -257,8 +257,8 @@ public sealed class ConnectionEvictionTests : IDisposable
     [Fact]
     public async Task KeylessFlood_ThroughConnectionAdmission_DoesNotDenyTheNodesCsiPods()
     {
-        // A keyless pod floods its VM's connection slots with keyless requests (rate-limiting the VM) and idle
-        // connections; the node's CSI pod still connects and is served, and keeps its connection through more flooding.
+        // A keyless pod floods its VM's connection slots with keyless requests and idle connections; the node's CSI pod
+        // still connects and is served, and keeps its connection through more flooding.
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
         var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
         var (listener, admission) = _f.Listener();
@@ -276,7 +276,7 @@ public sealed class ConnectionEvictionTests : IDisposable
         }
 
         Flood(3 * AgentOptions.DefaultMaxConnectionsPerVm);
-        Assert.True(SpinWait.SpinUntil(() => _f.Tracker.IsRateLimited(vm), Wait)); // the surviving keyless connections' requests
+        Assert.True(SpinWait.SpinUntil(() => flood.Count(c => c.FirstLine.IsCompleted) >= AgentOptions.DefaultMaxConnectionsPerVm / 2, Wait));
 
         var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
         listener.Accept(csi, stop.Token);
@@ -285,7 +285,7 @@ public sealed class ConnectionEvictionTests : IDisposable
         Flood(3 * AgentOptions.DefaultMaxConnectionsPerVm);
         Assert.True(SpinWait.SpinUntil(() => flood.Count(c => !c.Closed.IsCompleted) <= AgentOptions.DefaultMaxConnectionsPerVm - 1, Wait));
         Assert.False(csi.Closed.IsCompleted);
-        Assert.InRange(admission.OpenFor(vm), 1, AgentOptions.DefaultMaxConnectionsPerVm); // keyless ones also close after 3 rateLimited replies
+        Assert.InRange(admission.OpenFor(vm), 1, AgentOptions.DefaultMaxConnectionsPerVm); // keyless ones also close after 3 failed requests
 
         await stop.CancelAsync();
         await listener.WhenAllServed().WaitAsync(Wait);

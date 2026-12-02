@@ -39,7 +39,7 @@ public sealed class PoolKeyCacheTests : IDisposable
             LoadTimeout = loadTimeout ?? PoolKeyStore.DefaultLoadTimeout,
         };
         var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>());
-        return (new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog), store);
+        return (new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Clock, _f.AuthoriserLog), store);
     }
 
     private static ErrorCode? CodeOf(AuthorisationResult result) => (result.Value as ErrorResponse)?.Code;

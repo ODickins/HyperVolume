@@ -116,7 +116,6 @@ public static class AgentHost
         services.AddSingleton<IPoolFolderCreator, RestrictedPoolFolderCreator>();
         services.AddSingleton<IPoolKeyAclVerifier, WindowsPoolKeyAclVerifier>();
         services.AddSingleton<PoolKeyStore>();
-        services.AddSingleton<AuthFailureTracker>();
         services.AddSingleton<RequestAuthoriser>();
         services.AddSingleton<ClusterConfigManager>();
         services.AddSingleton<IClusterConfigState>(sp => sp.GetRequiredService<ClusterConfigManager>());

@@ -32,9 +32,8 @@ public sealed class AuthTestFixture : IDisposable
         RootState = new FakeRootState(Root);
         Keys = new PoolKeyStore(Acl, Clock, KeyLog);
         Folders = new PoolFolders(RootState, new PlainPoolFolderCreator(), Keys, FoldersLog);
-        Tracker = new AuthFailureTracker(Clock, TrackerLog);
         Reads = new ScriptedInventory(Inventory);
-        Authoriser = new RequestAuthoriser(Reads, RootState, Folders, Keys, Tracker, Clock, AuthoriserLog);
+        Authoriser = new RequestAuthoriser(Reads, RootState, Folders, Keys, Clock, AuthoriserLog);
 
         var hyperV = HyperV;
         var leases = new LeaseStore(RootState, Opt.Of(new LeasesOptions()), new HostIdentity(), Clock, LeasesLog);
@@ -64,8 +63,6 @@ public sealed class AuthTestFixture : IDisposable
 
     public ListLogger<PoolKeyStore> KeyLog { get; } = new();
 
-    public ListLogger<AuthFailureTracker> TrackerLog { get; } = new();
-
     public ListLogger<RequestAuthoriser> AuthoriserLog { get; } = new();
 
     public ListLogger<RequestDispatcher> DispatcherLog { get; } = new();
@@ -89,8 +86,6 @@ public sealed class AuthTestFixture : IDisposable
     public PoolKeyStore Keys { get; }
 
     public PoolFolders Folders { get; }
-
-    public AuthFailureTracker Tracker { get; }
 
     public RequestAuthoriser Authoriser { get; }
 

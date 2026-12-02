@@ -25,7 +25,6 @@ public class AuthMessageTests
     [Theory]
     [InlineData(UnauthorizedReason.MissingKey, "missingKey")]
     [InlineData(UnauthorizedReason.InvalidKey, "invalidKey")]
-    [InlineData(UnauthorizedReason.RateLimited, "rateLimited")]
     public void Unauthorized_Encodes(UnauthorizedReason reason, string wire)
     {
         var json = Utf8(ProtocolCodec.Encode(new AgentResponse(new UnauthorizedResponse { Reason = reason, Message = "m" })));
@@ -33,19 +32,14 @@ public class AuthMessageTests
         Assert.Equal($$"""{"type":"unauthorized","protocolVersion":1,"reason":"{{wire}}","message":"m"}""", json);
     }
 
-    [Theory]
-    [InlineData(UnauthorizedReason.MissingKey, "missingKey")]
-    [InlineData(UnauthorizedReason.InvalidKey, "invalidKey")]
-    public void RateLimited_CarriesTheCause_AndRoundTrips(UnauthorizedReason cause, string wire)
+    [Fact]
+    public void Unauthorized_HasNoRateLimitedReasonOrCause()
     {
-        // R2-008: an additive, optional field.
-        var json = ProtocolCodec.Encode(new AgentResponse(new UnauthorizedResponse { Reason = UnauthorizedReason.RateLimited, Message = "m", Cause = cause }));
-
-        Assert.Equal($$"""{"type":"unauthorized","protocolVersion":1,"reason":"rateLimited","message":"m","cause":"{{wire}}"}""", Utf8(json));
-        var decoded = Assert.IsType<UnauthorizedResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(json).Value).Value);
-        Assert.Equal(cause, decoded.Cause);
-        Assert.Null(Assert.IsType<UnauthorizedResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(
-            """{"type":"unauthorized","protocolVersion":1,"reason":"invalidKey","message":"m"}"""u8).Value).Value).Cause);
+        // Review 4: every failing request gets its real reason; the rateLimited reason and its cause field are gone.
+        Assert.Equal(["MissingKey", "InvalidKey"], Enum.GetNames<UnauthorizedReason>());
+        Assert.Null(typeof(UnauthorizedResponse).GetProperty("Cause"));
+        Assert.IsType<ProtocolError>(ProtocolCodec.DecodeResponse(
+            """{"type":"unauthorized","protocolVersion":1,"reason":"rateLimited","message":"m"}"""u8).Value);
     }
 
     [Fact]

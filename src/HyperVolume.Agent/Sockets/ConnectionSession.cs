@@ -5,7 +5,10 @@ using HyperVolume.Transport;
 
 namespace HyperVolume.Agent.Sockets;
 
-/// <param name="MaxRateLimitedResponses">After this many <c>rateLimited</c> replies on one connection, it is closed.</param>
+/// <param name="MaxFailedRequests">
+/// After this many failed requests on one connection, it is closed: <c>unauthorized</c> replies, and, on a connection
+/// that has never sent an authorised request, <c>poolKeyUnavailable</c> and <c>vhdRootUnavailable</c> too (R4-004).
+/// </param>
 /// <param name="MaxProtocolErrors">
 /// After this many replies to messages that couldn't be decoded (<c>invalidJson</c>, <c>missingType</c>,
 /// <c>unknownType</c>, <c>invalidMessage</c>) on one connection, it is closed.
@@ -13,7 +16,7 @@ namespace HyperVolume.Agent.Sockets;
 /// <param name="IdleTimeout">
 /// A connection with no request for this long is closed. Blank lines are not requests: they don't reset the timer.
 /// </param>
-public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes, int MaxRateLimitedResponses = 3, int MaxProtocolErrors = 10)
+public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes, int MaxFailedRequests = 3, int MaxProtocolErrors = 10)
 {
     public static ConnectionLimits Default { get; } = new(TimeSpan.FromSeconds(30), ProtocolInfo.MaxMessageBytes);
 
@@ -47,7 +50,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         var token = scope?.Token ?? cancellationToken;
         Action? onAuthorised = connection is null ? null : connection.MarkAuthorised;
         var reader = new NdjsonLineReader(stream, limits.MaxMessageBytes);
-        var rateLimited = 0;
+        var failures = 0;
         var protocolErrors = 0;
         var opened = timeProvider.GetTimestamp();
         var lastRequest = opened;
@@ -120,10 +123,9 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         authorised |= outcome.Authorised;
                         lastRequest = timeProvider.GetTimestamp();
                         await SendAsync(stream, response, token).ConfigureAwait(false);
-                        if (response.Value is UnauthorizedResponse { Reason: UnauthorizedReason.RateLimited }
-                            && ++rateLimited >= limits.MaxRateLimitedResponses)
+                        if (IsFailure(response, authorised) && ++failures >= limits.MaxFailedRequests)
                         {
-                            logger.LogDebug("Closing connection from rate-limited VM {VmId}", caller.VmId);
+                            logger.LogDebug("Closing connection from VM {VmId} after {Count} failed requests", caller.VmId, failures);
                             return;
                         }
 
@@ -161,6 +163,10 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         await NdjsonLineWriter.WriteLineAsync(stream, ProtocolCodec.Encode(response), timeout.Token).ConfigureAwait(false);
     }
+
+    private static bool IsFailure(AgentResponse response, bool authorised) =>
+        response.Value is UnauthorizedResponse
+        || (!authorised && response.Value is ErrorResponse { Code: ErrorCode.PoolKeyUnavailable or ErrorCode.VhdRootUnavailable });
 
     private static bool IsBlank(ReadOnlySpan<byte> line) => line.Trim(" \t\r"u8).IsEmpty;
 }

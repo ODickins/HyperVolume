@@ -14,27 +14,28 @@ public sealed record Authorised(PoolInfo Pool);
 /// caller's pool from the inventory (<c>notReady</c> if unknown; a refused VM gets the existing refusal) →
 /// VHDX root available (<c>vhdRootUnavailable</c>, never <c>unauthorized</c>; in memory) → no key: <c>missingKey</c>
 /// before any file I/O → pool folder ensured and pool key file loaded, together and off the caller's thread
-/// (<c>poolKeyUnavailable</c>; see <see cref="PoolKeyStore"/>: a recent load answers without any I/O) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
-/// <c>rateLimited</c> while the VM is throttled). The right key is accepted even while the VM is throttled: the limit
-/// applies to failing requests only. A key from one pool never authorises anything in another. Never logs a key.
+/// (<c>poolKeyUnavailable</c>; see <see cref="PoolKeyStore"/>: a recent load answers without any I/O) → constant-time
+/// comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>). Every failing request gets its real reason, and
+/// the right key is always accepted (no per-VM lockout: the VM ID is shared by every process on the node VM, AUTH-002);
+/// connections are closed after repeated failures instead (<see cref="Sockets.ConnectionSession"/>). Failures are logged
+/// at Warning at most once a minute per VM with a suppressed count. A key from one pool never authorises anything in
+/// another. Never logs a key.
 /// </summary>
 public sealed class RequestAuthoriser(
     IVolumeInventory inventory,
     IVhdRootState vhdRoot,
     PoolFolders poolFolders,
     PoolKeyStore keys,
-    AuthFailureTracker failures,
     TimeProvider timeProvider,
     ILogger<RequestAuthoriser> logger)
 {
     public const string SecretName = "hypervolume-auth";
 
-    public const string RateLimitedMessage = "Too many failed authorisations from this VM; requests without a valid authKey are refused for a minute.";
-
     public const string StorageUnavailableMessage = "The Hyper-V host's storage for HyperVolume is unavailable right now; retry.";
 
     private readonly HashSet<(Guid VmId, string Pool, DateTimeOffset Expires)> _previousKeyLogged = [];
     private readonly Lock _lock = new();
+    private readonly Handlers.VmLogThrottle _failureLog = new(timeProvider);
 
     public async Task<AuthorisationResult> AuthoriseAsync(AuthKey? presented, Guid callerVmId, CancellationToken cancellationToken)
     {
@@ -102,10 +103,11 @@ public sealed class RequestAuthoriser(
 
     private UnauthorizedResponse Fail(UnauthorizedReason reason, Guid vmId, string vmName, string pool)
     {
-        if (failures.RecordFailure(vmId, vmName, pool, reason))
+        if (_failureLog.ShouldLog(vmId, out var suppressed))
         {
-            // R2-008: the reason stays rateLimited (the CSI backs off), and the cause says what was wrong with this request.
-            return Unauthorized(UnauthorizedReason.RateLimited, RateLimitedMessage) with { Cause = reason };
+            logger.LogWarning(
+                "Refused a request from VM {VmName} ({VmId}) in pool {Pool}: {Reason}. Check that pool's {Secret} Secret in its Kubernetes cluster. {Suppressed} similar failure(s) from this VM were not logged.",
+                vmName, vmId, pool, reason, SecretName, suppressed);
         }
 
         return Unauthorized(reason, reason == UnauthorizedReason.MissingKey

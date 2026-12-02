@@ -169,7 +169,6 @@ public sealed class ConnectionSessionTests : IDisposable
             Assert.Equal("error", r.GetProperty("type").GetString());
             Assert.Equal("vhdRootUnavailable", r.GetProperty("code").GetString());
         });
-        Assert.False(_fixture.Tracker.IsRateLimited(CallerVmId));
     }
 
     [Fact]
@@ -199,23 +198,52 @@ public sealed class ConnectionSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task RateLimitedConnection_IsClosedAfterThreeRateLimitedReplies_ButPingAndTheRightKeyStillWorkBeforeThat()
+    public async Task Connection_IsClosedAfterThreeFailedRequests_ButPingAndTheRightKeyStillWorkBeforeThat()
     {
+        // Every failing request gets its real reason (no rateLimited); the connection, not the VM, pays for failures.
         var bad = AuthTestFixture.WithKey("capacity", "wrong") + "\n";
-        var input = string.Concat(Enumerable.Repeat(bad, 6))     // 6 failures → rate-limited
-            + bad + "{\"type\":\"ping\"}\n" + Handshake + "\n"  // 1st rate-limited, ping, the right key is accepted
-            + bad + bad                                            // 2nd and 3rd rate-limited
-            + Handshake + "\n";                                    // never answered: connection closed
+        var input = bad + AuthTestFixture.WithKey("capacity", null) + "\n"  // 1st and 2nd failures
+            + "{\"type\":\"ping\"}\n" + Handshake + "\n"               // ping, the right key is accepted
+            + bad                                                           // 3rd failure: closed
+            + Handshake + "\n";                                            // never answered
 
         var responses = await Converse(input);
 
-        Assert.Equal(11, responses.Count);
-        Assert.All(responses.Take(6), r => Assert.Equal("invalidKey", r.GetProperty("reason").GetString()));
-        Assert.Equal("rateLimited", responses[6].GetProperty("reason").GetString());
-        Assert.Equal("pong", responses[7].GetProperty("type").GetString());
-        Assert.Equal("handshake", responses[8].GetProperty("type").GetString());
-        Assert.Equal("rateLimited", responses[9].GetProperty("reason").GetString());
-        Assert.Equal("rateLimited", responses[10].GetProperty("reason").GetString());
+        Assert.Equal(5, responses.Count);
+        Assert.Equal("invalidKey", responses[0].GetProperty("reason").GetString());
+        Assert.Equal("missingKey", responses[1].GetProperty("reason").GetString());
+        Assert.Equal("pong", responses[2].GetProperty("type").GetString());
+        Assert.Equal("handshake", responses[3].GetProperty("type").GetString());
+        Assert.Equal("invalidKey", responses[4].GetProperty("reason").GetString());
+        Assert.All(responses, r => Assert.False(r.TryGetProperty("cause", out _)));
+    }
+
+    [Fact]
+    public async Task UnavailableReplies_CloseANeverAuthorisedConnection_ButNotAnAuthorisedOne()
+    {
+        // R4-004: poolKeyUnavailable / vhdRootUnavailable replies counted towards nothing, so one connection could loop for ever.
+        var capacity = AuthTestFixture.WithKey("capacity", "anything") + "\n";
+        var keyless = await Converse(string.Concat(Enumerable.Repeat(capacity, 5)), CreateSession(rootAvailable: false));
+        Assert.Equal(3, keyless.Count);
+        Assert.All(keyless, r => Assert.Equal("vhdRootUnavailable", r.GetProperty("code").GetString()));
+
+        using var stop = new CancellationTokenSource();
+        var authorised = new ControlledStream();
+        var run = CreateSession().RunAsync(authorised, new CallerContext(CallerVmId), stop.Token);
+        await authorised.NextReadAsync();
+        authorised.Send(Handshake + "\n");
+        await authorised.NextReadAsync();
+        _fixture.RootState.Available = false;
+        for (var i = 0; i < 5; i++)
+        {
+            authorised.Send(capacity);
+            await authorised.NextReadAsync();
+        }
+
+        Assert.False(run.IsCompleted);
+        Assert.Equal(6, authorised.Lines().Count);
+        await stop.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -262,10 +290,10 @@ public sealed class ConnectionSessionTests : IDisposable
     }
 
     /// <summary>A session on a clock whose timers only fire when the test advances it.</summary>
-    private (ManualTimeProvider Clock, ControlledStream Stream, Task Run) StartControlled(TimeSpan idle, TimeSpan lifetime, int maxRateLimited = 3)
+    private (ManualTimeProvider Clock, ControlledStream Stream, Task Run) StartControlled(TimeSpan idle, TimeSpan lifetime, int maxFailed = 3)
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch) { ControlsTimers = true };
-        var limits = new ConnectionLimits(idle, ProtocolInfo.MaxMessageBytes, MaxRateLimitedResponses: maxRateLimited) { UnauthenticatedLifetime = lifetime };
+        var limits = new ConnectionLimits(idle, ProtocolInfo.MaxMessageBytes, MaxFailedRequests: maxFailed) { UnauthenticatedLifetime = lifetime };
         var stream = new ControlledStream();
         var run = _fixture.Session(limits, clock).RunAsync(stream, new CallerContext(CallerVmId), CancellationToken.None);
         return (clock, stream, run);
@@ -339,7 +367,7 @@ public sealed class ConnectionSessionTests : IDisposable
     [Fact]
     public async Task FailingRequests_DontExtendTheUnauthenticatedLifetime_Either()
     {
-        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), maxRateLimited: 1000);
+        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), maxFailed: 1000);
         await stream.NextReadAsync();
         for (var i = 0; i < 6; i++)
         {
