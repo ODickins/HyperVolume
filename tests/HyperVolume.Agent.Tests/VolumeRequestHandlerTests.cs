@@ -48,7 +48,7 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         _leases = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity(), _time, new ListLogger<LeaseStore>());
         _poolFolders = new PoolFolders(_rootState, new PlainPoolFolderCreator(), TestKeys.Store(), new ListLogger<PoolFolders>());
         _handler = NewHandler(_volumeLocks, new PoolQuotaLock(new ListLogger<PoolQuotaLock>()));
-        _poolHandler = new PoolRequestHandler(new CallerPools(_inventory, _rootState, _poolFolders), NewCapacity(), _leases, new VirtualDiskSizeCache(_hyperV), new CheckpointInspector(_hyperV), _time, new ListLogger<PoolRequestHandler>());
+        _poolHandler = new PoolRequestHandler(new CallerPools(_inventory, _rootState, _poolFolders), NewCapacity(), _leases, new VirtualDiskSizeCache(_hyperV), new CheckpointInspector(_hyperV), _hyperV, _time, new ListLogger<PoolRequestHandler>());
         _vm = _hyperV.AddVm("node-1", VmState.Running);
         _hyperV.OtherDevices[_vm.Id] = [(0, 0)]; // OS disk
     }

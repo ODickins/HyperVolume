@@ -84,6 +84,7 @@ public sealed class RequestDispatcher(
                 DeleteVolumeRequest delete => await volumes.DeleteAsync(delete, caller, cancellationToken).ConfigureAwait(false),
                 CapacityRequest capacity => await pools.CapacityAsync(capacity, caller, cancellationToken).ConfigureAwait(false),
                 ListVolumesRequest list => await pools.ListVolumesAsync(list, caller, cancellationToken).ConfigureAwait(false),
+                GetVolumeRequest get => await pools.GetVolumeAsync(get, caller, cancellationToken).ConfigureAwait(false),
             };
             return new DispatchResult(response, authorised);
         }

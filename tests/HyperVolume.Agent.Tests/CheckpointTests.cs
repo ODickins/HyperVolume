@@ -48,7 +48,7 @@ public sealed class CheckpointTests : IDisposable
             new ListLogger<VolumeRequestHandler>());
         _poolHandler = new PoolRequestHandler(
             new CallerPools(_inventory, _rootState, _poolFolders), capacity, _leases, new VirtualDiskSizeCache(_hyperV),
-            new CheckpointInspector(_hyperV), _time, new ListLogger<PoolRequestHandler>());
+            new CheckpointInspector(_hyperV), _hyperV, _time, new ListLogger<PoolRequestHandler>());
         _reconciler = new VolumeReconciler(
             Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _leases, _volumeLocks, _inventory,
             TestPools.Catalog(new PoolsOptions(), _options), _poolFolders, TestCluster.Configured, _time, _log);

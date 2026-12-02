@@ -41,6 +41,7 @@ public static class ProtocolCodec
                 DeleteVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.DeleteVolumeRequest)),
                 CapacityRequest.TypeName => new AgentRequest(Deserialize(root, Context.CapacityRequest)),
                 ListVolumesRequest.TypeName => new AgentRequest(Deserialize(root, Context.ListVolumesRequest)),
+                GetVolumeRequest.TypeName => new AgentRequest(Deserialize(root, Context.GetVolumeRequest)),
                 _ => UnknownType(type, "request"),
             };
         }
@@ -64,6 +65,7 @@ public static class ProtocolCodec
                 VolumeDeletedResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeDeletedResponse)),
                 CapacityResponse.TypeName => new AgentResponse(Deserialize(root, Context.CapacityResponse)),
                 VolumeListResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeListResponse)),
+                VolumeInfoResponse.TypeName => new AgentResponse(Deserialize(root, Context.VolumeInfoResponse)),
                 PongResponse.TypeName => new AgentResponse(Deserialize(root, Context.PongResponse)),
                 UnauthorizedResponse.TypeName => new AgentResponse(Deserialize(root, Context.UnauthorizedResponse)),
                 ErrorResponse.TypeName => new AgentResponse(Deserialize(root, Context.ErrorResponse)),

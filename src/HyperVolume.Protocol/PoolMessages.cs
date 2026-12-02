@@ -117,3 +117,83 @@ public sealed record VolumeListResponse
 
     public required string? NextToken { get; init; }
 }
+
+/// <summary>
+/// One volume of the caller's pool, with the caller's own placement read fresh from Hyper-V (CSI <c>NodeUnstage</c>,
+/// <c>ValidateVolumeCapabilities</c>). Read-only. A missing volume is <see cref="ErrorCode.NotFound"/>.
+/// </summary>
+public sealed record GetVolumeRequest : IAuthenticatedRequest
+{
+    public const string TypeName = "getVolume";
+
+    [JsonPropertyOrder(-10)]
+    public string Type => TypeName;
+
+    /// <summary>The caller's pool key (see <see cref="AuthKey"/>). Never logged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AuthKey? AuthKey { get; init; }
+
+    public required string Name { get; init; }
+
+    /// <summary>Optional; as on the volume requests: a different root's storage ID is <see cref="ErrorCode.StorageIdMismatch"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedStorageId { get; init; }
+}
+
+/// <summary>
+/// Reply to <see cref="GetVolumeRequest"/>: the <see cref="VolumeListEntry"/> fields (lease fields from the lease file,
+/// covering every host) plus where the volume is attached to the <b>caller</b>, from a live Hyper-V listing taken for
+/// this request. <see cref="AttachedToCaller"/> false → the placement fields are null. <see cref="AttachedThroughChain"/>:
+/// the caller has it through a checkpoint <c>.avhdx</c> (<see cref="AttachedPath"/>), which must never be detached.
+/// <see cref="ControllerVmbusId"/> is null when attached but the controller's VMBus ID can't be read.
+/// </summary>
+public sealed record VolumeInfoResponse
+{
+    public const string TypeName = "volumeInfo";
+
+    [JsonPropertyOrder(-10)]
+    public string Type => TypeName;
+
+    [JsonPropertyOrder(-9)]
+    public int ProtocolVersion { get; init; } = ProtocolInfo.Version;
+
+    public required string Pool { get; init; }
+
+    public required string Name { get; init; }
+
+    public required string Path { get; init; }
+
+    /// <summary>Null if Hyper-V couldn't read it.</summary>
+    public required long? VirtualSizeBytes { get; init; }
+
+    public required long FileSizeBytes { get; init; }
+
+    public required Guid? LeaseOwnerVmId { get; init; }
+
+    public required string? LeaseOwnerVmName { get; init; }
+
+    public required string? LeaseOwnerHostName { get; init; }
+
+    public required DateTimeOffset? LeaseExpiresUtc { get; init; }
+
+    /// <summary>An unexpired lease exists (any VM, any host).</summary>
+    public required bool Attached { get; init; }
+
+    public required bool InCheckpointChain { get; init; }
+
+    public required int CheckpointChildCount { get; init; }
+
+    /// <summary>Hyper-V lists the volume on the calling VM right now (directly or through a checkpoint chain).</summary>
+    public required bool AttachedToCaller { get; init; }
+
+    public required bool AttachedThroughChain { get; init; }
+
+    public required int? ControllerNumber { get; init; }
+
+    public required int? ControllerLocation { get; init; }
+
+    public required Guid? ControllerVmbusId { get; init; }
+
+    /// <summary>The file Hyper-V has attached to the caller (the <c>.vhdx</c>, or an <c>.avhdx</c> through a chain); null when not attached.</summary>
+    public required string? AttachedPath { get; init; }
+}

@@ -284,10 +284,13 @@ q '{"type":"ping"}'                                 # no key needed
 q '{"type":"handshake","authKey":"'$K'"}'
 q '{"type":"createVolume","authKey":"'$K'","name":"pvc-test","sizeBytes":2147483648}'
 q '{"type":"attachVolume","authKey":"'$K'","name":"pvc-test"}'      # LUN in lsblk -S = controllerLocation
+q '{"type":"getVolume","authKey":"'$K'","name":"pvc-test"}'         # lease, chain state and this VM's placement (read-only)
 q '{"type":"resizeVolume","authKey":"'$K'","name":"pvc-test","sizeBytes":4294967296}'
 q '{"type":"detachVolume","authKey":"'$K'","name":"pvc-test"}'
 q '{"type":"deleteVolume","authKey":"'$K'","name":"pvc-test"}'      # only once detached
 ```
+
+Add `"expectedStorageId":"<storage ID>"` (from the handshake's `storageId`) to any volume request to have the agent refuse it with `storageIdMismatch` if the host's VHDX root has a different storage ID.
 
 Every request is idempotent and acts only on the calling VM and its own pool. Every request except `ping` needs the pool's key (see [Security](#security)).
 

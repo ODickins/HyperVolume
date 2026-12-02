@@ -42,7 +42,7 @@ public sealed class AuthTestFixture : IDisposable
         var handshake = new HandshakeHandler(RootState, Reads, Folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
         var volumes = new VolumeRequestHandler(RootState, Reads, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(QuotaLockLog), new VmLocks(),
             capacity, Opt.Of(new CapacityOptions()), TestCluster.Configured, Clock, VolumesLog);
-        var pools = new PoolRequestHandler(new CallerPools(Reads, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), Clock, PoolsLog);
+        var pools = new PoolRequestHandler(new CallerPools(Reads, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), hyperV, Clock, PoolsLog);
         Dispatcher = new RequestDispatcher(Authoriser, handshake, volumes, pools, new ProtocolErrorLog(Clock), DispatcherLog);
     }
 

@@ -52,6 +52,9 @@ public sealed class AgentRequestJsonConverter : JsonConverter<AgentRequest>
             case ListVolumesRequest list:
                 JsonSerializer.Serialize(writer, list, ProtocolJsonContext.Default.ListVolumesRequest);
                 break;
+            case GetVolumeRequest get:
+                JsonSerializer.Serialize(writer, get, ProtocolJsonContext.Default.GetVolumeRequest);
+                break;
             default:
                 throw new JsonException("Cannot serialise an empty AgentRequest.");
         }
@@ -103,6 +106,9 @@ public sealed class AgentResponseJsonConverter : JsonConverter<AgentResponse>
                 break;
             case VolumeListResponse list:
                 JsonSerializer.Serialize(writer, list, ProtocolJsonContext.Default.VolumeListResponse);
+                break;
+            case VolumeInfoResponse info:
+                JsonSerializer.Serialize(writer, info, ProtocolJsonContext.Default.VolumeInfoResponse);
                 break;
             case PongResponse pong:
                 JsonSerializer.Serialize(writer, pong, ProtocolJsonContext.Default.PongResponse);

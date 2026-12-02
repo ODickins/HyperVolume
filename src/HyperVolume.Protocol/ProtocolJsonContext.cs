@@ -24,6 +24,8 @@ namespace HyperVolume.Protocol;
 [JsonSerializable(typeof(ListVolumesRequest))]
 [JsonSerializable(typeof(CapacityResponse))]
 [JsonSerializable(typeof(VolumeListResponse))]
+[JsonSerializable(typeof(GetVolumeRequest))]
+[JsonSerializable(typeof(VolumeInfoResponse))]
 [JsonSerializable(typeof(PingRequest))]
 [JsonSerializable(typeof(PongResponse))]
 [JsonSerializable(typeof(UnauthorizedResponse))]

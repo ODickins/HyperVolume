@@ -686,6 +686,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         { "deleteVolume", ",\"name\":\"pvc-a\"" },
         { "capacity", "" },
         { "listVolumes", "" },
+        { "getVolume", ",\"name\":\"pvc-a\"" },
     };
 
     private static UnauthorizedResponse Unauthorized(AgentResponse response) => Assert.IsType<UnauthorizedResponse>(response.Value);

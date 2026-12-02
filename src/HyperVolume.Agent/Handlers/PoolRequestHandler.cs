@@ -18,9 +18,18 @@ public sealed record InvalidListToken(string Reason);
 
 public union ListTokenResult(ListPosition, InvalidListToken);
 
+/// <summary>Where a volume is attached to the caller (from a live listing). <see cref="Disk"/> null = not attached to it.</summary>
+public sealed record CallerPlacement(AttachedVirtualDisk? Disk, bool ThroughChain)
+{
+    public static readonly CallerPlacement None = new(null, false);
+
+    public bool Attached => Disk is not null;
+}
+
 /// <summary>
-/// <c>capacity</c> and <c>listVolumes</c>: read-only, scoped to the caller's pool (by the socket's VM ID only), refused
-/// while the caller has no pool or the VHDX root is unavailable.
+/// <c>capacity</c>, <c>listVolumes</c> and <c>getVolume</c>: read-only (no <see cref="VolumeLocks"/>, no change mark),
+/// scoped to the caller's pool (by the socket's VM ID only), refused while the caller has no pool or the VHDX root is
+/// unavailable.
 /// </summary>
 public sealed class PoolRequestHandler(
     CallerPools callerPools,
@@ -28,9 +37,17 @@ public sealed class PoolRequestHandler(
     ILeaseStore leases,
     VirtualDiskSizeCache sizes,
     CheckpointInspector checkpoints,
+    IHyperVHost hyperV,
     TimeProvider timeProvider,
     ILogger<PoolRequestHandler> logger)
 {
+    private union EntryResult(VolumeListEntry, ErrorResponse);
+
+    private readonly VmLogThrottle _statFailureLog = new(timeProvider);
+
+    /// <summary>Stats a volume file (found / confirmed not found / can't tell). Tests replace it to inject failures.</summary>
+    internal Func<string, VolumeFileStat> StatFile { get; init; } = VolumeFiles.Stat;
+
     /// <summary>Most entries a page returns; a missing, zero or larger <c>maxEntries</c> means this.</summary>
     public const int MaxEntriesCap = 1000;
 
@@ -120,48 +137,14 @@ public sealed class PoolRequestHandler(
         var entries = new List<VolumeListEntry>(Math.Min(limit, names.Count));
         foreach (var (file, parsed) in names.Take(limit))
         {
-            var key = new VolumeKey(pool.Pool.Name, parsed.Name!);
-            long? virtualSize = (await sizes.GetAsync(file.FullName, file.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false)).Value is VirtualDiskSize size
-                ? size.VirtualSizeBytes
-                : null;
-            var entry = new VolumeListEntry
+            switch ((await EntryAsync(new VolumeKey(pool.Pool.Name, parsed.Name!), file, children, now, cancellationToken).ConfigureAwait(false)).Value)
             {
-                Name = key.Name,
-                Path = file.FullName,
-                VirtualSizeBytes = virtualSize,
-                FileSizeBytes = file.Length,
-                LeaseOwnerVmId = null,
-                LeaseOwnerVmName = null,
-                LeaseOwnerHostName = null,
-                LeaseExpiresUtc = null,
-                Attached = false,
-                InCheckpointChain = children.ContainsKey(key),
-                CheckpointChildCount = children.GetValueOrDefault(key),
-            };
-
-            switch ((await leases.ReadAsync(key, cancellationToken).ConfigureAwait(false)).Value)
-            {
-                case LeaseFound { Lease: var lease }:
-                    entry = entry with
-                    {
-                        LeaseOwnerVmId = lease.OwnerVmId,
-                        LeaseOwnerVmName = lease.OwnerVmName,
-                        LeaseOwnerHostName = lease.HostName,
-                        LeaseExpiresUtc = lease.ExpiresUtc,
-                        Attached = !lease.IsExpired(now),
-                    };
+                case VolumeListEntry entry:
+                    entries.Add(entry);
                     break;
-                case LeaseCorrupt corrupt:
-                    // Unreadable: no owner to report, but it counts as held until it expires (as everywhere else).
-                    entry = entry with { LeaseExpiresUtc = corrupt.HeldUntilUtc, Attached = !corrupt.IsExpired(now) };
-                    break;
-                case LeaseContended contended:
-                    return Error(ErrorCode.NotReady, $"The lease file of {key} is busy ({contended.Reason}); retry.");
-                case LeaseRootUnavailable unavailable:
-                    return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
+                case ErrorResponse error:
+                    return error;
             }
-
-            entries.Add(entry);
         }
 
         return new VolumeListResponse
@@ -170,6 +153,194 @@ public sealed class PoolRequestHandler(
             Volumes = entries,
             NextToken = names.Count > limit ? EncodeToken(entries[^1].Name) : null,
         };
+    }
+
+    /// <summary>
+    /// One volume of the caller's pool with the caller's placement from a live Hyper-V listing (never the inventory
+    /// snapshot). Prelude as for the volume requests (name, <c>expectedStorageId</c>, pool, root, storage ID), but no
+    /// cluster-settings gate: it changes nothing. As for attach (V3-001), "attached to the caller" is decided from the
+    /// listing first, so <c>notFound</c> always means the volume isn't attached to the caller: a file that can't be found
+    /// while Hyper-V lists it on the caller is <c>notReady</c>, and a stat that can't tell is <c>notReady</c> too.
+    /// </summary>
+    public async Task<AgentResponse> GetVolumeAsync(GetVolumeRequest request, CallerContext caller, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (VolumeNames.Validate(request.Name).Value is InvalidVolumeName invalid)
+        {
+            return Error(ErrorCode.InvalidArgument, $"'{request.Name}' is not a valid volume name: {invalid.Reason}.");
+        }
+
+        if (StorageIdCheck.ValidateFormat(request.ExpectedStorageId) is { } badStorageId)
+        {
+            return badStorageId;
+        }
+
+        var resolved = callerPools.Resolve(caller, request.ExpectedStorageId);
+        if (resolved.Value is not CallerPool pool)
+        {
+            return resolved.Value as ErrorResponse ?? Error(ErrorCode.InternalError, "Unexpected request state.");
+        }
+
+        var key = new VolumeKey(pool.Pool.Name, request.Name);
+        var diskPath = Path.Combine(pool.PoolPath, VolumeFiles.DiskFileName(request.Name));
+        var root = Path.GetDirectoryName(pool.PoolPath) ?? pool.PoolPath;
+
+        VirtualMachine me;
+        switch ((await hyperV.GetVirtualMachinesAsync(cancellationToken).ConfigureAwait(false)).Value)
+        {
+            case VirtualMachineList list when list.Machines.FirstOrDefault(vm => vm.Id == caller.VmId) is { } found:
+                me = found;
+                break;
+            case VirtualMachineList:
+                return Error(ErrorCode.NotReady, "The calling VM isn't visible on this host right now (live migration?); retry.");
+            case HyperVError error:
+                logger.LogError("Could not list VMs for a request from VM {VmId}: {Error}", caller.VmId, error.Message);
+                return Error(ErrorCode.HyperVError, "Hyper-V could not list the VMs on this host; see the agent log.");
+            default:
+                return Error(ErrorCode.InternalError, "Unexpected VM query result.");
+        }
+
+        var placement = await PlacementAsync(root, key, me, cancellationToken).ConfigureAwait(false);
+
+        var stat = StatFile(diskPath);
+        if (stat.Value is VolumeFileNotFound && !placement.Attached)
+        {
+            return Error(ErrorCode.NotFound, $"Volume {key} doesn't exist in pool '{pool.Pool.Name}'.");
+        }
+
+        var file = new FileInfo(diskPath);
+        var problem = stat.Value switch
+        {
+            VolumeFileStatFailed failed => failed.Reason,
+            VolumeFileNotFound => "Hyper-V lists it on this VM, but the file can't be found",
+            _ => null,
+        };
+        if (problem is null)
+        {
+            try
+            {
+                file.Refresh();
+                _ = file.Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                problem = ex.Message;
+            }
+        }
+
+        if (problem is not null)
+        {
+            if (_statFailureLog.ShouldLog(caller.VmId, out var suppressed))
+            {
+                logger.LogWarning("Can't tell whether volume {Volume} exists ({Reason}); getVolume answered notReady. {Suppressed} similar warning(s) were not logged.",
+                    key, problem, suppressed);
+            }
+
+            return Error(ErrorCode.NotReady, $"Whether volume {key} exists can't be told right now ({problem}); retry.");
+        }
+
+        var children = (await checkpoints.FindChildrenAsync(root, pool.PoolPath, cancellationToken).ConfigureAwait(false))
+            .GroupBy(c => c.Volume)
+            .ToDictionary(g => g.Key, g => g.Count());
+        var described = await EntryAsync(key, file, children, timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+        if (described.Value is not VolumeListEntry entry)
+        {
+            return described.Value as ErrorResponse ?? Error(ErrorCode.InternalError, "Unexpected request state.");
+        }
+
+        var disk = placement.Disk;
+        return new VolumeInfoResponse
+        {
+            Pool = pool.Pool.Name,
+            Name = entry.Name,
+            Path = entry.Path,
+            VirtualSizeBytes = entry.VirtualSizeBytes,
+            FileSizeBytes = entry.FileSizeBytes,
+            LeaseOwnerVmId = entry.LeaseOwnerVmId,
+            LeaseOwnerVmName = entry.LeaseOwnerVmName,
+            LeaseOwnerHostName = entry.LeaseOwnerHostName,
+            LeaseExpiresUtc = entry.LeaseExpiresUtc,
+            Attached = entry.Attached,
+            InCheckpointChain = entry.InCheckpointChain || placement.ThroughChain,
+            CheckpointChildCount = entry.CheckpointChildCount,
+            AttachedToCaller = placement.Attached,
+            AttachedThroughChain = placement.ThroughChain,
+            ControllerNumber = disk?.ControllerNumber,
+            ControllerLocation = disk?.ControllerLocation,
+            ControllerVmbusId = disk?.ControllerVmbusId,
+            AttachedPath = disk?.Path,
+        };
+    }
+
+    /// <summary>
+    /// Where <paramref name="key"/> is attached to <paramref name="me"/>: a direct attachment of its <c>.vhdx</c> wins,
+    /// else a disk that belongs to it through a checkpoint chain (<see cref="CheckpointInspector.BindAsync"/>).
+    /// </summary>
+    private async Task<CallerPlacement> PlacementAsync(string root, VolumeKey key, VirtualMachine me, CancellationToken cancellationToken)
+    {
+        CallerPlacement? chained = null;
+        foreach (var disk in me.Disks)
+        {
+            if ((await checkpoints.BindAsync(root, disk, cancellationToken).ConfigureAwait(false)).Value is ManagedDisk managed && managed.Key == key)
+            {
+                if (!managed.InCheckpointChain)
+                {
+                    return new CallerPlacement(disk, ThroughChain: false);
+                }
+
+                chained ??= new CallerPlacement(disk, ThroughChain: true);
+            }
+        }
+
+        return chained ?? CallerPlacement.None;
+    }
+
+    /// <summary>
+    /// The <c>listVolumes</c> entry for one volume file: sizes, lease (from the lease file on the shared volume, which
+    /// covers every host) and checkpoint children. A busy lease is <c>notReady</c>.
+    /// </summary>
+    private async Task<EntryResult> EntryAsync(
+        VolumeKey key, FileInfo file, Dictionary<VolumeKey, int> children, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        long? virtualSize = (await sizes.GetAsync(file.FullName, file.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false)).Value is VirtualDiskSize size
+            ? size.VirtualSizeBytes
+            : null;
+        var entry = new VolumeListEntry
+        {
+            Name = key.Name,
+            Path = file.FullName,
+            VirtualSizeBytes = virtualSize,
+            FileSizeBytes = file.Length,
+            LeaseOwnerVmId = null,
+            LeaseOwnerVmName = null,
+            LeaseOwnerHostName = null,
+            LeaseExpiresUtc = null,
+            Attached = false,
+            InCheckpointChain = children.ContainsKey(key),
+            CheckpointChildCount = children.GetValueOrDefault(key),
+        };
+
+        switch ((await leases.ReadAsync(key, cancellationToken).ConfigureAwait(false)).Value)
+        {
+            case LeaseFound { Lease: var lease }:
+                return entry with
+                {
+                    LeaseOwnerVmId = lease.OwnerVmId,
+                    LeaseOwnerVmName = lease.OwnerVmName,
+                    LeaseOwnerHostName = lease.HostName,
+                    LeaseExpiresUtc = lease.ExpiresUtc,
+                    Attached = !lease.IsExpired(now),
+                };
+            case LeaseCorrupt corrupt:
+                // Unreadable: no owner to report, but it counts as held until it expires (as everywhere else).
+                return entry with { LeaseExpiresUtc = corrupt.HeldUntilUtc, Attached = !corrupt.IsExpired(now) };
+            case LeaseContended contended:
+                return Error(ErrorCode.NotReady, $"The lease file of {key} is busy ({contended.Reason}); retry.");
+            case LeaseRootUnavailable unavailable:
+                return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
+            default:
+                return entry;
+        }
     }
 
     /// <summary>Opaque to clients: base64url of <c>after:&lt;last returned name&gt;</c>.</summary>

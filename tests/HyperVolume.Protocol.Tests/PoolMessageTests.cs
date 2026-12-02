@@ -112,3 +112,75 @@ public class PoolMessageTests
         Assert.Equal(63, doc.RootElement.GetProperty("maxManagedVolumes").GetInt32());
     }
 }
+
+public class GetVolumeMessageTests
+{
+    private static string Utf8(byte[] bytes) => Encoding.UTF8.GetString(bytes);
+
+    [Theory]
+    [InlineData("""{"type":"getVolume","name":"pvc-a"}""", null)]
+    [InlineData("""{"type":"getVolume","name":"pvc-a","expectedStorageId":"6f1d2c3b-4a59-4e68-9f7a-8b9c0d1e2f3a"}""", "6f1d2c3b-4a59-4e68-9f7a-8b9c0d1e2f3a")]
+    public void GetVolumeRequest_EncodesExactly_AndRoundTrips(string json, string? expectedStorageId)
+    {
+        var request = new AgentRequest(new GetVolumeRequest { Name = "pvc-a", ExpectedStorageId = expectedStorageId });
+
+        Assert.Equal(json, Utf8(ProtocolCodec.Encode(request)));
+        var decoded = Assert.IsType<AgentRequest>(ProtocolCodec.DecodeRequest(Encoding.UTF8.GetBytes(json)).Value);
+        Assert.Equal(request.Value, decoded.Value);
+    }
+
+    [Fact]
+    public void GetVolumeRequest_CarriesTheAuthKey()
+    {
+        var decoded = Assert.IsType<AgentRequest>(ProtocolCodec.DecodeRequest("""{"type":"getVolume","authKey":"k","name":"pvc-a"}"""u8).Value);
+        var get = Assert.IsType<GetVolumeRequest>(decoded.Value);
+        Assert.Equal("k", get.AuthKey?.Value);
+        Assert.IsAssignableFrom<IAuthenticatedRequest>(get);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"getVolume"}""")]
+    [InlineData("""{"type":"getVolume","name":null}""")]
+    [InlineData("""{"type":"getVolume","name":"pvc-a","expectedStorageId":1}""")]
+    public void GetVolumeRequest_MissingOrBadField_IsInvalidMessage(string json) =>
+        Assert.Equal(ErrorCode.InvalidMessage, Assert.IsType<ProtocolError>(ProtocolCodec.DecodeRequest(Encoding.UTF8.GetBytes(json)).Value).Code);
+
+    [Fact]
+    public void VolumeInfoResponse_AttachedToCaller_EncodesExactly_AndRoundTrips()
+    {
+        var response = new AgentResponse(new VolumeInfoResponse
+        {
+            Pool = "_default", Name = "pvc-a", Path = "/r/_default/pvc-a.vhdx", VirtualSizeBytes = 1073741824, FileSizeBytes = 4194304,
+            LeaseOwnerVmId = Guid.Parse("9fb76e3e-96b6-475b-b29f-fc92db5d87a1"), LeaseOwnerVmName = "k8s-node-1", LeaseOwnerHostName = "HV01",
+            LeaseExpiresUtc = new DateTimeOffset(2026, 12, 2, 12, 2, 0, TimeSpan.Zero), Attached = true, InCheckpointChain = false, CheckpointChildCount = 0,
+            AttachedToCaller = true, AttachedThroughChain = false, ControllerNumber = 0, ControllerLocation = 2,
+            ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), AttachedPath = "/r/_default/pvc-a.vhdx",
+        });
+        const string json = """{"type":"volumeInfo","protocolVersion":1,"pool":"_default","name":"pvc-a","path":"/r/_default/pvc-a.vhdx","virtualSizeBytes":1073741824,"fileSizeBytes":4194304,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"k8s-node-1","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":false,"checkpointChildCount":0,"attachedToCaller":true,"attachedThroughChain":false,"controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedPath":"/r/_default/pvc-a.vhdx"}""";
+
+        Assert.Equal(json, Utf8(ProtocolCodec.Encode(response)));
+        var decoded = Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json)).Value);
+        Assert.Equal(response.Value, decoded.Value);
+    }
+
+    [Fact]
+    public void VolumeInfoResponse_NotAttachedToCaller_HasNullPlacement()
+    {
+        var response = new AgentResponse(new VolumeInfoResponse
+        {
+            Pool = "p", Name = "pvc-a", Path = "x", VirtualSizeBytes = null, FileSizeBytes = 1,
+            LeaseOwnerVmId = null, LeaseOwnerVmName = null, LeaseOwnerHostName = null, LeaseExpiresUtc = null, Attached = false,
+            InCheckpointChain = false, CheckpointChildCount = 0, AttachedToCaller = false, AttachedThroughChain = false,
+            ControllerNumber = null, ControllerLocation = null, ControllerVmbusId = null, AttachedPath = null,
+        });
+        var json = Utf8(ProtocolCodec.Encode(response));
+
+        Assert.Contains("\"attachedToCaller\":false,\"attachedThroughChain\":false,\"controllerNumber\":null,\"controllerLocation\":null,\"controllerVmbusId\":null,\"attachedPath\":null", json, StringComparison.Ordinal);
+        Assert.Equal(response.Value, Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json)).Value).Value);
+    }
+
+    [Fact]
+    public void VolumeInfoResponse_MissingPlacementField_IsInvalidMessage() =>
+        Assert.Equal(ErrorCode.InvalidMessage, Assert.IsType<ProtocolError>(ProtocolCodec.DecodeResponse(
+            """{"type":"volumeInfo","protocolVersion":1,"pool":"p","name":"pvc-a","path":"x","virtualSizeBytes":null,"fileSizeBytes":1,"leaseOwnerVmId":null,"leaseOwnerVmName":null,"leaseOwnerHostName":null,"leaseExpiresUtc":null,"attached":false,"inCheckpointChain":false,"checkpointChildCount":0}"""u8).Value).Code);
+}

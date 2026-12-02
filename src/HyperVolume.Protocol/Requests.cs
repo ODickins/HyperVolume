@@ -155,4 +155,5 @@ public union AgentRequest(
     ResizeVolumeRequest,
     DeleteVolumeRequest,
     CapacityRequest,
-    ListVolumesRequest);
+    ListVolumesRequest,
+    GetVolumeRequest);
