@@ -26,6 +26,59 @@ public class VolumeMessageTests
         Assert.Equal(request.Value, decoded.Value);
     }
 
+    public static TheoryData<string, AgentRequest> RequestsWithStorageId => new()
+    {
+        { """{"type":"createVolume","name":"pvc-a","sizeBytes":1073741824,"expectedStorageId":"6f1d2c3b-4a59-4e68-9f7a-8b9c0d1e2f3a"}""", new CreateVolumeRequest { Name = "pvc-a", SizeBytes = 1073741824, ExpectedStorageId = StorageId } },
+        { """{"type":"attachVolume","name":"pvc-a","expectedStorageId":"6f1d2c3b-4a59-4e68-9f7a-8b9c0d1e2f3a"}""", new AttachVolumeRequest { Name = "pvc-a", ExpectedStorageId = StorageId } },
+        { """{"type":"detachVolume","name":"pvc-a","expectedStorageId":"6f1d2c3b-4a59-4e68-9f7a-8b9c0d1e2f3a"}""", new DetachVolumeRequest { Name = "pvc-a", ExpectedStorageId = StorageId } },
+        { """{"type":"resizeVolume","name":"pvc-a","sizeBytes":2147483648,"expectedStorageId":"6f1d2c3b-4a59-4e68-9f7a-8b9c0d1e2f3a"}""", new ResizeVolumeRequest { Name = "pvc-a", SizeBytes = 2147483648, ExpectedStorageId = StorageId } },
+        { """{"type":"deleteVolume","name":"pvc-a","expectedStorageId":"6f1d2c3b-4a59-4e68-9f7a-8b9c0d1e2f3a"}""", new DeleteVolumeRequest { Name = "pvc-a", ExpectedStorageId = StorageId } },
+    };
+
+    private const string StorageId = "6f1d2c3b-4a59-4e68-9f7a-8b9c0d1e2f3a";
+
+    [Theory]
+    [MemberData(nameof(RequestsWithStorageId))]
+    public void Request_WithExpectedStorageId_EncodesExactly_AndRoundTrips(string json, AgentRequest request)
+    {
+        Assert.Equal(json, Utf8(ProtocolCodec.Encode(request)));
+
+        var decoded = Assert.IsType<AgentRequest>(ProtocolCodec.DecodeRequest(Encoding.UTF8.GetBytes(json)).Value);
+        Assert.Equal(request.Value, decoded.Value);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"attachVolume","name":"pvc-a"}""")]
+    [InlineData("""{"type":"attachVolume","name":"pvc-a","expectedStorageId":null}""")]
+    public void Request_AbsentOrNullExpectedStorageId_DecodesAsNull(string json)
+    {
+        var decoded = Assert.IsType<AgentRequest>(ProtocolCodec.DecodeRequest(Encoding.UTF8.GetBytes(json)).Value);
+        Assert.Null(Assert.IsType<AttachVolumeRequest>(decoded.Value).ExpectedStorageId);
+    }
+
+    [Fact]
+    public void Request_ExpectedStorageIdIsKeptVerbatim_TheAgentValidatesIt()
+    {
+        var decoded = Assert.IsType<AgentRequest>(ProtocolCodec.DecodeRequest("""{"type":"deleteVolume","name":"pvc-a","expectedStorageId":"not-a-uuid"}"""u8).Value);
+        Assert.Equal("not-a-uuid", Assert.IsType<DeleteVolumeRequest>(decoded.Value).ExpectedStorageId);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"attachVolume","name":"pvc-a","expectedStorageId":42}""")]
+    [InlineData("""{"type":"createVolume","name":"pvc-a","sizeBytes":5,"expectedStorageId":{}}""")]
+    public void Request_NonStringExpectedStorageId_IsInvalidMessage(string json)
+    {
+        var error = Assert.IsType<ProtocolError>(ProtocolCodec.DecodeRequest(Encoding.UTF8.GetBytes(json)).Value);
+        Assert.Equal(ErrorCode.InvalidMessage, error.Code);
+    }
+
+    [Fact]
+    public void StorageIdMismatch_ErrorCode_Encodes()
+    {
+        var json = Utf8(ProtocolCodec.Encode(new AgentResponse(new ErrorResponse { Code = ErrorCode.StorageIdMismatch, Message = "m" })));
+        Assert.Equal("""{"type":"error","protocolVersion":1,"code":"storageIdMismatch","message":"m"}""", json);
+    }
+
     [Theory]
     [InlineData("""{"type":"createVolume","name":"pvc-a"}""")]
     [InlineData("""{"type":"createVolume","sizeBytes":5}""")]

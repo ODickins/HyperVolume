@@ -12,12 +12,13 @@ public union CallerPoolResult(CallerPool, ErrorResponse);
 
 /// <summary>
 /// The prelude every pool-scoped request shares: the caller's pool from the inventory (by the socket's VM ID only),
-/// then the VHDX root available, then the pool folder ensured. Unknown caller → <c>notReady</c>; refused →
-/// <c>poolRefused</c>; root down → <c>vhdRootUnavailable</c>.
+/// then the VHDX root available, then the request's <c>expectedStorageId</c> (if any) against the root's storage ID,
+/// then the pool folder ensured. Unknown caller → <c>notReady</c>; refused → <c>poolRefused</c>; root down →
+/// <c>vhdRootUnavailable</c>; another storage ID → <c>storageIdMismatch</c> (nothing created).
 /// </summary>
 public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoot, PoolFolders poolFolders)
 {
-    public CallerPoolResult Resolve(CallerContext caller)
+    public CallerPoolResult Resolve(CallerContext caller, string? expectedStorageId = null)
     {
         PoolInfo pool;
         switch (inventory.Current?.Vms.GetValueOrDefault(caller.VmId)?.Assignment.Value)
@@ -38,6 +39,12 @@ public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoo
         if (vhdRoot.RequireAvailable().Value is VhdRootUnavailable unavailable)
         {
             return unavailable.ToProtocolError().ToResponse();
+        }
+
+        // Before the pool folder is ensured: a request meant for another root must not create anything on this one.
+        if (StorageIdCheck.Check(expectedStorageId, vhdRoot.StorageId) is { } mismatch)
+        {
+            return mismatch;
         }
 
         return poolFolders.Ensure(pool).Value switch

@@ -34,6 +34,14 @@ public sealed record CreateVolumeRequest : IAuthenticatedRequest
     public required string Name { get; init; }
 
     public required long SizeBytes { get; init; }
+
+    /// <summary>
+    /// Optional: the storage ID the caller believes this volume lives on (the first part of a CSI volume ID). When
+    /// present and different from the VHDX root's current storage ID, the request is refused with
+    /// <see cref="ErrorCode.StorageIdMismatch"/> before anything is touched. Absent = no check.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedStorageId { get; init; }
 }
 
 /// <summary>Hot-attaches a volume of the caller's pool to the calling VM (never to any other VM). Idempotent.</summary>
@@ -49,6 +57,14 @@ public sealed record AttachVolumeRequest : IAuthenticatedRequest
     public AuthKey? AuthKey { get; init; }
 
     public required string Name { get; init; }
+
+    /// <summary>
+    /// Optional: the storage ID the caller believes this volume lives on (the first part of a CSI volume ID). When
+    /// present and different from the VHDX root's current storage ID, the request is refused with
+    /// <see cref="ErrorCode.StorageIdMismatch"/> before anything is touched. Absent = no check.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedStorageId { get; init; }
 }
 
 /// <summary>Detaches a volume from the calling VM. Never deletes the VHDX. Idempotent.</summary>
@@ -64,6 +80,14 @@ public sealed record DetachVolumeRequest : IAuthenticatedRequest
     public AuthKey? AuthKey { get; init; }
 
     public required string Name { get; init; }
+
+    /// <summary>
+    /// Optional: the storage ID the caller believes this volume lives on (the first part of a CSI volume ID). When
+    /// present and different from the VHDX root's current storage ID, the request is refused with
+    /// <see cref="ErrorCode.StorageIdMismatch"/> before anything is touched. Absent = no check.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedStorageId { get; init; }
 }
 
 /// <summary>
@@ -84,6 +108,14 @@ public sealed record ResizeVolumeRequest : IAuthenticatedRequest
     public required string Name { get; init; }
 
     public required long SizeBytes { get; init; }
+
+    /// <summary>
+    /// Optional: the storage ID the caller believes this volume lives on (the first part of a CSI volume ID). When
+    /// present and different from the VHDX root's current storage ID, the request is refused with
+    /// <see cref="ErrorCode.StorageIdMismatch"/> before anything is touched. Absent = no check.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedStorageId { get; init; }
 }
 
 /// <summary>
@@ -102,6 +134,14 @@ public sealed record DeleteVolumeRequest : IAuthenticatedRequest
     public AuthKey? AuthKey { get; init; }
 
     public required string Name { get; init; }
+
+    /// <summary>
+    /// Optional: the storage ID the caller believes this volume lives on (the first part of a CSI volume ID). When
+    /// present and different from the VHDX root's current storage ID, the request is refused with
+    /// <see cref="ErrorCode.StorageIdMismatch"/> before anything is touched. Absent = no check.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedStorageId { get; init; }
 }
 
 /// <summary>Every request a guest can send to the agent. Every case except <see cref="PingRequest"/> carries <c>authKey</c>.</summary>

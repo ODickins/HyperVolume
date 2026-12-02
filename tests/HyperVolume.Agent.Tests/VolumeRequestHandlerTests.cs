@@ -13,7 +13,7 @@ using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Tests;
 
-public sealed class VolumeRequestHandlerTests : IDisposable
+public sealed partial class VolumeRequestHandlerTests : IDisposable
 {
     private const long MiB = VolumeRequestHandler.BytesPerMiB;
     private const long GiB = 1024 * MiB;

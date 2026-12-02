@@ -109,6 +109,13 @@ public enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("leaseConflict")]
     LeaseConflict,
+
+    /// <summary>
+    /// The request's <c>expectedStorageId</c> isn't the VHDX root's current storage ID: the volume belongs to a different
+    /// root (or a copy of this one, or the ID was regenerated). Nothing was touched. Not retryable.
+    /// </summary>
+    [JsonStringEnumMemberName("storageIdMismatch")]
+    StorageIdMismatch,
 }
 
 /// <summary>A message that could not be decoded or processed.</summary>

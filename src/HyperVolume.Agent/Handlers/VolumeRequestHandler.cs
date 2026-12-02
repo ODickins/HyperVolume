@@ -68,7 +68,7 @@ public sealed class VolumeRequestHandler(
             return SizeOutOfRange(request.SizeBytes);
         }
 
-        var resolved = Resolve(request.Name, caller);
+        var resolved = Resolve(request.Name, request.ExpectedStorageId, caller);
         if (resolved.Value is not Target target)
         {
             return ErrorOf(resolved);
@@ -129,7 +129,7 @@ public sealed class VolumeRequestHandler(
     public async Task<AgentResponse> AttachAsync(AttachVolumeRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var resolved = Resolve(request.Name, caller);
+        var resolved = Resolve(request.Name, request.ExpectedStorageId, caller);
         if (resolved.Value is not Target target)
         {
             return ErrorOf(resolved);
@@ -235,7 +235,7 @@ public sealed class VolumeRequestHandler(
     public async Task<AgentResponse> DetachAsync(DetachVolumeRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var resolved = Resolve(request.Name, caller);
+        var resolved = Resolve(request.Name, request.ExpectedStorageId, caller);
         if (resolved.Value is not Target target)
         {
             return ErrorOf(resolved);
@@ -292,7 +292,7 @@ public sealed class VolumeRequestHandler(
             return SizeOutOfRange(request.SizeBytes);
         }
 
-        var resolved = Resolve(request.Name, caller);
+        var resolved = Resolve(request.Name, request.ExpectedStorageId, caller);
         if (resolved.Value is not Target target)
         {
             return ErrorOf(resolved);
@@ -391,7 +391,7 @@ public sealed class VolumeRequestHandler(
     public async Task<AgentResponse> DeleteAsync(DeleteVolumeRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var resolved = Resolve(request.Name, caller);
+        var resolved = Resolve(request.Name, request.ExpectedStorageId, caller);
         if (resolved.Value is not Target target)
         {
             return ErrorOf(resolved);
@@ -478,14 +478,20 @@ public sealed class VolumeRequestHandler(
     }
 
     /// <summary>
-    /// Name, cluster settings present, caller's pool, root available, pool folder present. The pool comes from the
+    /// Name (and <c>expectedStorageId</c>'s format), cluster settings present, caller's pool, root available, storage ID
+    /// as expected (<c>storageIdMismatch</c> before anything is touched), pool folder present. The pool comes from the
     /// caller's VM ID only. Every request here mutates something, so all are refused without cluster settings.
     /// </summary>
-    private Resolved Resolve(string? name, CallerContext caller)
+    private Resolved Resolve(string? name, string? expectedStorageId, CallerContext caller)
     {
         if (VolumeNames.Validate(name).Value is InvalidVolumeName invalid)
         {
             return Error(ErrorCode.InvalidArgument, $"'{name}' is not a valid volume name: {invalid.Reason}.");
+        }
+
+        if (StorageIdCheck.ValidateFormat(expectedStorageId) is { } badStorageId)
+        {
+            return badStorageId;
         }
 
         if (!clusterConfig.Current.HasConfig)
@@ -493,7 +499,7 @@ public sealed class VolumeRequestHandler(
             return ClusterConfigErrors.Unavailable();
         }
 
-        return _callerPools.Resolve(caller).Value switch
+        return _callerPools.Resolve(caller, expectedStorageId).Value switch
         {
             CallerPool cp => new Target(cp.VmId, cp.Pool, cp.PoolPath, new VolumeKey(cp.Pool.Name, name!),
                 Path.Combine(cp.PoolPath, VolumeFiles.DiskFileName(name!))),
