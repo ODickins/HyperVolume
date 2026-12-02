@@ -113,8 +113,9 @@ public sealed class RequestAuthoriser(
     {
         if (failures.RecordFailure(vmId, vmName, pool, reason))
         {
+            // R2-008: the reason stays rateLimited (the CSI backs off), and the cause says what was wrong with this request.
             return Unauthorized(UnauthorizedReason.RateLimited,
-                "Too many failed authorisations from this VM; requests without a valid authKey are refused for a minute.");
+                "Too many failed authorisations from this VM; requests without a valid authKey are refused for a minute.") with { Cause = reason };
         }
 
         return Unauthorized(reason, reason == UnauthorizedReason.MissingKey

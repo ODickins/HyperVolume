@@ -33,6 +33,21 @@ public class AuthMessageTests
         Assert.Equal($$"""{"type":"unauthorized","protocolVersion":1,"reason":"{{wire}}","message":"m"}""", json);
     }
 
+    [Theory]
+    [InlineData(UnauthorizedReason.MissingKey, "missingKey")]
+    [InlineData(UnauthorizedReason.InvalidKey, "invalidKey")]
+    public void RateLimited_CarriesTheCause_AndRoundTrips(UnauthorizedReason cause, string wire)
+    {
+        // R2-008: an additive, optional field.
+        var json = ProtocolCodec.Encode(new AgentResponse(new UnauthorizedResponse { Reason = UnauthorizedReason.RateLimited, Message = "m", Cause = cause }));
+
+        Assert.Equal($$"""{"type":"unauthorized","protocolVersion":1,"reason":"rateLimited","message":"m","cause":"{{wire}}"}""", Utf8(json));
+        var decoded = Assert.IsType<UnauthorizedResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(json).Value).Value);
+        Assert.Equal(cause, decoded.Cause);
+        Assert.Null(Assert.IsType<UnauthorizedResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(
+            """{"type":"unauthorized","protocolVersion":1,"reason":"invalidKey","message":"m"}"""u8).Value).Value).Cause);
+    }
+
     [Fact]
     public void AuthKey_IsATopLevelString_OmittedWhenNull()
     {

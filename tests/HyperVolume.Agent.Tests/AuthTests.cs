@@ -901,6 +901,28 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
+    public async Task StaleKeyPod_OnAVmThrottledByAnotherProcess_StillLearnsItsKeyIsInvalid()
+    {
+        // R2-008: six keyless requests from a co-tenant turned the stale-key pod's invalidKey into a bare rateLimited.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var old = _f.KeyFor(pool);
+        PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.Zero);
+        for (var i = 0; i < 6; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm);
+        }
+
+        var stale = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm));
+        var keyless = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm));
+
+        Assert.Equal(UnauthorizedReason.RateLimited, stale.Reason);
+        Assert.Equal(UnauthorizedReason.InvalidKey, stale.Cause);
+        Assert.Equal(UnauthorizedReason.MissingKey, keyless.Cause);
+        Assert.Null(Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), _f.AddVm("node-2", pool))).Cause);
+    }
+
+    [Fact]
     public async Task SixFailuresInAMinute_RateLimitThatVmOnly_ForAMinute()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);

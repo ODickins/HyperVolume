@@ -90,4 +90,12 @@ public sealed record UnauthorizedResponse
     public required UnauthorizedReason Reason { get; init; }
 
     public required string Message { get; init; }
+
+    /// <summary>
+    /// With <see cref="UnauthorizedReason.RateLimited"/> only: what this request itself failed with
+    /// (<see cref="UnauthorizedReason.MissingKey"/> or <see cref="UnauthorizedReason.InvalidKey"/>), so a CSI pod with a
+    /// stale key on a VM throttled by another process's failures can still tell it has the wrong key. Omitted otherwise.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UnauthorizedReason? Cause { get; init; }
 }
