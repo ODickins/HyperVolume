@@ -62,22 +62,40 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
     private readonly VmLogThrottle _acceptFailureLog = new(TimeProvider.System);
     private readonly VmLogThrottle _connectionFailureLog = new(TimeProvider.System);
     private long _nextConnectionId;
+    private volatile bool _acceptedSinceBind;
+    private string? _lastListenError;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var serviceId = HyperVServiceId.FromPort((uint)options.Port);
-        string? lastError = null;
+        await ListenWithRebindAsync(async ct =>
+        {
+            using var listener = HyperVSockets.CreateStreamSocket();
+            listener.Bind(new HyperVolumeSocketEndPoint(HyperVSockets.WildcardVmId, serviceId));
+            listener.Listen(Backlog);
+            logger.LogInformation("Listening on Hyper-V socket port {Port} (service ID {ServiceId})", options.Port, serviceId);
+            _lastListenError = null;
+            await AcceptLoopAsync(async c => new SocketClient(await listener.AcceptAsync(c).ConfigureAwait(false)), ct).ConfigureAwait(false);
+        }, Task.Delay, stoppingToken).ConfigureAwait(false);
 
+        await Task.WhenAll(_connections.Values).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="listen"/> (bind, listen, accept loop) until shutdown, rebinding after a listener-level error
+    /// or a failed bind. R5-008: the first error is retried at once, so one such error (should a guest ever be able to
+    /// cause one) doesn't take the agent away from every VM for <see cref="RetryDelay"/>; only an error repeated without
+    /// a connection accepted in between waits <see cref="RetryDelay"/> (Hyper-V off, service ID not registered).
+    /// </summary>
+    internal async Task ListenWithRebindAsync(Func<CancellationToken, Task> listen, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken stoppingToken)
+    {
+        var retriedAtOnce = false;
         while (!stoppingToken.IsCancellationRequested)
         {
+            _acceptedSinceBind = false;
             try
             {
-                using var listener = HyperVSockets.CreateStreamSocket();
-                listener.Bind(new HyperVolumeSocketEndPoint(HyperVSockets.WildcardVmId, serviceId));
-                listener.Listen(Backlog);
-                logger.LogInformation("Listening on Hyper-V socket port {Port} (service ID {ServiceId})", options.Port, serviceId);
-                lastError = null;
-                await AcceptLoopAsync(async ct => new SocketClient(await listener.AcceptAsync(ct).ConfigureAwait(false)), stoppingToken).ConfigureAwait(false);
+                await listen(stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -85,38 +103,49 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
             }
             catch (Exception ex)
             {
-                if (ex.Message != lastError)
+                if (ex.Message != _lastListenError)
                 {
                     logger.LogError(ex,
-                        "Cannot listen on Hyper-V socket port {Port} (service ID {ServiceId}); retrying every {RetrySeconds} s. Check that Hyper-V is enabled and the service ID is registered under GuestCommunicationServices.",
-                        options.Port, serviceId, RetryDelay.TotalSeconds);
+                        "Cannot listen on Hyper-V socket port {Port} (service ID {ServiceId}); retrying at once, then every {RetrySeconds} s while it keeps failing. Check that Hyper-V is enabled and the service ID is registered under GuestCommunicationServices.",
+                        options.Port, HyperVServiceId.FromPort((uint)options.Port), RetryDelay.TotalSeconds);
                 }
                 else
                 {
                     logger.LogDebug("Still cannot listen on Hyper-V socket port {Port}: {Error}", options.Port, ex.Message);
                 }
 
-                lastError = ex.Message;
+                _lastListenError = ex.Message;
+            }
+
+            if (_acceptedSinceBind)
+            {
+                retriedAtOnce = false; // it served connections since the last error: this one is a first
+            }
+
+            if (!retriedAtOnce)
+            {
+                retriedAtOnce = true;
+                continue;
             }
 
             try
             {
-                await Task.Delay(RetryDelay, stoppingToken).ConfigureAwait(false);
+                await delay(RetryDelay, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 break;
             }
         }
-
-        await Task.WhenAll(_connections.Values).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Accepts until cancelled. A failed accept of one connection (a peer that reset while queued, no buffer space under a
     /// flood) is logged (throttled) and skipped; only errors of the listening socket itself (closed, not listening) leave
     /// the loop, so the listener is rebound. <b>Verify on a real host</b> what AF_HYPERV reports for a guest that
-    /// connects and resets at once, and under a connection flood.
+    /// connects and resets at once, and under a connection flood, and that none of those per-connection errors is in the
+    /// listener-level set below (<c>OperationAborted</c>, <c>Interrupted</c>, <c>NotSocket</c>, <c>InvalidArgument</c>,
+    /// <c>Shutdown</c>; R5-008): that classification is a guess until then.
     /// </summary>
     internal async Task AcceptLoopAsync(Func<CancellationToken, ValueTask<IAcceptedClient>> accept, CancellationToken stoppingToken)
     {
@@ -128,6 +157,7 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
             {
                 client = await accept(stoppingToken).ConfigureAwait(false);
                 failures = 0;
+                _acceptedSinceBind = true;
             }
             catch (SocketException ex) when (ex.SocketErrorCode is not (SocketError.OperationAborted or SocketError.Interrupted
                 or SocketError.NotSocket or SocketError.InvalidArgument or SocketError.Shutdown))

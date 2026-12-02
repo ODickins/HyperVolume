@@ -785,6 +785,43 @@ public sealed class ListenerConnectionTrackingTests : IDisposable
     }
 
     [Fact]
+    public async Task AListenerLevelError_RebindsAtOnce_AndBacksOffOnlyWhenItRepeats()
+    {
+        // R5-008: every listener-level error waited 30 s before rebinding: an outage for every VM on the host.
+        var (listener, _) = _f.Listener();
+        using var stop = new CancellationTokenSource();
+        var events = new List<string>();
+        var binds = 0;
+        Task Listen(CancellationToken ct)
+        {
+            events.Add("bind");
+            var serves = ++binds is 1 or 4; // binds 1 and 4 accept a connection before the listening socket fails
+            var accepted = false;
+            return listener.AcceptLoopAsync(_ =>
+            {
+                if (serves && !accepted)
+                {
+                    accepted = true;
+                    return ValueTask.FromResult<IAcceptedClient>(new FakeClient(null, ""));
+                }
+
+                throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.OperationAborted);
+            }, ct);
+        }
+
+        Task Delay(TimeSpan by, CancellationToken ct)
+        {
+            events.Add($"wait {by.TotalSeconds}");
+            return binds == 5 ? stop.CancelAsync() : Task.CompletedTask;
+        }
+
+        await listener.ListenWithRebindAsync(Listen, Delay, stop.Token);
+
+        Assert.Equal(["bind", "bind", "wait 30", "bind", "wait 30", "bind", "bind", "wait 30"], events);
+        await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public void AnEndpointThatCantBeRead_IsRefused_AndAcceptNeverThrows()
     {
         // R4-002: Accept is documented as never throwing, but RemoteVmId only caught SocketException.
