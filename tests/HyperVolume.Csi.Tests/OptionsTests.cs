@@ -19,7 +19,7 @@ public sealed class OptionsTests : IDisposable
 
     public void Dispose() => _folder.Dispose();
 
-    [Fact]
+    [LinuxFact]
     public void NodeMode_WithKeyFile_HasTheDefaults()
     {
         var options = Options.Load("--mode", "node", "--key-file", _keyFile);
@@ -35,7 +35,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(TimeSpan.FromSeconds(110), options.ShutdownTimeout);
     }
 
-    [Fact]
+    [LinuxFact]
     public void EveryOption_IsBound_InBothSyntaxes()
     {
         var options = Options.Load(
@@ -51,7 +51,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(TimeSpan.FromSeconds(30), options.ShutdownTimeout);
     }
 
-    [Fact]
+    [LinuxFact]
     public void PluginDir_DefaultsUnderAnOverriddenKubeletDir()
     {
         var options = Options.Load("--mode", "resizer", "--kubelet-dir", "/var/lib/k0s/kubelet");
@@ -59,7 +59,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal("/var/lib/k0s/kubelet/plugins/csi.hypervolume.io", options.PluginDir);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ResizerMode_NeedsNoKeyFile()
     {
         var options = Options.Load("--mode", "resizer");
@@ -69,7 +69,7 @@ public sealed class OptionsTests : IDisposable
         Assert.False(options.KeyFileIgnored);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ResizerMode_IgnoresAKeyFile_WithoutLookingAtIt()
     {
         var options = Options.Load("--mode", "resizer", "--key-file", "/does/not/exist/authKey");
@@ -78,35 +78,35 @@ public sealed class OptionsTests : IDisposable
         Assert.True(options.KeyFileIgnored);
     }
 
-    [Fact]
+    [LinuxFact]
     public void NodeMode_WithoutKeyFile_IsInvalid()
     {
         var error = Assert.Single(Options.Errors("--mode", "node"));
         Assert.Contains("--key-file is required in node mode", error, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void NodeMode_WithAMissingKeyFile_IsInvalid()
     {
         var error = Assert.Single(Options.Errors("--mode", "node", "--key-file", _folder.File("missing")));
         Assert.Contains("does not exist", error, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void NodeMode_WithADirectoryAsKeyFile_IsInvalid()
     {
         var error = Assert.Single(Options.Errors("--mode", "node", "--key-file", _folder.Path));
         Assert.Contains("--key-file", error, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Mode_IsRequired()
     {
         var error = Assert.Single(Options.Errors("--endpoint", "/csi/csi.sock"));
         Assert.Contains("--mode is required", error, StringComparison.Ordinal);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("controller")]
     [InlineData("")]
     public void Mode_MustBeNodeOrResizer(string mode)
@@ -114,7 +114,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Contains(Options.Errors("--mode", mode), e => e.Contains("--mode", StringComparison.Ordinal));
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("unix:///csi/csi.sock", "/csi/csi.sock")]
     [InlineData("UNIX:///csi/csi.sock", "/csi/csi.sock")]
     [InlineData("/csi/csi.sock", "/csi/csi.sock")]
@@ -123,7 +123,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(socketPath, Options.Load("--mode", "resizer", "--endpoint", endpoint).SocketPath);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("tcp://127.0.0.1:10000")]
     [InlineData("unix://csi/csi.sock")]
     [InlineData("csi.sock")]
@@ -135,7 +135,7 @@ public sealed class OptionsTests : IDisposable
         Assert.StartsWith("--endpoint", error, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Endpoint_MustLeaveRoomForTheBindSuffix()
     {
         var longest = "/" + new string('s', CsiOptionsLoader.MaxSocketPathBytes - 1);
@@ -146,7 +146,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Contains("longer than", error, StringComparison.Ordinal);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("--log-level", "loud")]
     [InlineData("--log-level", "None")]
     [InlineData("--log-level", "2")]
@@ -164,7 +164,7 @@ public sealed class OptionsTests : IDisposable
         Assert.StartsWith(option, error, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void UnknownOptions_MissingValues_Duplicates_AndStrayArguments_AreReported()
     {
         var errors = Options.Errors("--mode", "resizer", "--node-id", "x", "stray", "--mode", "node", "--log-level");
@@ -176,7 +176,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Contains("Option '--log-level' needs a value.", errors);
     }
 
-    [Fact]
+    [LinuxFact]
     public void EveryProblem_IsReportedAtOnce()
     {
         var errors = Options.Errors("--mode", "node", "--endpoint", "tcp://x", "--agent-port", "0");
@@ -184,7 +184,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(3, errors.Count);
     }
 
-    [Fact]
+    [LinuxFact]
     public void EnvironmentVariables_AreRead_AndTheCommandLineWins()
     {
         var environment = new Dictionary<string, string?>
@@ -202,14 +202,14 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(LogLevel.Error, options.LogLevel);
     }
 
-    [Fact]
+    [LinuxFact]
     public void UnknownPrefixedEnvironmentVariables_AreReported()
     {
         var error = Assert.Single(Options.Errors(["--mode", "resizer"], new Dictionary<string, string?> { ["HYPERVOLUME_CSI_NODEID"] = "x" }));
         Assert.Equal("Unknown setting 'NODEID'.", error);
     }
 
-    [Fact]
+    [LinuxFact]
     public void JsonFile_IsRead_AndTheCommandLineWins()
     {
         var settings = _folder.File("settings.json");
@@ -223,7 +223,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(LogLevel.Critical, options.LogLevel);
     }
 
-    [Fact]
+    [LinuxFact]
     public void JsonFile_Missing_Malformed_OrWithUnknownKeys_IsReported()
     {
         Assert.Contains("does not exist", Assert.Single(Options.Errors("--mode", "resizer", "--config", _folder.File("nope.json"))), StringComparison.Ordinal);
@@ -237,7 +237,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal("Unknown setting 'Endpiont'.", Assert.Single(Options.Errors("--config", unknown)));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task RunAsync_WithInvalidSettings_ExitsWith1()
     {
         Assert.Equal(1, await CsiApp.RunAsync(["--mode", "node", "--endpoint", "tcp://x"]));

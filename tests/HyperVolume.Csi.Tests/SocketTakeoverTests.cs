@@ -16,7 +16,7 @@ public sealed class SocketTakeoverTests : IDisposable
     private Task<SocketPreparationResult> PrepareAsync(string path) =>
         UnixSocketTakeover.PrepareAsync(path, TimeSpan.FromSeconds(2), CancellationToken.None);
 
-    [Fact]
+    [LinuxFact]
     public async Task NothingThere_IsFree_AndTheFolderIsCreated()
     {
         var path = Path.Combine(_folder.Path, "plugins", "csi.sock");
@@ -25,7 +25,7 @@ public sealed class SocketTakeoverTests : IDisposable
         Assert.True(Directory.Exists(Path.GetDirectoryName(path)));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task DeadSocketFile_IsRemoved()
     {
         var path = _folder.File("csi.sock");
@@ -35,7 +35,7 @@ public sealed class SocketTakeoverTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task LeftoverRegularFile_IsRemoved()
     {
         var path = _folder.File("csi.sock");
@@ -45,7 +45,7 @@ public sealed class SocketTakeoverTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task LiveListener_IsFound_AndLeftForTheAtomicRename()
     {
         var path = _folder.File("csi.sock");
@@ -55,7 +55,7 @@ public sealed class SocketTakeoverTests : IDisposable
         Assert.True(File.Exists(path));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Directory_IsUnusable()
     {
         var path = _folder.File("csi.sock");
@@ -64,7 +64,7 @@ public sealed class SocketTakeoverTests : IDisposable
         Assert.IsType<SocketPathUnusable>((await PrepareAsync(path)).Value);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Driver_StartsOverADeadSocketFile()
     {
         CreateDeadSocketFile(_folder.File("csi.sock"));
@@ -75,7 +75,7 @@ public sealed class SocketTakeoverTests : IDisposable
         Assert.Contains(driver.Logs.Entries, e => e.Contains("Removed a stale socket", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Driver_TakesOverALiveListener()
     {
         var path = _folder.File("csi.sock");
@@ -91,7 +91,7 @@ public sealed class SocketTakeoverTests : IDisposable
     /// The rollout case: the old driver keeps running (finishing in-flight calls) after the new one took the path, then
     /// exits. Its exit must not remove the new driver's socket (.NET deletes a Unix socket's bound file on close).
     /// </summary>
-    [Fact]
+    [LinuxFact]
     public async Task PredecessorDriverExiting_LeavesTheNewDriverReachable()
     {
         var old = await RunningDriver.StartAsync(_folder, "resizer");
@@ -105,7 +105,7 @@ public sealed class SocketTakeoverTests : IDisposable
         Assert.True((await new Identity.IdentityClient(fresh).ProbeAsync(new ProbeRequest())).Ready);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Driver_RefusesToStart_WhenThePathIsADirectory()
     {
         Directory.CreateDirectory(_folder.File("csi.sock"));

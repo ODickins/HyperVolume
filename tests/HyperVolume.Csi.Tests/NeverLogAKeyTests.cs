@@ -17,7 +17,7 @@ public sealed partial class NeverLogAKeyTests : IDisposable
 
     public void Dispose() => _folder.Dispose();
 
-    [Fact]
+    [LinuxFact]
     public async Task SecretsInRequests_NeverReachTheLog_EvenAtTrace()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "node", "--log-level", "Trace");
@@ -39,7 +39,7 @@ public sealed partial class NeverLogAKeyTests : IDisposable
         Assert.DoesNotContain("pvc-a", logged, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task TheKeyFile_IsNeverRead_OrLogged_AtStartup()
     {
         var keyFile = _folder.File("authKey");
@@ -50,7 +50,7 @@ public sealed partial class NeverLogAKeyTests : IDisposable
         Assert.DoesNotContain(Secret[..12], driver.Logs.Everything, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void DriverSource_NeverLogsMessagesOrSecrets()
     {
         var source = Path.Combine(Repo.Root().FullName, "src", "HyperVolume.Csi");
@@ -84,7 +84,7 @@ public sealed partial class NeverLogAKeyTests : IDisposable
         Assert.Empty(offending);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("""logger.LogInformation("Got {Request}", request);""")]
     [InlineData("""logger.LogDebug("Got {Request}", request.ToString());""")]
     [InlineData("""logger.Log(level, "Secrets {S}", request.Secrets);""")]
@@ -100,7 +100,7 @@ public sealed partial class NeverLogAKeyTests : IDisposable
         Assert.NotNull(Offence(call.Groups["args"].Value));
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("""logger.LogDebug("CSI {Method} OK in {ElapsedMs} ms", context.Method, ElapsedMs(started));""")]
     [InlineData("""logger.LogInformation("Stage {VolumeId}", request.VolumeId);""")]
     [InlineData("""logger.LogInformation("Removed a stale socket at {SocketPath}", options.SocketPath);""")]

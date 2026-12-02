@@ -10,7 +10,7 @@ namespace HyperVolume.Csi.Tests;
 /// <summary>Design §4 (M1): advertise only what is implemented.</summary>
 public sealed class CapabilityTests
 {
-    [Fact]
+    [LinuxFact]
     public void PluginInfo_IsTheDriverName_AndTheProductVersion()
     {
         var version = XDocument.Load(Path.Combine(Repo.Root().FullName, "Directory.Build.props"))
@@ -20,7 +20,7 @@ public sealed class CapabilityTests
         Assert.Equal(version, PluginInfo.VendorVersion);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Identity_AnswersFromTheMode()
     {
         var node = new IdentityService(Options.Load("--mode", "resizer") with { Mode = CsiMode.Node });
@@ -34,7 +34,7 @@ public sealed class CapabilityTests
         Assert.Equal(Capabilities.Plugin(CsiMode.Resizer), await resizer.GetPluginCapabilities(new V1.GetPluginCapabilitiesRequest(), null!));
     }
 
-    [Fact]
+    [LinuxFact]
     public void NodeMode_Plugin_IsControllerServiceAndAccessibilityConstraints()
     {
         var capabilities = Capabilities.Plugin(CsiMode.Node).Capabilities;
@@ -44,7 +44,7 @@ public sealed class CapabilityTests
             capabilities.Select(c => c.Service.Type));
     }
 
-    [Fact]
+    [LinuxFact]
     public void ResizerMode_Plugin_IsControllerServiceAndOnlineExpansion()
     {
         var capabilities = Capabilities.Plugin(CsiMode.Resizer).Capabilities;
@@ -54,7 +54,7 @@ public sealed class CapabilityTests
         Assert.Equal(V1.PluginCapability.Types.VolumeExpansion.Types.Type.Online, capabilities[1].VolumeExpansion.Type);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeMode_Controller_IsCreateDeleteAndSingleNodeMultiWriter()
     {
         var response = await new ControllerService().ControllerGetCapabilities(new V1.ControllerGetCapabilitiesRequest(), null!);
@@ -64,7 +64,7 @@ public sealed class CapabilityTests
             response.Capabilities.Select(c => c.Rpc.Type));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeMode_Node_IsStageUnstageAndSingleNodeMultiWriter()
     {
         var response = await new NodeService().NodeGetCapabilities(new V1.NodeGetCapabilitiesRequest(), null!);
@@ -74,7 +74,7 @@ public sealed class CapabilityTests
             response.Capabilities.Select(c => c.Rpc.Type));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ResizerMode_Controller_IsEmpty()
     {
         var response = await new ResizerControllerService().ControllerGetCapabilities(new V1.ControllerGetCapabilitiesRequest(), null!);
@@ -82,7 +82,7 @@ public sealed class CapabilityTests
         Assert.Empty(response.Capabilities);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ResizerMode_Node_IsExpandVolumeOnly()
     {
         var response = await new ResizerNodeService().NodeGetCapabilities(new V1.NodeGetCapabilitiesRequest(), null!);
@@ -90,7 +90,7 @@ public sealed class CapabilityTests
         Assert.Equal([V1.NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume], response.Capabilities.Select(c => c.Rpc.Type));
     }
 
-    [Fact]
+    [LinuxFact]
     public void Capabilities_AreFreshMessagesEachCall()
     {
         Assert.NotSame(Capabilities.Node(CsiMode.Node), Capabilities.Node(CsiMode.Node));

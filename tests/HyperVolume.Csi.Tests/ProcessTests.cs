@@ -14,7 +14,7 @@ public sealed class ProcessTests : IDisposable
 
     public void Dispose() => _folder.Dispose();
 
-    [Fact]
+    [LinuxFact]
     public async Task Sigterm_StopsCleanly_WithJsonLogsOnStdout()
     {
         var socketPath = _folder.File("csi.sock");
@@ -49,7 +49,7 @@ public sealed class ProcessTests : IDisposable
         Assert.All(entries, e => Assert.True(e.TryGetProperty("LogLevel", out _)));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task InvalidSettings_ExitWith1_AndSayWhy()
     {
         using var process = Start("--mode", "node");

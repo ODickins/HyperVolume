@@ -10,7 +10,7 @@ public sealed class EndToEndTests : IDisposable
 
     public void Dispose() => _folder.Dispose();
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeMode_AnswersIdentityAndCapabilities()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "node");
@@ -37,7 +37,7 @@ public sealed class EndToEndTests : IDisposable
             node.Capabilities.Select(c => c.Rpc.Type));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ResizerMode_AnswersIdentityAndCapabilities()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "resizer");
@@ -57,7 +57,7 @@ public sealed class EndToEndTests : IDisposable
             (await new Node.NodeClient(driver.Channel).NodeGetCapabilitiesAsync(new NodeGetCapabilitiesRequest())).Capabilities.Select(c => c.Rpc.Type));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ResizerMode_EveryOtherRpc_IsUnimplemented()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "resizer");
@@ -71,7 +71,7 @@ public sealed class EndToEndTests : IDisposable
         await AssertUnimplemented(controller.ControllerExpandVolumeAsync(new ControllerExpandVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeMode_RpcsOfLaterStages_AreUnimplementedForNow()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "node");
@@ -80,7 +80,7 @@ public sealed class EndToEndTests : IDisposable
         await AssertUnimplemented(new Controller.ControllerClient(driver.Channel).DeleteVolumeAsync(new DeleteVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("node")]
     [InlineData("resizer")]
     public async Task UnmappedServices_AreUnimplemented(string mode)

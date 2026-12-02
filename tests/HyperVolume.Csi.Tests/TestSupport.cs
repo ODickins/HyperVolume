@@ -171,3 +171,30 @@ public sealed class RunningDriver : IAsyncDisposable
         await App.DisposeAsync();
     }
 }
+
+/// <summary>
+/// The driver and these tests are Linux-only (Unix sockets, SIGTERM, Linux paths). On other hosts (build.ps1 on the
+/// Windows build machine runs the whole solution) the tests are skipped, not failed.
+/// </summary>
+public sealed class LinuxFactAttribute : FactAttribute
+{
+    public LinuxFactAttribute()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip = "Linux-only: the CSI driver runs in a Linux node VM.";
+        }
+    }
+}
+
+/// <inheritdoc cref="LinuxFactAttribute"/>
+public sealed class LinuxTheoryAttribute : TheoryAttribute
+{
+    public LinuxTheoryAttribute()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip = "Linux-only: the CSI driver runs in a Linux node VM.";
+        }
+    }
+}

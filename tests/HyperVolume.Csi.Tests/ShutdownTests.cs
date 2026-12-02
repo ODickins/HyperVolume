@@ -15,7 +15,7 @@ public sealed class ShutdownTests : IDisposable
 
     public void Dispose() => _folder.Dispose();
 
-    [Fact]
+    [LinuxFact]
     public async Task Stop_WaitsForADetachedOperation()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "node");
@@ -31,7 +31,7 @@ public sealed class ShutdownTests : IDisposable
         await stopping.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Stop_StopsAccepting_BeforeWaitingForDetachedOperations()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "resizer");
@@ -48,7 +48,7 @@ public sealed class ShutdownTests : IDisposable
         await stopping.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Stop_GivesUpOnDetachedOperations_AtTheShutdownTimeout()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "resizer", "--shutdown-timeout", "1");
@@ -62,7 +62,7 @@ public sealed class ShutdownTests : IDisposable
         Assert.Contains(driver.Logs.Entries, e => e.Contains("Shutdown timeout reached with 1 detached operation", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task OperationsTrackedWhileWaiting_AreWaitedFor()
     {
         var operations = new DetachedOperations();
@@ -81,7 +81,7 @@ public sealed class ShutdownTests : IDisposable
         Assert.Equal(0, operations.Count);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CompletedOperations_AreForgotten()
     {
         var operations = new DetachedOperations();
@@ -91,7 +91,7 @@ public sealed class ShutdownTests : IDisposable
         Assert.Equal(0, operations.Count);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NoDetachedOperations_StopIsPrompt()
     {
         var driver = await RunningDriver.StartAsync(_folder, "node");
