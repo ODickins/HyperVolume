@@ -183,6 +183,7 @@ public static class PoolKeyFiles
 
         using (keyLock)
         {
+            SweepStaleTemps(poolPath);
             if (File.Exists(path))
             {
                 return Read(poolPath);
@@ -250,6 +251,7 @@ public static class PoolKeyFiles
 
         using (rotationLock)
         {
+            SweepStaleTemps(poolPath);
             var read = Read(poolPath);
             if (read.Value is not PoolKeyFound { Key: var current })
             {
@@ -480,6 +482,32 @@ public static class PoolKeyFiles
         }
     }
 
+    /// <summary>Temp files older than this are leftovers (a crash, or a delete that failed) and are removed.</summary>
+    internal static readonly TimeSpan StaleTempAge = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Deletes leftover <c>_pool.json.&lt;guid&gt;.tmp</c> files (R2-007): each holds a key, and the previous key, so
+    /// keeping them would keep expired keys on disk. Called under <c>_pool.lock</c>, where nobody else writes a temp
+    /// file; the age check (file system time) is a second guard. Failures are ignored (retried next time).
+    /// </summary>
+    private static void SweepStaleTemps(string poolPath)
+    {
+        try
+        {
+            foreach (var temp in Directory.EnumerateFiles(poolPath, FileName + ".*.tmp"))
+            {
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(temp) >= StaleTempAge)
+                {
+                    DeleteQuietly(temp);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Can't list the folder: the write that follows reports any real problem.
+        }
+    }
+
     private static void DeleteQuietly(string path)
     {
         try
@@ -488,7 +516,7 @@ public static class PoolKeyFiles
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // A leftover temp file is harmless: never read, never a volume.
+            // Never read, never a volume; the next create or rotate sweeps it (SweepStaleTemps).
         }
     }
 

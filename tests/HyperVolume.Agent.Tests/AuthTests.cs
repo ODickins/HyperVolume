@@ -395,6 +395,38 @@ public sealed class PoolKeyFileTests : IDisposable
     }
 
     [Fact]
+    public void Rotate_RemovesStaleTempFiles_ButNotFreshOnes()
+    {
+        // R2-007: a leftover temp holds a key and the previous key; nothing ever removed it.
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        _f.KeyFor(AuthTestFixture.DefaultPool);
+        var stale = Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp");
+        var fresh = Path.Combine(poolPath, PoolKeyFiles.FileName + ".fedcba9876543210fedcba9876543210.tmp");
+        File.WriteAllText(stale, "{}");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
+        File.WriteAllText(fresh, "{}");
+
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero).Value);
+
+        Assert.False(File.Exists(stale));
+        Assert.True(File.Exists(fresh));
+    }
+
+    [Fact]
+    public void Create_RemovesStaleTempFiles()
+    {
+        var poolPath = _f.PoolPath(AuthTestFixture.Pool("crashed"));
+        Directory.CreateDirectory(poolPath);
+        var stale = Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp");
+        File.WriteAllText(stale, "{}");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
+
+        Assert.True(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value).Created);
+
+        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
+    }
+
+    [Fact]
     public async Task LeftoverTempAndLockFiles_AreNeitherVolumesNorKeys()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
