@@ -51,8 +51,8 @@ Tools and versions: [`requirements.md`](requirements.md).
 - Convert `src/HyperVolume.Csi` from a Worker to an ASP.NET Core gRPC app:
   - packages `Grpc.AspNetCore`, `Grpc.Tools`, `Google.Protobuf` (versions in `Directory.Packages.props`);
   - vendor the CSI spec's `csi.proto` (pinned v1.x, with its licence) under `src/HyperVolume.Csi/Protos`.
-- Kestrel `ListenUnixSocket` with `HttpProtocols.Http2` explicitly; remove a stale socket at startup (try to connect first, then take over, §7).
-- Command line / options: `--mode node|resizer`, `--endpoint`, `--node-id-source`, key file path, log level. Options validated at startup.
+- Kestrel `ListenUnixSocket` with `HttpProtocols.Http2` explicitly; bind a private path, then rename it onto the CSI endpoint (a terminating old pod would otherwise delete the new pod's socket file when it exits).
+- Command line / options: `--mode node|resizer`, `--endpoint`, key file path, log level. Options validated at startup. (The node ID is always the VM ID from the handshake.)
 - Identity service: `GetPluginInfo` (`csi.hypervolume.io`, product `Version`), `GetPluginCapabilities` per mode (§4), `Probe` (process health only).
 - Resizer mode: Identity, `ControllerGetCapabilities` (empty), `NodeGetCapabilities` (`EXPAND_VOLUME` only); never opens vsock.
 - Structured JSON logging; port the agent's "never log a key" source-scan test.
@@ -199,4 +199,4 @@ Status: done (commits bb5e229, b806c8a, 6eb4df5 and the docs commit that adds th
 ## Open decisions (none block Stages 0–8)
 - **Orphan check:** report only (current plan) or automatic unstage on the §7 predicate. Needed by Stage 6 at the latest; report-only is the default.
 - **Disk identity check:** whether the agent should return the VHDX's disk identifier so the guest can verify it before formatting or mounting (design §17 O4). Decide before Stage 6.
-- **Minimum Kubernetes and sidecar versions:** pinned in Stage 2, recorded in Stage 9.
+- **Minimum Kubernetes and sidecar versions:** pinned and recorded in Stage 9.
