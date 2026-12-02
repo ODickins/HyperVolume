@@ -28,13 +28,24 @@ public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes,
 /// <summary>
 /// Request/response loop for one connection: one NDJSON response per NDJSON request. Closed after
 /// <see cref="ConnectionLimits.IdleTimeout"/> without a request (blank lines don't count), and after
-/// <see cref="ConnectionLimits.UnauthenticatedLifetime"/> if no request on it has passed authorisation yet.
+/// <see cref="ConnectionLimits.UnauthenticatedLifetime"/> if no request on it has passed authorisation yet. With an
+/// <see cref="AdmittedConnection"/>, it reports its first authorised request (from then on it is never evicted) and
+/// closes when <see cref="ConnectionAdmission"/> evicts it to make room (R3-001).
 /// </summary>
 public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLimits limits, ILogger<ConnectionSession> logger)
 {
-    public async Task RunAsync(Stream stream, CallerContext caller, CancellationToken cancellationToken)
+    public Task RunAsync(Stream stream, CallerContext caller, CancellationToken cancellationToken) =>
+        RunAsync(stream, caller, connection: null, cancellationToken);
+
+    /// <param name="connection">The connection's admission slot, or null when it isn't subject to admission (tests).</param>
+    /// <param name="cancellationToken">Agent shutdown.</param>
+    public async Task RunAsync(Stream stream, CallerContext caller, AdmittedConnection? connection, CancellationToken cancellationToken)
     {
         logger.LogDebug("Connection from VM {VmId} opened", caller.VmId);
+        // Shutdown or eviction: either ends the connection, whatever it is doing.
+        using var scope = connection is null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, connection.Evicted);
+        var token = scope?.Token ?? cancellationToken;
+        Action? onAuthorised = connection is null ? null : connection.MarkAuthorised;
         var reader = new NdjsonLineReader(stream, limits.MaxMessageBytes);
         var rateLimited = 0;
         var protocolErrors = 0;
@@ -60,7 +71,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                 }
 
                 LineReadResult read;
-                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     try
                     {
@@ -72,7 +83,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         deadline.CancelAfter(wait);
                         read = await reader.ReadLineAsync(deadline.Token).ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
                     {
                         if (lifetimeBound)
                         {
@@ -98,19 +109,19 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         {
                             Code = ErrorCode.MessageTooLarge,
                             Message = $"Messages are limited to {tooLong.MaxBytes} bytes per line.",
-                        }, cancellationToken).ConfigureAwait(false);
+                        }, token).ConfigureAwait(false);
                         return;
 
                     case LineRead line when IsBlank(line.Bytes.Span):
                         continue;
 
                     case LineRead line:
-                        var pending = dispatcher.DispatchRequestAsync(line.Bytes.Span, caller, cancellationToken);
+                        var pending = dispatcher.DispatchRequestAsync(line.Bytes.Span, caller, token, onAuthorised);
                         var outcome = await pending.ConfigureAwait(false);
                         var response = outcome.Response;
                         authorised |= outcome.Authorised;
                         lastRequest = Stopwatch.GetTimestamp();
-                        await SendAsync(stream, response, cancellationToken).ConfigureAwait(false);
+                        await SendAsync(stream, response, token).ConfigureAwait(false);
                         if (response.Value is UnauthorizedResponse { Reason: UnauthorizedReason.RateLimited }
                             && ++rateLimited >= limits.MaxRateLimitedResponses)
                         {
@@ -131,6 +142,10 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+        }
+        catch (OperationCanceledException) when (connection is { IsEvicted: true })
+        {
+            logger.LogDebug("Connection from VM {VmId} closed to make room for a new one: it never sent an authorised request", caller.VmId);
         }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or OperationCanceledException)
         {

@@ -6,10 +6,46 @@ using HyperVolume.Transport;
 
 namespace HyperVolume.Agent.Sockets;
 
+/// <summary>An accepted connection as the listener sees it: a socket in production, a fake in tests.</summary>
+internal interface IAcceptedClient : IDisposable
+{
+    /// <summary>The caller's VM ID from the socket's remote endpoint, or null when it isn't a Hyper-V endpoint.</summary>
+    Guid? RemoteVmId { get; }
+
+    Stream OpenStream();
+}
+
+/// <summary>
+/// An accepted socket. The caller's identity comes from the socket's remote endpoint, never from a
+/// message.
+/// </summary>
+internal sealed class SocketClient(Socket socket) : IAcceptedClient
+{
+    public Guid? RemoteVmId
+    {
+        get
+        {
+            try
+            {
+                return socket.RemoteEndPoint is HyperVolumeSocketEndPoint remote ? remote.VmId : null;
+            }
+            catch (SocketException)
+            {
+                return null;
+            }
+        }
+    }
+
+    public Stream OpenStream() => new NetworkStream(socket, ownsSocket: false);
+
+    public void Dispose() => socket.Dispose();
+}
+
 /// <summary>
 /// Listens on AF_HYPERV with the wildcard VM ID and serves each connection concurrently.
 /// If binding fails (Hyper-V off, service ID not registered) it logs and retries instead of exiting. Connections are
-/// admitted by <see cref="ConnectionAdmission"/> (host-wide and per-VM limits) before anything is read from them.
+/// admitted by <see cref="ConnectionAdmission"/> (host-wide and per-VM limits, evicting never-authorised connections to
+/// make room) before anything is read from them.
 /// </summary>
 public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession session, ConnectionAdmission admission, ILogger<HyperVSocketListener> logger)
     : BackgroundService
@@ -75,60 +111,65 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
         while (true)
         {
             var client = await listener.AcceptAsync(stoppingToken).ConfigureAwait(false);
+            Accept(new SocketClient(client), stoppingToken);
+        }
+    }
 
-            // Security invariant: the caller's identity comes from the socket, never from a message.
-            if (RemoteVmId(client) is not { } vmId)
+    /// <summary>Connections being served (tests).</summary>
+    internal int OpenConnections => _connections.Count;
+
+    /// <summary>Every connection task currently tracked (tests await them).</summary>
+    internal Task WhenAllServed() => Task.WhenAll(_connections.Values);
+
+    /// <summary>
+    /// Admits an accepted connection and serves it in the background, or closes it at once (unrecognised endpoint, or
+    /// refused by <see cref="ConnectionAdmission"/>). Never throws.
+    /// </summary>
+    internal void Accept(IAcceptedClient client, CancellationToken stoppingToken)
+    {
+        // Security invariant: the caller's identity comes from the socket, never from a message.
+        if (client.RemoteVmId is not { } vmId)
+        {
+            if (_unrecognisedLog.ShouldLog(Guid.Empty, out var suppressed))
             {
-                if (_unrecognisedLog.ShouldLog(Guid.Empty, out var suppressed))
+                logger.LogWarning("Refused a connection from an unrecognised endpoint. {Suppressed} similar refusal(s) were not logged.", suppressed);
+            }
+
+            client.Dispose();
+            return;
+        }
+
+        if (admission.TryAdmit(vmId).Value is not ConnectionAdmitted { Connection: var slot })
+        {
+            client.Dispose();
+            return;
+        }
+
+        var id = Interlocked.Increment(ref _nextConnectionId);
+        _connections[id] = Task.Run(() => ServeAsync(id, client, vmId, slot, stoppingToken), CancellationToken.None);
+    }
+
+    private async Task ServeAsync(long id, IAcceptedClient client, Guid vmId, AdmittedConnection slot, CancellationToken stoppingToken)
+    {
+        // The slot is released exactly once whatever happens (Dispose is idempotent, and a no-op after an eviction).
+        using (slot)
+        {
+            try
+            {
+                using (client)
                 {
-                    logger.LogWarning("Refused a connection from an unrecognised endpoint. {Suppressed} similar refusal(s) were not logged.", suppressed);
+                    await using var stream = client.OpenStream();
+                    await session.RunAsync(stream, new CallerContext(vmId), slot, stoppingToken).ConfigureAwait(false);
                 }
-
-                client.Dispose();
-                continue;
             }
-
-            if (admission.TryAdmit(vmId).Value is not ConnectionAdmitted)
+            catch (Exception ex)
             {
-                client.Dispose();
-                continue;
+                logger.LogWarning(ex, "Connection {ConnectionId} failed", id);
             }
-
-            var id = Interlocked.Increment(ref _nextConnectionId);
-            _connections[id] = Task.Run(() => ServeAsync(id, client, vmId, stoppingToken), CancellationToken.None);
-        }
-    }
-
-    private static Guid? RemoteVmId(Socket client)
-    {
-        try
-        {
-            return client.RemoteEndPoint is HyperVolumeSocketEndPoint remote ? remote.VmId : null;
-        }
-        catch (SocketException)
-        {
-            return null;
-        }
-    }
-
-    private async Task ServeAsync(long id, Socket client, Guid vmId, CancellationToken stoppingToken)
-    {
-        try
-        {
-            using (client)
+            finally
             {
-                await using var stream = new NetworkStream(client, ownsSocket: false);
-                await session.RunAsync(stream, new CallerContext(vmId), stoppingToken).ConfigureAwait(false);
+                _connections.TryRemove(id, out _);
             }
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Connection {ConnectionId} failed", id);
-        }
-        finally
-        {
-            admission.Release(vmId);
-            _connections.TryRemove(id, out _);
         }
     }
 }

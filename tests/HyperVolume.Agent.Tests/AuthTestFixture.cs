@@ -36,7 +36,7 @@ public sealed class AuthTestFixture : IDisposable
         Reads = new ScriptedInventory(Inventory);
         Authoriser = new RequestAuthoriser(Reads, RootState, Folders, Keys, Tracker, Clock, AuthoriserLog);
 
-        var hyperV = new FakeHyperVHost();
+        var hyperV = HyperV;
         var leases = new LeaseStore(RootState, Opt.Of(new LeasesOptions()), new HostIdentity(), Clock, new ListLogger<LeaseStore>());
         var sizes = new VirtualDiskSizeCache(hyperV);
         var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), sizes);
@@ -55,6 +55,8 @@ public sealed class AuthTestFixture : IDisposable
 
     public FakeAclVerifier Acl { get; } = new();
 
+    public FakeHyperVHost HyperV { get; } = new();
+
     public VolumeInventory Inventory { get; } = new();
 
     /// <summary>What the authoriser and handlers read: <see cref="Inventory"/>, unless a test scripts the next reads.</summary>
@@ -69,6 +71,10 @@ public sealed class AuthTestFixture : IDisposable
     public ListLogger<RequestDispatcher> DispatcherLog { get; } = new();
 
     public ListLogger<ConnectionSession> SessionLog { get; } = new();
+
+    public ListLogger<ConnectionAdmission> AdmissionLog { get; } = new();
+
+    public ListLogger<HyperVSocketListener> ListenerLog { get; } = new();
 
     public PoolKeyStore Keys { get; }
 
@@ -108,6 +114,17 @@ public sealed class AuthTestFixture : IDisposable
     }
 
     public ConnectionSession Session(ConnectionLimits? limits = null) => new(Dispatcher, limits ?? ConnectionLimits.Default, SessionLog);
+
+    /// <summary>
+    /// The real listener's admission and serving path (<see cref="HyperVSocketListener.Accept"/>) over this fixture's
+    /// session, without a socket: tests hand it <see cref="FakeClient"/>s.
+    /// </summary>
+    internal (HyperVSocketListener Listener, ConnectionAdmission Admission) Listener(int maxConnectionsPerVm = AgentOptions.DefaultMaxConnectionsPerVm, ConnectionLimits? limits = null)
+    {
+        var options = new AgentOptions { MaxConnectionsPerVm = maxConnectionsPerVm };
+        var admission = new ConnectionAdmission(options, Clock, AdmissionLog);
+        return (new HyperVSocketListener(options, Session(limits), admission, ListenerLog), admission);
+    }
 
     /// <summary>Sends one line through the dispatcher (no session) and decodes the response.</summary>
     public async Task<AgentResponse> SendAsync(string json, Guid vmId) =>

@@ -20,17 +20,21 @@ public sealed class RequestDispatcher(
     public Task<AgentResponse> DispatchAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
         ResponseOf(DispatchRequestAsync(line, caller, cancellationToken));
 
-    /// <summary>Like <see cref="DispatchAsync"/>, and says whether the request passed authorisation (connection lifetime).</summary>
-    public Task<DispatchResult> DispatchRequestAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
+    /// <summary>
+    /// Like <see cref="DispatchAsync"/>, and says whether the request passed authorisation (connection lifetime).
+    /// <paramref name="onAuthorised"/> runs as soon as the key check passes, before the handler (which can take a while),
+    /// so the connection stops being evictable at once (<see cref="Sockets.ConnectionAdmission"/>).
+    /// </summary>
+    public Task<DispatchResult> DispatchRequestAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken, Action? onAuthorised = null) =>
         ProtocolCodec.DecodeRequest(line) switch
         {
-            AgentRequest request => HandleAsync(request, caller, cancellationToken),
+            AgentRequest request => HandleAsync(request, caller, onAuthorised, cancellationToken),
             ProtocolError error => Task.FromResult(new DispatchResult(Reject(error, caller), Authorised: false)),
         };
 
     private static async Task<AgentResponse> ResponseOf(Task<DispatchResult> result) => (await result.ConfigureAwait(false)).Response;
 
-    private async Task<DispatchResult> HandleAsync(AgentRequest request, CallerContext caller, CancellationToken cancellationToken)
+    private async Task<DispatchResult> HandleAsync(AgentRequest request, CallerContext caller, Action? onAuthorised, CancellationToken cancellationToken)
     {
         var authorised = false;
         try
@@ -46,6 +50,7 @@ public sealed class RequestDispatcher(
                 case Authorised ok:
                     caller = caller with { AuthorisedPool = ok.Pool.Name };
                     authorised = true;
+                    onAuthorised?.Invoke();
                     break;
                 case PoolRefused refused:
                     // No pool: the existing refusal (handshakeRefused for a handshake, poolRefused otherwise), built from
