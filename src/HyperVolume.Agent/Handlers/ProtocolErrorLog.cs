@@ -25,7 +25,6 @@ public class VmLogThrottle(TimeProvider timeProvider)
         var now = timeProvider.GetTimestamp();
         lock (_lock)
         {
-            Prune(now);
             if (_vms.TryGetValue(vmId, out var state) && timeProvider.GetElapsedTime(state.LastLogged, now) < Interval)
             {
                 state.Suppressed++;
@@ -33,13 +32,31 @@ public class VmLogThrottle(TimeProvider timeProvider)
                 return false;
             }
 
+            // This VM's own count is taken before pruning, so it is reported by this line.
             suppressed = state?.Suppressed ?? 0;
             _vms[vmId] = new VmState { LastLogged = now };
+            Prune(now);
             return true;
         }
     }
 
-    /// <summary>Forget quiet VMs, so the table doesn't grow with VMs that come and go.</summary>
+    /// <summary>VMs currently tracked (tests).</summary>
+    internal int TrackedVms
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _vms.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Forget VMs not logged for an <see cref="Interval"/>, so the table doesn't grow with VMs that come and go. Their
+    /// suppressed count is dropped with them (R2-010): it would only have been reported by that VM's next log line.
+    /// Runs when a line is logged (not on every suppressed call).
+    /// </summary>
     private void Prune(long now)
     {
         if (_vms.Count < 64)
@@ -49,7 +66,7 @@ public class VmLogThrottle(TimeProvider timeProvider)
 
         foreach (var (id, state) in _vms.ToList())
         {
-            if (timeProvider.GetElapsedTime(state.LastLogged, now) >= Interval && state.Suppressed == 0)
+            if (timeProvider.GetElapsedTime(state.LastLogged, now) >= Interval)
             {
                 _vms.Remove(id);
             }

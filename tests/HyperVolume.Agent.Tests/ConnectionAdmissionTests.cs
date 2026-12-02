@@ -1,4 +1,5 @@
 using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Handlers;
 using HyperVolume.Agent.Sockets;
 using Microsoft.Extensions.Logging;
 
@@ -81,5 +82,47 @@ public sealed class ConnectionAdmissionTests
         Assert.Equal(3, warnings.Count);
         Assert.Contains(a.ToString(), warnings[2].Message, StringComparison.Ordinal);
         Assert.Contains("99 similar", warnings[2].Message, StringComparison.Ordinal);
+    }
+}
+
+public sealed class VmLogThrottleTests
+{
+    [Fact]
+    public void QuietVms_ArePruned_EvenIfTheySuppressedSomething()
+    {
+        // R2-010: an entry with a suppressed count was kept until that VM logged again.
+        var clock = ManualTimeProvider.AtDefaultStart();
+        var throttle = new VmLogThrottle(clock);
+        var vms = Enumerable.Range(0, 100).Select(_ => Guid.NewGuid()).ToList();
+        foreach (var vm in vms)
+        {
+            Assert.True(throttle.ShouldLog(vm, out _));
+            Assert.False(throttle.ShouldLog(vm, out _)); // suppressed: 1
+        }
+
+        clock.Advance(VmLogThrottle.Interval);
+        Assert.True(throttle.ShouldLog(Guid.NewGuid(), out _));
+
+        Assert.Equal(1, throttle.TrackedVms);
+    }
+
+    [Fact]
+    public void ARecentlyLoggedVm_KeepsItsSuppressedCount()
+    {
+        var clock = ManualTimeProvider.AtDefaultStart();
+        var throttle = new VmLogThrottle(clock);
+        var vm = Guid.NewGuid();
+        throttle.ShouldLog(vm, out _);
+        throttle.ShouldLog(vm, out _);
+        throttle.ShouldLog(vm, out _);
+        foreach (var other in Enumerable.Range(0, 100).Select(_ => Guid.NewGuid()))
+        {
+            throttle.ShouldLog(other, out _);
+        }
+
+        clock.Advance(VmLogThrottle.Interval);
+        Assert.True(throttle.ShouldLog(vm, out var suppressed));
+
+        Assert.Equal(2, suppressed);
     }
 }
