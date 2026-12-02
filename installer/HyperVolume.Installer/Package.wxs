@@ -1,0 +1,118 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <!--
+    HyperVolume Agent MSI.
+    Silent install:  msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="C:\ClusterStorage\Volume1\hypervolume" /qn
+    Fresh install without VHDROOT uses C:\ClusterStorage\Volume1\HyperVolume (created if its parent exists).
+    Upgrade without VHDROOT leaves agent.json untouched.
+    Uninstall never touches VHDROOT, agent.json or the logs.
+  -->
+  <Package Name="HyperVolume Agent"
+           Manufacturer="HyperVolume"
+           Version="$(ProductVersion)"
+           UpgradeCode="6b0c2a8e-5f31-4c47-9d2e-8a1f3b7c4e19"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Public, settable on the command line. Set by the UI dialog on a fresh interactive install. -->
+    <Property Id="VHDROOT" Secure="yes" />
+
+    <!-- Fresh silent install with no VHDROOT: use the default. Never on upgrade. -->
+    <SetProperty Id="VHDROOT"
+                 Value="[VHDROOTDIR]"
+                 After="CostFinalize"
+                 Sequence="execute"
+                 Condition="NOT VHDROOT AND NOT WIX_UPGRADE_DETECTED AND NOT Installed" />
+
+    <!-- Prefill the dialog's folder when VHDROOT was given on the command line with full UI. -->
+    <SetDirectory Id="VHDROOTDIR" Value="[VHDROOT]" Sequence="ui" Condition="VHDROOT" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="HyperVolumeFolder" Name="HyperVolume">
+        <Directory Id="INSTALLFOLDER" Name="Agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Browse target for the VHDX root dialog only. No components live here, so MSI never creates or removes it. -->
+    <!-- Default resolves to <system drive>\ClusterStorage\Volume1\HyperVolume\. -->
+    <StandardDirectory Id="WindowsVolume">
+      <Directory Id="VhdRootClusterStorage" Name="ClusterStorage">
+        <Directory Id="VhdRootVolume1" Name="Volume1">
+          <Directory Id="VHDROOTDIR" Name="HyperVolume" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="AgentComponents" Directory="INSTALLFOLDER">
+      <Component Id="AgentService">
+        <File Id="AgentExe" Source="$(AgentPublishDir)HyperVolume.Agent.exe" KeyPath="yes" />
+
+        <ServiceInstall Id="AgentServiceInstall"
+                        Name="HyperVolumeAgent"
+                        DisplayName="HyperVolume Agent"
+                        Description="Creates and attaches VHDX volumes for Kubernetes node VMs on this Hyper-V host (HyperVolume CSI driver)."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Vital="yes">
+          <!-- TODO (see CLAUDE.md): move to NT SERVICE\HyperVolumeAgent in Hyper-V Administrators. -->
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="10"
+                              ResetPeriodInDays="1" />
+        </ServiceInstall>
+
+        <ServiceControl Id="AgentServiceControl"
+                        Name="HyperVolumeAgent"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+
+        <!-- The service creates its event source at first start; remove it with the product. -->
+        <RemoveRegistryKey Root="HKLM"
+                           Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\HyperVolume Agent"
+                           Action="removeOnUninstall" />
+      </Component>
+
+      <!-- Hyper-V socket service registration for vsock port 54810. -->
+      <Component Id="HyperVSocketRegistration">
+        <RegistryKey Root="HKLM"
+                     Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices\0000d61a-facb-11e6-bd58-64006a7986d3"
+                     ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="ElementName" Type="string" Value="HyperVolume Agent" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Agent" Title="HyperVolume Agent" Level="1">
+      <ComponentGroupRef Id="AgentComponents" />
+    </Feature>
+
+    <!--
+      Write settings through the agent itself (one code path, no custom action DLL).
+      Deferred + not impersonated = runs as SYSTEM after files are installed and before StartServices.
+      The trailing backslash quirk ("C:\x\" arriving as C:\x") is handled by the configure command.
+    -->
+    <CustomAction Id="ConfigureAgent"
+                  FileRef="AgentExe"
+                  ExeCommand="configure --vhd-root &quot;[VHDROOT]&quot; --create-vhd-root"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ConfigureAgent" After="InstallFiles" Condition="VHDROOT AND NOT REMOVE~=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+
+    <UIRef Id="HyperVolumeUI" />
+  </Package>
+</Wix>

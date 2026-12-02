@@ -6,6 +6,7 @@
     <Project Path="src/HyperVolume.Transport/HyperVolume.Transport.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/HyperVolume.Agent.Tests/HyperVolume.Agent.Tests.csproj" />
     <Project Path="tests/HyperVolume.Protocol.Tests/HyperVolume.Protocol.Tests.csproj" />
     <Project Path="tests/HyperVolume.Transport.Tests/HyperVolume.Transport.Tests.csproj" />
   </Folder>

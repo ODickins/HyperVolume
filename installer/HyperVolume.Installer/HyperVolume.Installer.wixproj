@@ -1,0 +1,19 @@
+<Project Sdk="WixToolset.Sdk">
+
+  <!-- WixToolset.Sdk version: global.json "msbuild-sdks". Extension versions: Directory.Packages.props. -->
+
+  <PropertyGroup>
+    <OutputName>HyperVolume.Agent-$(Version)</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <!-- Self-contained single-file publish output of src/HyperVolume.Agent (build.ps1 passes this). -->
+    <AgentPublishDir Condition="'$(AgentPublishDir)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\publish\agent\</AgentPublishDir>
+    <AgentPublishDir>$([MSBuild]::EnsureTrailingSlash('$(AgentPublishDir)'))</AgentPublishDir>
+    <DefineConstants>ProductVersion=$(Version);AgentPublishDir=$(AgentPublishDir)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" />
+    <PackageReference Include="WixToolset.Util.wixext" />
+  </ItemGroup>
+
+</Project>

@@ -8,6 +8,11 @@
     <Deterministic>true</Deterministic>
   </PropertyGroup>
 
+  <!-- Single source of truth for the product version: assemblies, agent handshake and MSI. -->
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
   <PropertyGroup>
     <Authors>TBD</Authors>
     <RepositoryUrl></RepositoryUrl>

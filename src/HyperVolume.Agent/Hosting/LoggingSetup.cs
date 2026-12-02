@@ -1,0 +1,79 @@
+using System.Diagnostics;
+using System.Security;
+using HyperVolume.Agent.Configuration;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
+using Serilog.Filters;
+
+namespace HyperVolume.Agent.Hosting;
+
+public static class LoggingSetup
+{
+    private const string FileTemplate =
+        "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}";
+
+    private const string ConsoleTemplate = "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}";
+
+    /// <summary>
+    /// Rolling file log (by interval and by size, capped file count), console when interactive, and the
+    /// Windows Event Log for start/stop (<see cref="AgentLifecycle"/>) and Fatal events only.
+    /// </summary>
+    public static Logger CreateLogger(LoggingOptions options, bool writeToConsole)
+    {
+        var configuration = new LoggerConfiguration()
+            .MinimumLevel.Is(options.MinimumLevel)
+            .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
+            .MinimumLevel.Override("Microsoft.Hosting.Lifetime", LogEventLevel.Information)
+            .MinimumLevel.Override(typeof(AgentLifecycle).FullName!, LogEventLevel.Information)
+            .Enrich.FromLogContext()
+            .WriteTo.File(
+                path: Path.Combine(options.Directory, "agent-.log"),
+                outputTemplate: FileTemplate,
+                rollingInterval: options.RollingInterval,
+                fileSizeLimitBytes: options.FileSizeLimitMB * 1024L * 1024L,
+                rollOnFileSizeLimit: true,
+                retainedFileCountLimit: options.RetainedFileCount);
+
+        if (writeToConsole)
+        {
+            configuration.WriteTo.Console(outputTemplate: ConsoleTemplate);
+        }
+
+        var eventLogProblem = TryEnsureEventLogSource();
+        if (eventLogProblem is null)
+        {
+            var isLifecycle = Matching.FromSource<AgentLifecycle>();
+            configuration.WriteTo.Logger(sub => sub
+                .Filter.ByIncludingOnly(e => e.Level == LogEventLevel.Fatal || isLifecycle(e))
+                .WriteTo.EventLog(AgentInfo.EventLogSource, "Application", manageEventSource: false, outputTemplate: "{Message:lj}{NewLine}{Exception}"));
+        }
+
+        var logger = configuration.CreateLogger();
+        if (eventLogProblem is not null)
+        {
+            logger.Warning("Windows Event Log source {Source} is unavailable, so start/stop and fatal events go to the log file only: {Reason}",
+                AgentInfo.EventLogSource, eventLogProblem);
+        }
+
+        return logger;
+    }
+
+    /// <summary>Creates the event source if missing (needs admin, which the service has). Returns null or the problem.</summary>
+    private static string? TryEnsureEventLogSource()
+    {
+        try
+        {
+            if (!EventLog.SourceExists(AgentInfo.EventLogSource))
+            {
+                EventLog.CreateEventSource(new EventSourceCreationData(AgentInfo.EventLogSource, "Application"));
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or IOException)
+        {
+            return ex.Message;
+        }
+    }
+}
