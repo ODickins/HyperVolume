@@ -49,8 +49,9 @@ public sealed class HandshakeHandler(
                 return new ErrorResponse { Code = ErrorCode.NotReady, Message = "This VM's pool assignment changed during the request; retry." };
 
             case PoolAssigned { Pool: var pool }:
-                // First use of the pool: create its folder (only while the VHDX root is available).
-                poolFolders.Ensure(pool);
+                // First use of the pool: create its folder (only while the VHDX root is available). Once seen, a
+                // keep-alive handshake doesn't stat the CSV again.
+                poolFolders.EnsureSeen(pool);
                 var usage = snapshot.Pools.GetValueOrDefault(pool.Name) ?? PoolUsage.Empty(pool.Name);
                 var details = new PoolDetails(
                     pool.Name,

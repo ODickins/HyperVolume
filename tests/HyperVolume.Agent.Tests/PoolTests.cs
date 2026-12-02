@@ -219,6 +219,77 @@ public sealed class PoolFoldersTests : IDisposable
             new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid }.Select(s => new SecurityIdentifier(s, null)).OrderBy(s => s.Value),
             rules.Select(r => (SecurityIdentifier)r.IdentityReference).OrderBy(s => s.Value));
     }
+
+    private PoolFolders CountingFolders(FakeRootState root, Action onCheck) => new(root, _creator, TestKeys.Store(), _log)
+    {
+        DirectoryExists = path =>
+        {
+            onCheck();
+            return Directory.Exists(path);
+        },
+    };
+
+    [Fact]
+    public void EnsureSeen_StatsOnlyUntilTheFolderHasBeenSeen()
+    {
+        File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
+        var checks = 0;
+        var folders = CountingFolders(new FakeRootState(_root.Path), () => checks++);
+        var pool = new PoolInfo("team-a", false, null);
+
+        Assert.True(Assert.IsType<PoolFolderReady>(folders.EnsureSeen(pool).Value).Created);
+        Assert.False(Assert.IsType<PoolFolderReady>(folders.EnsureSeen(pool).Value).Created);
+        Assert.Equal(_root.Combine("team-a"), Assert.IsType<PoolFolderReady>(folders.EnsureSeen(pool).Value).Path);
+        Assert.Equal(1, checks);
+
+        folders.Ensure(pool); // everything else still checks every time
+        Assert.Equal(2, checks);
+    }
+
+    [Fact]
+    public void EnsureSeen_KeepsTheCreationRule_AndStopsWhileTheRootIsUnavailable()
+    {
+        var checks = 0;
+        var root = new FakeRootState(_root.Path);
+        var folders = CountingFolders(root, () => checks++);
+        var pool = new PoolInfo("team-a", false, null);
+
+        // No marker: nothing created, and nothing remembered.
+        Assert.IsType<PoolFolderUnavailable>(folders.EnsureSeen(pool).Value);
+        Assert.False(Directory.Exists(_root.Combine("team-a")));
+
+        File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
+        Assert.True(Assert.IsType<PoolFolderReady>(folders.EnsureSeen(pool).Value).Created);
+
+        root.Available = false;
+        var before = checks;
+        Assert.IsType<PoolFolderUnavailable>(folders.EnsureSeen(pool).Value);
+        Assert.Equal(before, checks);
+    }
+
+    [Fact]
+    public void Handshake_StatsThePoolFolderOnlyOnce()
+    {
+        File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
+        var checks = 0;
+        var root = new FakeRootState(_root.Path);
+        var folders = CountingFolders(root, () => checks++);
+        var pool = new PoolInfo("team-a", false, null);
+        var vmId = Guid.NewGuid();
+        var inventory = new VolumeInventory();
+        inventory.Publish(new VolumeInventorySnapshot(DateTimeOffset.UnixEpoch, _root.Path, [], new Dictionary<string, PoolUsage>(),
+            new Dictionary<Guid, VmSnapshot> { [vmId] = new(vmId, "node-1", HyperV.VmState.Running, new PoolAssigned(pool, PoolSource.Tag), new HyperV.ScsiSlotUsage(1, 0), HyperV.VmCheckpoints.None) }));
+        var handshake = new Handlers.HandshakeHandler(root, inventory, folders, new Hosting.HostIdentity(), TestCluster.Configured, new FakeHostSync());
+        var caller = new Handlers.CallerContext(vmId, pool.Name);
+
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.True(Assert.IsType<HandshakeResponse>(handshake.Handle(new HandshakeRequest(), caller).Value).InventoryReady);
+        }
+
+        Assert.Equal(1, checks);
+        Assert.True(Directory.Exists(_root.Combine("team-a")));
+    }
 }
 
 public class PoolQuotaTests

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using HyperVolume.Agent.Auth;
@@ -74,6 +75,38 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
 
     /// <summary>The folder existence check (tests replace it to observe or block it, as hung storage would).</summary>
     internal Func<string, bool> DirectoryExists { get; init; } = Directory.Exists;
+
+    // Pool folders seen to exist (or created) in this process's lifetime, for EnsureSeen. Instance state, not static.
+    private readonly ConcurrentDictionary<string, byte> _seen = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// <see cref="Ensure"/> for the handshake (the CSI's 20 s keep-alive): once the folder has been seen to exist in this
+    /// process's lifetime, no file-system call at all, only the in-memory root state. Until then (and for creation) it
+    /// is exactly <see cref="Ensure"/>: created only while the root is available and its marker exists. A folder deleted
+    /// later is recreated by the other requests' prelude and the key load, which still use <see cref="Ensure"/>.
+    /// </summary>
+    public PoolFolderResult EnsureSeen(PoolInfo pool)
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        if (vhdRoot.RequireAvailable().Value is not VhdRootReady ready)
+        {
+            return new PoolFolderUnavailable("the VHDX root is unavailable");
+        }
+
+        var path = VolumeFiles.PoolPath(ready.Path, pool.Name);
+        if (_seen.ContainsKey(path))
+        {
+            return new PoolFolderReady(path, Created: false);
+        }
+
+        var result = Ensure(pool);
+        if (result.Value is PoolFolderReady done)
+        {
+            _seen.TryAdd(done.Path, 0);
+        }
+
+        return result;
+    }
 
     public PoolFolderResult Ensure(PoolInfo pool)
     {
