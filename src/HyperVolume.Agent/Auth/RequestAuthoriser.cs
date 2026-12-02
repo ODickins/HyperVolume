@@ -11,10 +11,11 @@ public sealed record Authorised(PoolInfo Pool);
 /// <summary>
 /// The second factor of every request except <c>ping</c>. VM identity (from the socket) decides the pool; the request
 /// must carry <b>that</b> pool's key. In order:
-/// rate limit → caller's pool from the inventory (<c>notReady</c> if unknown; a refused VM gets the existing refusal) →
+/// caller's pool from the inventory (<c>notReady</c> if unknown; a refused VM gets the existing refusal) →
 /// VHDX root available (<c>vhdRootUnavailable</c>, never <c>unauthorized</c>) → pool folder ensured → pool key file
-/// (<c>poolKeyUnavailable</c>) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>).
-/// A key from one pool never authorises anything in another. Never logs a key.
+/// (<c>poolKeyUnavailable</c>) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
+/// <c>rateLimited</c> while the VM is throttled). The right key is accepted even while the VM is throttled: the limit
+/// applies to failing requests only. A key from one pool never authorises anything in another. Never logs a key.
 /// </summary>
 public sealed class RequestAuthoriser(
     IVolumeInventory inventory,
@@ -32,12 +33,6 @@ public sealed class RequestAuthoriser(
 
     public AuthorisationResult Authorise(AuthKey? presented, Guid callerVmId)
     {
-        if (failures.IsRateLimited(callerVmId))
-        {
-            return Unauthorized(UnauthorizedReason.RateLimited,
-                "Too many failed authorisations from this VM; requests are refused for a minute.");
-        }
-
         var vm = inventory.Current?.Vms.GetValueOrDefault(callerVmId);
         PoolInfo pool;
         switch (vm?.Assignment.Value)
@@ -98,7 +93,12 @@ public sealed class RequestAuthoriser(
 
     private UnauthorizedResponse Fail(UnauthorizedReason reason, Guid vmId, string vmName, string pool)
     {
-        failures.RecordFailure(vmId, vmName, pool, reason);
+        if (failures.RecordFailure(vmId, vmName, pool, reason))
+        {
+            return Unauthorized(UnauthorizedReason.RateLimited,
+                "Too many failed authorisations from this VM; requests without a valid authKey are refused for a minute.");
+        }
+
         return Unauthorized(reason, reason == UnauthorizedReason.MissingKey
             ? $"The request has no authKey. Send this node's pool key from the Kubernetes Secret '{SecretName}' (key authKey)."
             : $"The authKey is not valid for this node. Check the Kubernetes Secret '{SecretName}' (key authKey) of this node's cluster against 'HyperVolume.Agent.exe auth show-key' on the Hyper-V host.");

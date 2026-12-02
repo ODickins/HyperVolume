@@ -4,9 +4,11 @@ namespace HyperVolume.Agent.Auth;
 
 /// <summary>
 /// Failed authorisations per caller VM ID. More than <see cref="MaxFailures"/> within <see cref="Window"/> → the VM is
-/// rate-limited for <see cref="LockoutDuration"/> (every request but <c>ping</c> gets <c>unauthorized</c> /
-/// <c>rateLimited</c>). Failures are logged at Warning at most once per <see cref="LogInterval"/> per VM, with a count
-/// of the ones suppressed. Thread-safe. Never sees or logs a key.
+/// rate-limited for <see cref="LockoutDuration"/>: its <b>failing</b> requests get <c>unauthorized</c> /
+/// <c>rateLimited</c> instead of <c>missingKey</c>/<c>invalidKey</c> (and don't extend the limit). A request with the
+/// right key is always accepted, so a co-tenant process on the same VM can't lock out its CSI pods. Failures are logged
+/// at Warning at most once per <see cref="LogInterval"/> per VM, with a count of the ones suppressed (rate-limited ones
+/// included). Thread-safe. Never sees or logs a key.
 /// </summary>
 public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFailureTracker> logger)
 {
@@ -49,7 +51,11 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
         }
     }
 
-    public void RecordFailure(Guid vmId, string vmName, string pool, UnauthorizedReason reason)
+    /// <summary>
+    /// Records a failed authorisation. Returns true when the VM was already rate-limited: the caller then replies
+    /// <c>rateLimited</c>. Such a failure only counts towards the log's suppressed count, not towards a new limit.
+    /// </summary>
+    public bool RecordFailure(Guid vmId, string vmName, string pool, UnauthorizedReason reason)
     {
         var now = timeProvider.GetUtcNow();
         bool log;
@@ -62,6 +68,14 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
             {
                 _vms[vmId] = state = new VmState();
             }
+
+            if (state.LimitedUntil is { } until && now < until)
+            {
+                state.Suppressed++;
+                return true;
+            }
+
+            state.LimitedUntil = null;
 
             while (state.Failures.TryPeek(out var oldest) && now - oldest >= Window)
             {
@@ -99,9 +113,11 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
         if (limitedNow)
         {
             logger.LogWarning(
-                "VM {VmName} ({VmId}) in pool {Pool} had more than {MaxFailures} failed authorisations within {Window}; refusing its requests for {Lockout}",
+                "VM {VmName} ({VmId}) in pool {Pool} had more than {MaxFailures} failed authorisations within {Window}; its requests without a valid key get rateLimited for {Lockout} (requests with the pool's key are still accepted)",
                 vmName, vmId, pool, MaxFailures, Window, LockoutDuration);
         }
+
+        return false;
     }
 
     /// <summary>Forget VMs with nothing recent, so the table doesn't grow with VMs that come and go.</summary>

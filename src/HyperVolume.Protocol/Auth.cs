@@ -71,7 +71,7 @@ public enum UnauthorizedReason
     [JsonStringEnumMemberName("invalidKey")]
     InvalidKey,
 
-    /// <summary>Too many failed authorisations from this VM recently; every request except <c>ping</c> is refused for a while.</summary>
+    /// <summary>Too many failed authorisations from this VM recently; requests without the right key are refused for a while (the right key is still accepted).</summary>
     [JsonStringEnumMemberName("rateLimited")]
     RateLimited,
 }

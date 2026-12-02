@@ -159,7 +159,7 @@ vsock isn't network-namespaced: any process in a node VM that can open an `AF_VS
 1. **VM identity** (from the socket, enforced by Hyper-V) decides which pool the caller is in.
 2. **That pool's key**, sent in the request's `authKey` field, proves the caller is one of that Kubernetes cluster's CSI pods.
 
-Each pool folder holds its key in `_pool.json` (`<VhdRoot>\_default\_pool.json` for the default pool), created with the folder and readable only by SYSTEM and Administrators. A key from one pool never works for a VM in another. Wrong or missing keys get an `unauthorized` reply; a VM with more than 5 failures in a minute is refused for a minute. Keys are compared in constant time and are never logged.
+Each pool folder holds its key in `_pool.json` (`<VhdRoot>\_default\_pool.json` for the default pool), created with the folder and readable only by SYSTEM and Administrators. A key from one pool never works for a VM in another. Wrong or missing keys get an `unauthorized` reply; after more than 5 failures in a minute, a VM's failing requests get `rateLimited` for a minute (requests with the right key keep working, so a pod without the key can't lock its node's CSI pods out). Keys are compared in constant time and are never logged.
 
 ### Onboarding a cluster
 

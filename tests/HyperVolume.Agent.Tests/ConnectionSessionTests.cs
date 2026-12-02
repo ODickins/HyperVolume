@@ -145,21 +145,23 @@ public sealed class ConnectionSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task RateLimitedConnection_IsClosedAfterThreeRateLimitedReplies_ButPingStillWorksBeforeThat()
+    public async Task RateLimitedConnection_IsClosedAfterThreeRateLimitedReplies_ButPingAndTheRightKeyStillWorkBeforeThat()
     {
         var bad = AuthTestFixture.WithKey("capacity", "wrong") + "\n";
         var input = string.Concat(Enumerable.Repeat(bad, 6))     // 6 failures → rate-limited
-            + bad + "{\"type\":\"ping\"}\n" + Handshake + "\n" + bad // 2 rate-limited, ping, then the 3rd
+            + bad + "{\"type\":\"ping\"}\n" + Handshake + "\n"  // 1st rate-limited, ping, the right key is accepted
+            + bad + bad                                            // 2nd and 3rd rate-limited
             + Handshake + "\n";                                    // never answered: connection closed
 
         var responses = await Converse(input);
 
-        Assert.Equal(10, responses.Count);
+        Assert.Equal(11, responses.Count);
         Assert.All(responses.Take(6), r => Assert.Equal("invalidKey", r.GetProperty("reason").GetString()));
         Assert.Equal("rateLimited", responses[6].GetProperty("reason").GetString());
         Assert.Equal("pong", responses[7].GetProperty("type").GetString());
-        Assert.Equal("rateLimited", responses[8].GetProperty("reason").GetString());
+        Assert.Equal("handshake", responses[8].GetProperty("type").GetString());
         Assert.Equal("rateLimited", responses[9].GetProperty("reason").GetString());
+        Assert.Equal("rateLimited", responses[10].GetProperty("reason").GetString());
     }
 
     [Fact]

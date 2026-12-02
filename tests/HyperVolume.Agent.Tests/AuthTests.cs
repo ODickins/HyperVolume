@@ -346,14 +346,62 @@ public sealed class RequestAuthorisationTests : IDisposable
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value); // 5 failures: not yet
         Assert.Equal(UnauthorizedReason.MissingKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm)).Reason); // 6th
 
-        var limited = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", key), vm));
+        var limited = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", "wrong"), vm));
         Assert.Equal(UnauthorizedReason.RateLimited, limited.Reason);
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), other)).Reason);
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), other)).Value);
 
         _f.Clock.Advance(TimeSpan.FromSeconds(59));
-        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Reason);
+        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm)).Reason);
         _f.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+    }
+
+    [Fact]
+    public async Task RateLimitedVm_StillGetsEveryRequestWithTheRightKey_ButFailingOnesStayRateLimited()
+    {
+        // AUTH-002: a pod with no key on the same node VM must not be able to lock that node's CSI pods out.
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        for (var i = 0; i < 6; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+        }
+
+        Assert.True(_f.Tracker.IsRateLimited(vm));
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+        Assert.IsType<HandshakeResponse>((await _f.SendAsync(AuthTestFixture.WithKey("handshake", key), vm)).Value);
+        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
+        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm)).Reason);
+    }
+
+    [Fact]
+    public async Task KeylessFlood_DoesNotDenyTheNodesCsiPods_AndRateLimitedFailuresAreOnlyCountedInTheLog()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+
+        for (var i = 0; i < 20; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm);
+        }
+
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+        _f.Clock.Advance(TimeSpan.FromSeconds(30));
+        for (var i = 0; i < 20; i++)
+        {
+            Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm)).Reason);
+        }
+
+        Assert.IsType<HandshakeResponse>((await _f.SendAsync(AuthTestFixture.WithKey("handshake", key), vm)).Value);
+
+        // Rate-limited failures don't extend the limit: a minute after it started, failures are counted (and logged) again.
+        _f.Clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.Equal(UnauthorizedReason.MissingKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), vm)).Reason);
+        var refusals = _f.TrackerLog.Entries.Where(e => e.Message.StartsWith("Refused", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, refusals.Count);
+        Assert.Contains("39 similar", refusals[1].Message, StringComparison.Ordinal);
     }
 
     [Fact]
