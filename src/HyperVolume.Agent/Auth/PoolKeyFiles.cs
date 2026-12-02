@@ -411,9 +411,39 @@ public static class PoolKeyFiles
     private static void WriteNew(string path, PoolKey key)
     {
         var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(Serialise(key));
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
-        stream.Write(bytes);
-        stream.Flush(flushToDisk: true);
+        using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+        {
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
+
+        GiveToAdministrators(path);
+    }
+
+    /// <summary>
+    /// Makes BUILTIN\Administrators the owner of a new key file. An elevated admin's files are owned by the admin's own
+    /// account by default ("object creator"), which the agent's ACL check treats as unsafe (an owner can re-permission
+    /// the file), so a key written by <c>auth init</c> or <c>rotate-key</c> would otherwise be refused. Best effort: if
+    /// it fails, the ACL check reports the owner. Windows only.
+    /// </summary>
+    private static void GiveToAdministrators(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            var file = new FileInfo(path);
+            var security = file.GetAccessControl(System.Security.AccessControl.AccessControlSections.Owner);
+            security.SetOwner(new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null));
+            file.SetAccessControl(security);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException or IOException or SystemException)
+        {
+            // Not in the token (not elevated): the ACL check names the owner instead.
+        }
     }
 
     /// <summary>

@@ -422,7 +422,8 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
         var path = PoolKeyFiles.PathFor(pool);
         var verifier = new WindowsPoolKeyAclVerifier();
 
-        Assert.IsType<PoolKeyAclRestricted>(verifier.Verify(path).Value);
+        Assert.IsType<PoolKeyAclRestricted>(verifier.Verify(path).Value); // owner set to Administrators (needs an elevated run)
+        Assert.IsType<PoolKeyAclRestricted>(verifier.VerifyFolder(pool).Value);
 
         var security = new FileInfo(path).GetAccessControl();
         security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.Read, AccessControlType.Allow));

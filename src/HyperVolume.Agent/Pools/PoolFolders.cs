@@ -24,7 +24,30 @@ public interface IPoolFolderCreator
 /// </summary>
 public sealed class RestrictedPoolFolderCreator : IPoolFolderCreator
 {
-    public void Create(string path) => new DirectoryInfo(path).Create(BuildSecurity());
+    public void Create(string path)
+    {
+        var folder = new DirectoryInfo(path);
+        folder.Create(BuildSecurity());
+        GiveToAdministrators(folder);
+    }
+
+    /// <summary>
+    /// Owned by Administrators, not by the elevated admin who ran <c>auth init</c> (an owner can always re-permission
+    /// it; the key ACL check reports a foreign owner). Best effort: without the right to, the owner stays as created.
+    /// </summary>
+    private static void GiveToAdministrators(DirectoryInfo folder)
+    {
+        try
+        {
+            var security = folder.GetAccessControl(AccessControlSections.Owner);
+            security.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+            folder.SetAccessControl(security);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException or IOException or SystemException)
+        {
+            // Not elevated: the ACL check names the owner instead.
+        }
+    }
 
     public static DirectorySecurity BuildSecurity()
     {
