@@ -40,4 +40,13 @@
     <ProjectReference Include="..\HyperVolume.Csi.FakeAgent\HyperVolume.Csi.FakeAgent.csproj" />
   </ItemGroup>
 
+  <!--
+    The agent's own volume-name rules, compiled in as an oracle: the agent assembly is Windows-only, so the driver mirrors
+    them (Rules/VolumeIds.cs: AgentNames) and AgentNameRulesTests checks the mirror against these files.
+  -->
+  <ItemGroup>
+    <Compile Include="..\..\src\HyperVolume.Agent\Volumes\VolumeNames.cs" Link="Rules\AgentOracle\VolumeNames.cs" />
+    <Compile Include="..\..\src\HyperVolume.Agent\Volumes\WindowsReservedNames.cs" Link="Rules\AgentOracle\WindowsReservedNames.cs" />
+  </ItemGroup>
+
 </Project>
