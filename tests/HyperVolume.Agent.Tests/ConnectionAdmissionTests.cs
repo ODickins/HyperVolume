@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
 using HyperVolume.Agent.Sockets;
@@ -9,8 +10,8 @@ namespace HyperVolume.Agent.Tests;
 
 /// <summary>
 /// R2-001: one VM (any pod on it, keyless included) must not be able to take every connection slot on the host.
-/// R3-001: and a keyless pod must not be able to take every slot of its own VM (or, from several VMs, the host): a full
-/// limit evicts the oldest never-authorised connection instead of refusing.
+/// R3-001: and a keyless pod must not be able to take every slot of its own VM (or, from several VMs, the host).
+/// Review 4: never evict a request in flight (R4-001); authorised status lapses (R4-003); a late mark fails (R4-008).
 /// </summary>
 public sealed class ConnectionAdmissionTests
 {
@@ -18,21 +19,22 @@ public sealed class ConnectionAdmissionTests
     private readonly ListLogger<ConnectionAdmission> _log = new();
 
     private ConnectionAdmission Admission(int perVm = AgentOptions.DefaultMaxConnectionsPerVm) =>
-        new(new AgentOptions { MaxConnectionsPerVm = perVm }, _clock, _log);
+        new(new AgentOptions { MaxConnectionsPerVm = perVm }, ConnectionLimits.Default, _clock, _log);
 
     private static AdmittedConnection Admit(ConnectionAdmission admission, Guid vm) =>
         Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection;
 
-    private static List<AdmittedConnection> Fill(ConnectionAdmission admission, Guid vm, int count, bool authorised)
-    {
-        var connections = Enumerable.Range(0, count).Select(_ => Admit(admission, vm)).ToList();
-        if (authorised)
+    private static List<AdmittedConnection> Fill(ConnectionAdmission admission, Guid vm, int count, bool authorised) =>
+        [.. Enumerable.Range(0, count).Select(_ =>
         {
-            connections.ForEach(c => c.MarkAuthorised());
-        }
+            var c = Admit(admission, vm);
+            if (authorised)
+            {
+                Assert.True(c.MarkAuthorised());
+            }
 
-        return connections;
-    }
+            return c;
+        })];
 
     [Fact]
     public void OneVmHoldingEverySlotItCan_LeavesRoomForAnotherVm()
@@ -46,24 +48,40 @@ public sealed class ConnectionAdmissionTests
             Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(a).Value); // its own oldest is evicted each time
         }
 
-        Assert.Equal(AgentOptions.DefaultMaxConnectionsPerVm, admission.OpenFor(a));
-        Assert.Equal(AgentOptions.DefaultMaxConnectionsPerVm, admission.OpenTotal);
+        Assert.Equal(ConnectionAdmission.MaxUnauthorisedPerVm, admission.OpenFor(a));
+        Assert.Equal(ConnectionAdmission.MaxUnauthorisedPerVm, admission.OpenTotal);
         Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(b).Value);
     }
 
     [Fact]
-    public void FullVm_EvictsItsOldestNeverAuthorisedConnection_AndAdmitsTheNewOne()
+    public void NeverAuthorisedConnections_HaveTheirOwnSmallBudget_BesideTheAuthorisedOnes()
+    {
+        var admission = Admission();
+        var vm = Guid.NewGuid();
+        var authorised = Fill(admission, vm, 10, authorised: true);
+        var idle = Fill(admission, vm, ConnectionAdmission.MaxUnauthorisedPerVm, authorised: false);
+
+        var late = Admit(admission, vm);
+
+        Assert.True(idle[0].IsEvicted);
+        Assert.True(idle[0].Evicted.IsCancellationRequested);
+        Assert.Equal(1, idle.Count(c => c.IsEvicted));
+        Assert.All(authorised, c => Assert.False(c.IsEvicted));
+        Assert.False(late.IsEvicted);
+        Assert.Equal(10 + ConnectionAdmission.MaxUnauthorisedPerVm, admission.OpenFor(vm));
+    }
+
+    [Fact]
+    public void FullVm_EvictsItsOldestIdleNeverAuthorisedConnection_AndAdmitsTheNewOne()
     {
         var admission = Admission(perVm: 4);
         var vm = Guid.NewGuid();
-        var authorised = Admit(admission, vm);
-        authorised.MarkAuthorised();
+        var authorised = Fill(admission, vm, 1, authorised: true)[0];
         var idle = Fill(admission, vm, 3, authorised: false);
 
         var csi = Admit(admission, vm);
 
         Assert.True(idle[0].IsEvicted);
-        Assert.True(idle[0].Evicted.IsCancellationRequested);
         Assert.False(idle[1].IsEvicted);
         Assert.False(authorised.IsEvicted);
         Assert.False(csi.IsEvicted);
@@ -71,7 +89,37 @@ public sealed class ConnectionAdmissionTests
     }
 
     [Fact]
-    public void FullVm_WhoseConnectionsAreAllAuthorised_RefusesTheNewOne()
+    public void AConnectionWithARequestInFlight_IsNeverEvicted()
+    {
+        // R4-001: the CSI's connection was evictable until its key check finished, so a connect loop closed it mid-request.
+        var admission = Admission();
+        var vm = Guid.NewGuid();
+        var csi = Admit(admission, vm);
+        csi.RequestStarted();
+
+        var churn = Enumerable.Range(0, 100).Select(_ => admission.TryAdmit(vm).Value).ToList();
+
+        Assert.False(csi.IsEvicted);
+        Assert.All(churn, r => Assert.IsType<ConnectionAdmitted>(r));
+        csi.RequestEnded();
+        Fill(admission, vm, ConnectionAdmission.MaxUnauthorisedPerVm, authorised: false);
+        Assert.True(csi.IsEvicted); // idle and never authorised again: evictable like any other
+    }
+
+    [Fact]
+    public void WhenEveryCandidateHasARequestInFlight_TheNewConnectionIsRefused()
+    {
+        var admission = Admission();
+        var vm = Guid.NewGuid();
+        var busy = Fill(admission, vm, ConnectionAdmission.MaxUnauthorisedPerVm, authorised: false);
+        busy.ForEach(c => c.RequestStarted());
+
+        Assert.Contains("without a recent authorised request", Assert.IsType<ConnectionRefused>(admission.TryAdmit(vm).Value).Reason, StringComparison.Ordinal);
+        Assert.All(busy, c => Assert.False(c.IsEvicted));
+    }
+
+    [Fact]
+    public void FullVm_WhoseConnectionsAreAllRecentlyAuthorised_RefusesTheNewOne()
     {
         var admission = Admission(perVm: 3);
         var vm = Guid.NewGuid();
@@ -82,6 +130,25 @@ public sealed class ConnectionAdmissionTests
         Assert.Contains("per VM", refused.Reason, StringComparison.Ordinal);
         Assert.All(open, c => Assert.False(c.IsEvicted));
         Assert.Equal(3, admission.OpenFor(vm));
+    }
+
+    [Fact]
+    public void AuthorisedStatus_Lapses_WithoutAnAuthorisedRequest()
+    {
+        // R4-003: an authorised connection was protected for ever (pings kept it open), even after its key was revoked.
+        var admission = Admission(perVm: 2);
+        var vm = Guid.NewGuid();
+        var open = Fill(admission, vm, 2, authorised: true);
+        Assert.IsType<ConnectionRefused>(admission.TryAdmit(vm).Value);
+
+        _clock.Advance(ConnectionLimits.Default.AuthorisationLapse - TimeSpan.FromSeconds(1));
+        Assert.True(open[1].MarkAuthorised());               // re-authorised: protected again
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        var late = Admit(admission, vm);
+
+        Assert.True(open[0].IsEvicted);                      // lapsed: evictable
+        Assert.False(open[1].IsEvicted);
+        Assert.False(late.IsEvicted);
     }
 
     [Fact]
@@ -98,37 +165,35 @@ public sealed class ConnectionAdmissionTests
     }
 
     [Fact]
-    public void FullHost_EvictsTheOldestNeverAuthorisedConnectionOfTheVmWithTheMost()
+    public void FullHost_EvictsTheOldestIdleNeverAuthorisedConnectionOfTheVmWithTheMost()
     {
         var admission = Admission(perVm: ConnectionAdmission.MaxConcurrentConnections);
-        var few = Guid.NewGuid();
-        var many = Guid.NewGuid();
-        var authorisedVm = Guid.NewGuid();
-        var fewConnections = Fill(admission, few, 8, authorised: false);         // oldest on the host
-        var manyConnections = Fill(admission, many, 20, authorised: false);
-        Fill(admission, authorisedVm, ConnectionAdmission.MaxConcurrentConnections - 28, authorised: true);
+        var few = Fill(admission, Guid.NewGuid(), 2, authorised: false);         // oldest on the host
+        var many = Fill(admission, Guid.NewGuid(), 4, authorised: false);
+        var lapsed = Fill(admission, Guid.NewGuid(), 2, authorised: true);
+        _clock.Advance(ConnectionLimits.Default.AuthorisationLapse);
+        Fill(admission, Guid.NewGuid(), ConnectionAdmission.MaxConcurrentConnections - 8, authorised: true);
         Assert.Equal(ConnectionAdmission.MaxConcurrentConnections, admission.OpenTotal);
 
         var late = Admit(admission, Guid.NewGuid());
 
-        Assert.True(manyConnections[0].IsEvicted);
-        Assert.Equal(1, manyConnections.Count(c => c.IsEvicted));
-        Assert.All(fewConnections, c => Assert.False(c.IsEvicted));
+        Assert.True(many[0].IsEvicted);
+        Assert.Equal(1, many.Count(c => c.IsEvicted));
+        Assert.All(few, c => Assert.False(c.IsEvicted));
+        Assert.All(lapsed, c => Assert.False(c.IsEvicted)); // never-authorised ones go first
         Assert.False(late.IsEvicted);
+
+        many.Concat(few).Append(late).Where(c => !c.IsEvicted).ToList().ForEach(c => c.RequestStarted());
+        Admit(admission, Guid.NewGuid());
+        Assert.True(lapsed[0].IsEvicted);                    // then lapsed ones
         Assert.Equal(ConnectionAdmission.MaxConcurrentConnections, admission.OpenTotal);
     }
 
     [Fact]
-    public void FullHost_WhoseConnectionsAreAllAuthorised_RefusesTheNewOne()
+    public void FullHost_WhoseConnectionsAreAllRecentlyAuthorised_RefusesTheNewOne()
     {
         var admission = Admission(perVm: ConnectionAdmission.MaxConcurrentConnections);
-        var open = new List<AdmittedConnection>();
-        for (var i = 0; i < ConnectionAdmission.MaxConcurrentConnections; i++)
-        {
-            var c = Admit(admission, Guid.NewGuid());
-            c.MarkAuthorised();
-            open.Add(c);
-        }
+        var open = Enumerable.Range(0, ConnectionAdmission.MaxConcurrentConnections).Select(_ => Fill(admission, Guid.NewGuid(), 1, authorised: true)[0]).ToList();
 
         var late = Guid.NewGuid();
         Assert.Contains("on this host", Assert.IsType<ConnectionRefused>(admission.TryAdmit(late).Value).Reason, StringComparison.Ordinal);
@@ -137,7 +202,7 @@ public sealed class ConnectionAdmissionTests
     }
 
     [Fact]
-    public void ASlot_IsReleasedExactlyOnce_WhateverHappens()
+    public void ASlot_IsReleasedExactlyOnce_WhateverHappens_AndALateMarkFails()
     {
         var admission = Admission(perVm: 2);
         var vm = Guid.NewGuid();
@@ -151,13 +216,13 @@ public sealed class ConnectionAdmissionTests
         var third = Admit(admission, vm);
         var fourth = Admit(admission, vm);     // evicts 'second'
         Assert.True(second.IsEvicted);
+        Assert.False(second.MarkAuthorised()); // R4-008: evicted between its key check and the mark: the handler mustn't run
         second.Dispose();                      // the session ending after its eviction
-        second.MarkAuthorised();               // a late mark after release changes nothing
         Assert.Equal(2, admission.OpenFor(vm));
         Assert.Equal(2, admission.OpenTotal);
 
-        third.MarkAuthorised();
-        third.MarkAuthorised();
+        Assert.True(third.MarkAuthorised());
+        Assert.True(third.MarkAuthorised());
         third.Dispose();
         fourth.Dispose();
         Assert.Equal(0, admission.OpenFor(vm));
@@ -170,8 +235,8 @@ public sealed class ConnectionAdmissionTests
         var admission = Admission(perVm: 1);
         var a = Guid.NewGuid();
         var b = Guid.NewGuid();
-        Admit(admission, a).MarkAuthorised();
-        Admit(admission, b).MarkAuthorised();
+        var held = Fill(admission, a, 1, authorised: true)[0];
+        Fill(admission, b, 1, authorised: true);
 
         for (var i = 0; i < 100; i++)
         {
@@ -181,13 +246,16 @@ public sealed class ConnectionAdmissionTests
         admission.TryAdmit(b);
         Assert.Equal(2, _log.Entries.Count(e => e.Level == LogLevel.Warning));
 
-        _clock.Advance(TimeSpan.FromMinutes(1));
-        admission.TryAdmit(a);
+        _clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.True(held.MarkAuthorised());    // still in use: stays authorised
+        Assert.IsType<ConnectionRefused>(admission.TryAdmit(a).Value);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.IsType<ConnectionRefused>(admission.TryAdmit(a).Value);
 
         var warnings = _log.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
         Assert.Equal(3, warnings.Count);
         Assert.Contains(a.ToString(), warnings[2].Message, StringComparison.Ordinal);
-        Assert.Contains("99 similar", warnings[2].Message, StringComparison.Ordinal);
+        Assert.Contains("100 similar", warnings[2].Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -203,7 +271,7 @@ public sealed class ConnectionAdmissionTests
         }
 
         var first = Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning);
-        Assert.Contains("Closed the oldest connection from VM " + vm, first.Message, StringComparison.Ordinal);
+        Assert.Contains("Closed an idle connection from VM " + vm, first.Message, StringComparison.Ordinal);
 
         _clock.Advance(TimeSpan.FromMinutes(1));
         Admit(admission, vm);
@@ -214,7 +282,7 @@ public sealed class ConnectionAdmissionTests
     }
 }
 
-/// <summary>R3-001 end to end: real listener admission → session → dispatcher → authoriser, over fake sockets.</summary>
+/// <summary>R3-001 and review 4 end to end: real listener admission → session → dispatcher → authoriser, over fake sockets.</summary>
 public sealed class ConnectionEvictionTests : IDisposable
 {
     private readonly AuthTestFixture _f = new();
@@ -224,7 +292,7 @@ public sealed class ConnectionEvictionTests : IDisposable
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task KeylessPodHoldingEverySlotOfItsVm_CantLockOutTheNodesCsiPod()
+    public async Task KeylessPodHoldingEverySlotItCanOnItsVm_CantLockOutTheNodesCsiPod()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
         var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
@@ -232,15 +300,14 @@ public sealed class ConnectionEvictionTests : IDisposable
         using var stop = new CancellationTokenSource();
         var idle = Enumerable.Range(0, AgentOptions.DefaultMaxConnectionsPerVm).Select(_ => new FakeClient(vm, "")).ToList();
         idle.ForEach(c => listener.Accept(c, stop.Token));
-        Assert.Equal(AgentOptions.DefaultMaxConnectionsPerVm, admission.OpenFor(vm));
+        Assert.Equal(ConnectionAdmission.MaxUnauthorisedPerVm, admission.OpenFor(vm));
+        var survivors = idle.TakeLast(ConnectionAdmission.MaxUnauthorisedPerVm).ToList();
 
         var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
         listener.Accept(csi, stop.Token);
 
         Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
-        await idle[0].Closed.WaitAsync(Wait);                           // the oldest idle one was evicted
-        Assert.Equal(1, idle.Count(c => c.Closed.IsCompleted));
-        Assert.Equal(AgentOptions.DefaultMaxConnectionsPerVm, admission.OpenFor(vm));
+        await survivors[0].Closed.WaitAsync(Wait);                      // the oldest idle one was evicted
 
         // Now authorised, the CSI's connection survives a further keyless flood on its VM.
         var flood = Enumerable.Range(0, 3 * AgentOptions.DefaultMaxConnectionsPerVm).Select(_ => new FakeClient(vm, "")).ToList();
@@ -276,16 +343,14 @@ public sealed class ConnectionEvictionTests : IDisposable
         }
 
         Flood(3 * AgentOptions.DefaultMaxConnectionsPerVm);
-        Assert.True(SpinWait.SpinUntil(() => flood.Count(c => c.FirstLine.IsCompleted) >= AgentOptions.DefaultMaxConnectionsPerVm / 2, Wait));
-
         var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
         listener.Accept(csi, stop.Token);
         Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
 
         Flood(3 * AgentOptions.DefaultMaxConnectionsPerVm);
-        Assert.True(SpinWait.SpinUntil(() => flood.Count(c => !c.Closed.IsCompleted) <= AgentOptions.DefaultMaxConnectionsPerVm - 1, Wait));
+        Assert.True(SpinWait.SpinUntil(() => flood.Count(c => !c.Closed.IsCompleted) <= ConnectionAdmission.MaxUnauthorisedPerVm, Wait));
         Assert.False(csi.Closed.IsCompleted);
-        Assert.InRange(admission.OpenFor(vm), 1, AgentOptions.DefaultMaxConnectionsPerVm); // keyless ones also close after 3 failed requests
+        Assert.InRange(admission.OpenFor(vm), 1, 1 + ConnectionAdmission.MaxUnauthorisedPerVm); // keyless ones also close after 3 failed requests
 
         await stop.CancelAsync();
         await listener.WhenAllServed().WaitAsync(Wait);
@@ -293,13 +358,40 @@ public sealed class ConnectionEvictionTests : IDisposable
     }
 
     [Fact]
-    public async Task AConnection_IsProtectedFromEviction_AsSoonAsItsKeyIsChecked_NotOnlyWhenTheRequestFinishes()
+    public async Task ACorrectKeyRequestStillInItsKeyCheck_IsNotEvicted_ByKeylessConnectChurn()
     {
+        // R4-001: the CSI's handshake, held in a slow key load, was closed without a reply by 16 connect-only clients.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var key = _f.KeyFor(pool);
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval); // the next load re-reads and vets the file
+        using var entered = new ManualResetEventSlim();
+        using var gate = new ManualResetEventSlim();
+        _f.Acl.DuringFolderCheck = _ => { entered.Set(); gate.Wait(Wait); }; // a slow CSV stat / ACL read
+        var (listener, _) = _f.Listener();
+        using var stop = new CancellationTokenSource();
+        var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
+        listener.Accept(csi, stop.Token);
+        Assert.True(entered.Wait(Wait));
+
+        var churn = Enumerable.Range(0, 5 * AgentOptions.DefaultMaxConnectionsPerVm).Select(_ => new FakeClient(vm, "")).ToList();
+        churn.ForEach(c => listener.Accept(c, stop.Token));
+        gate.Set();
+
+        Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
+        Assert.False(csi.Closed.IsCompleted);
+        await stop.CancelAsync();
+        await listener.WhenAllServed().WaitAsync(Wait);
+    }
+
+    [Fact]
+    public async Task AnAttachInFlight_SurvivesAContinuousConnectChurn_FromItsVm()
+    {
+        // R4-001 variant: churn running throughout a slow request (here a create held in Hyper-V).
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
         var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
         var (listener, admission) = _f.Listener(maxConnectionsPerVm: 2);
         using var stop = new CancellationTokenSource();
-        var flood = new List<FakeClient>();
         var inHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _f.HyperV.DuringNextCreate = async () =>
@@ -311,35 +403,79 @@ public sealed class ConnectionEvictionTests : IDisposable
         listener.Accept(csi, stop.Token);
         await inHandler.Task.WaitAsync(Wait);
 
-        // While the create is still running, a keyless flood on the same VM evicts only its own connections.
-        for (var i = 0; i < 10; i++)
+        using var churning = new CancellationTokenSource();
+        var churn = Task.Run(() =>
         {
-            var client = new FakeClient(vm, "");
-            flood.Add(client);
-            listener.Accept(client, stop.Token);
-        }
-
+            for (var i = 0; !churning.IsCancellationRequested && i < 10_000; i++)
+            {
+                listener.Accept(new FakeClient(vm, ""), stop.Token);
+            }
+        });
+        await Task.Delay(50);
         release.SetResult();
         Assert.Equal("volume", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
-        Assert.False(csi.Closed.IsCompleted);
-        await Task.WhenAll(flood.SkipLast(1).Select(c => c.Closed)).WaitAsync(Wait); // each evicted by the next
-        Assert.False(flood[^1].Closed.IsCompleted);
-        Assert.Equal(2, admission.OpenFor(vm));
+        await churning.CancelAsync();
+        await churn.WaitAsync(Wait);
 
+        Assert.False(csi.Closed.IsCompleted);
+        Assert.Equal(2, admission.OpenFor(vm));
         await stop.CancelAsync();
         await listener.WhenAllServed().WaitAsync(Wait);
     }
 
     [Fact]
-    public async Task KeylessPodsFillingTheHostFromEightVms_CantLockOutAnotherVm()
+    public async Task OnePoolsKeyHolders_CantKeepAnotherPoolOffTheHost_OnceTheirKeyIsRevoked()
+    {
+        // R4-003: 8 VMs × 16 authorised connections of pool A held every host slot for ever (pings kept them open), and
+        // still did after A's key was rotated with no grace period. Authorisation now lapses without authorised requests.
+        var poolA = AuthTestFixture.Pool("cluster-a");
+        var keyA = _f.KeyFor(poolA);
+        var (listener, admission) = _f.Listener();
+        using var stop = new CancellationTokenSource();
+        var held = new List<FakeClient>();
+        for (var v = 0; v < ConnectionAdmission.MaxConcurrentConnections / AgentOptions.DefaultMaxConnectionsPerVm; v++)
+        {
+            var node = _f.AddVm($"a-{v}", poolA);
+            for (var i = 0; i < AgentOptions.DefaultMaxConnectionsPerVm; i++)
+            {
+                var c = new FakeClient(node, AuthTestFixture.WithKey("handshake", keyA) + "\n");
+                held.Add(c);
+                listener.Accept(c, stop.Token);
+                await c.FirstLine.WaitAsync(Wait);
+            }
+        }
+
+        Assert.Equal(ConnectionAdmission.MaxConcurrentConnections, admission.OpenTotal);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(_f.PoolPath(poolA), _f.Clock.GetUtcNow(), TimeSpan.Zero, force: true).Value);
+        var poolB = AuthTestFixture.Pool("cluster-b");
+        var other = _f.AddVm("b-0", poolB);
+        var keyB = _f.KeyFor(poolB);
+
+        var early = new FakeClient(other, AuthTestFixture.WithKey("handshake", keyB) + "\n");
+        listener.Accept(early, stop.Token);
+        await early.Closed.WaitAsync(Wait);               // every slot was authorised a moment ago: refused
+
+        _f.Clock.Advance(ConnectionLimits.Default.AuthorisationLapse); // A can't re-authorise with its revoked key
+        var csi = new FakeClient(other, AuthTestFixture.WithKey("handshake", keyB) + "\n");
+        listener.Accept(csi, stop.Token);
+
+        Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
+        await Task.WhenAny(held.Select(c => c.Closed)).WaitAsync(Wait); // one lapsed connection of pool A made room
+        Assert.Equal(1, held.Count(c => c.Closed.IsCompleted));
+        await stop.CancelAsync();
+        await listener.WhenAllServed().WaitAsync(Wait);
+    }
+
+    [Fact]
+    public async Task KeylessPodsFillingTheHost_CantLockOutAnotherVm()
     {
         var (listener, admission) = _f.Listener();
         using var stop = new CancellationTokenSource();
         var idle = new List<FakeClient>();
-        for (var v = 0; v < ConnectionAdmission.MaxConcurrentConnections / AgentOptions.DefaultMaxConnectionsPerVm; v++)
+        for (var v = 0; v < ConnectionAdmission.MaxConcurrentConnections / ConnectionAdmission.MaxUnauthorisedPerVm; v++)
         {
             var attacker = _f.AddVm($"node-{v}", AuthTestFixture.Pool("cluster-a"));
-            for (var i = 0; i < AgentOptions.DefaultMaxConnectionsPerVm; i++)
+            for (var i = 0; i < ConnectionAdmission.MaxUnauthorisedPerVm; i++)
             {
                 var client = new FakeClient(attacker, "");
                 idle.Add(client);
@@ -362,9 +498,30 @@ public sealed class ConnectionEvictionTests : IDisposable
         await listener.WhenAllServed().WaitAsync(Wait);
         Assert.Equal(0, admission.OpenTotal);
     }
+
+    [Fact]
+    public async Task AConnectionEvictedDuringItsKeyCheck_NeverRunsItsHandler()
+    {
+        // R4-008: a mark after the eviction was ignored and the handler still ran (with a cancelled token).
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        var created = false;
+        _f.HyperV.DuringNextCreate = () =>
+        {
+            created = true;
+            return Task.CompletedTask;
+        };
+        var line = System.Text.Encoding.UTF8.GetBytes(AuthTestFixture.WithKey("createVolume", key, ",\"name\":\"pvc-a\",\"sizeBytes\":1073741824"));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => _f.Dispatcher.DispatchRequestAsync(line, new CallerContext(vm), CancellationToken.None, onAuthorised: () => false));
+
+        Assert.False(created);
+        Assert.Empty(_f.DispatcherLog.Entries);
+    }
 }
 
-/// <summary>R3-005: the listener's table of connection tasks.</summary>
+/// <summary>R3-005: the listener's table of connection tasks; R4-002: per-connection failures never stop it.</summary>
 public sealed class ListenerConnectionTrackingTests : IDisposable
 {
     private readonly AuthTestFixture _f = new();
@@ -389,6 +546,75 @@ public sealed class ListenerConnectionTrackingTests : IDisposable
         await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(SpinWait.SpinUntil(() => admission.OpenTotal == 0 && listener.OpenConnections == 0, TimeSpan.FromSeconds(10)),
             $"{listener.OpenConnections} connection task(s) still tracked, {admission.OpenTotal} slot(s) still counted");
+    }
+
+    [Fact]
+    public async Task AFailedAccept_IsSkipped_AndTheNextConnectionIsServedAtOnce()
+    {
+        // R4-002: any accept error left the loop: the listener was torn down for 30 s for every VM on the host.
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        var (listener, _) = _f.Listener();
+        using var stop = new CancellationTokenSource();
+        var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
+        var calls = 0;
+        async ValueTask<IAcceptedClient> Accept(CancellationToken ct)
+        {
+            switch (++calls)
+            {
+                case 1: throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset);
+                case 2: throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.NoBufferSpaceAvailable);
+                case 3: return csi;
+                default:
+                    await Task.Delay(Timeout.Infinite, ct);
+                    throw new InvalidOperationException();
+            }
+        }
+
+        var loop = listener.AcceptLoopAsync(Accept, stop.Token);
+
+        Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(TimeSpan.FromSeconds(1))));
+        Assert.False(loop.IsCompleted);
+        Assert.Single(_f.ListenerLog.Entries, e => e.Message.Contains("the listener carries on", StringComparison.Ordinal)); // throttled
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loop);
+        await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task AListenerLevelError_LeavesTheLoop_SoTheListenerIsRebound()
+    {
+        var (listener, _) = _f.Listener();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => listener.AcceptLoopAsync(_ => throw new ObjectDisposedException("listener"), CancellationToken.None));
+        var aborted = await Assert.ThrowsAsync<System.Net.Sockets.SocketException>(() => listener.AcceptLoopAsync(
+            _ => throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.OperationAborted), CancellationToken.None));
+        Assert.Equal(System.Net.Sockets.SocketError.OperationAborted, aborted.SocketErrorCode);
+    }
+
+    [Fact]
+    public void AnEndpointThatCantBeRead_IsRefused_AndAcceptNeverThrows()
+    {
+        // R4-002: Accept is documented as never throwing, but RemoteVmId only caught SocketException.
+        var (listener, admission) = _f.Listener();
+        var broken = new BrokenEndpointClient();
+
+        listener.Accept(broken, CancellationToken.None);
+
+        Assert.True(broken.Disposed);
+        Assert.Equal(0, admission.OpenTotal);
+        Assert.Equal(0, listener.OpenConnections);
+        Assert.Contains(_f.ListenerLog.Entries, e => e.Message.Contains("the listener carries on", StringComparison.Ordinal));
+    }
+
+    private sealed class BrokenEndpointClient : IAcceptedClient
+    {
+        public bool Disposed { get; private set; }
+
+        public Guid? RemoteVmId => throw new ArgumentException("malformed SOCKADDR_HV (test)");
+
+        public Stream OpenStream() => throw new InvalidOperationException();
+
+        public void Dispose() => Disposed = true;
     }
 }
 

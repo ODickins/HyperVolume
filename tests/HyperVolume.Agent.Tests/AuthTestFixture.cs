@@ -129,7 +129,7 @@ public sealed class AuthTestFixture : IDisposable
     internal (HyperVSocketListener Listener, ConnectionAdmission Admission) Listener(int maxConnectionsPerVm = AgentOptions.DefaultMaxConnectionsPerVm, ConnectionLimits? limits = null)
     {
         var options = new AgentOptions { MaxConnectionsPerVm = maxConnectionsPerVm };
-        var admission = new ConnectionAdmission(options, Clock, AdmissionLog);
+        var admission = new ConnectionAdmission(options, limits ?? ConnectionLimits.Default, Clock, AdmissionLog);
         return (new HyperVSocketListener(options, Session(limits), admission, ListenerLog), admission);
     }
 

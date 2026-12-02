@@ -22,10 +22,10 @@ public sealed class RequestDispatcher(
 
     /// <summary>
     /// Like <see cref="DispatchAsync"/>, and says whether the request passed authorisation (connection lifetime).
-    /// <paramref name="onAuthorised"/> runs as soon as the key check passes, before the handler (which can take a while),
-    /// so the connection stops being evictable at once (<see cref="Sockets.ConnectionAdmission"/>).
+    /// <paramref name="onAuthorised"/> runs as soon as the key check passes, before the handler (which can take a while);
+    /// false means the connection was evicted meanwhile, and the handler doesn't run (R4-008).
     /// </summary>
-    public Task<DispatchResult> DispatchRequestAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken, Action? onAuthorised = null) =>
+    public Task<DispatchResult> DispatchRequestAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken, Func<bool>? onAuthorised = null) =>
         ProtocolCodec.DecodeRequest(line) switch
         {
             AgentRequest request => HandleAsync(request, caller, onAuthorised, cancellationToken),
@@ -34,9 +34,10 @@ public sealed class RequestDispatcher(
 
     private static async Task<AgentResponse> ResponseOf(Task<DispatchResult> result) => (await result.ConfigureAwait(false)).Response;
 
-    private async Task<DispatchResult> HandleAsync(AgentRequest request, CallerContext caller, Action? onAuthorised, CancellationToken cancellationToken)
+    private async Task<DispatchResult> HandleAsync(AgentRequest request, CallerContext caller, Func<bool>? onAuthorised, CancellationToken cancellationToken)
     {
         var authorised = false;
+        var evicted = false;
         try
         {
             if (request.Value is PingRequest)
@@ -50,7 +51,12 @@ public sealed class RequestDispatcher(
                 case Authorised ok:
                     caller = caller with { AuthorisedPool = ok.Pool.Name };
                     authorised = true;
-                    onAuthorised?.Invoke();
+                    if (onAuthorised?.Invoke() == false)
+                    {
+                        evicted = true;
+                        throw new OperationCanceledException("The connection was closed before its request could run.");
+                    }
+
                     break;
                 case PoolRefused refused:
                     // No pool: the existing refusal (handshakeRefused for a handshake, poolRefused otherwise), built from
@@ -81,7 +87,7 @@ public sealed class RequestDispatcher(
             };
             return new DispatchResult(response, authorised);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || evicted)
         {
             throw;
         }

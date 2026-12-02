@@ -25,14 +25,22 @@ public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes,
     /// counted from when it opened, whatever it sends, so keyless callers can't hold connection slots for ever.
     /// </summary>
     public TimeSpan UnauthenticatedLifetime { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// A connection counts as authorised only this long after its last request that passed the key check (R4-003; a
+    /// <c>ping</c> doesn't count). Then it has lapsed: evictable (<see cref="ConnectionAdmission"/>) and closed, like a
+    /// never-authorised connection past its <see cref="UnauthenticatedLifetime"/>.
+    /// </summary>
+    public TimeSpan AuthorisationLapse { get; init; } = TimeSpan.FromSeconds(60);
 }
 
 /// <summary>
 /// Request/response loop for one connection: one NDJSON response per NDJSON request. Closed after
-/// <see cref="ConnectionLimits.IdleTimeout"/> without a request (blank lines don't count), and after
-/// <see cref="ConnectionLimits.UnauthenticatedLifetime"/> if no request on it has passed authorisation yet. With an
-/// <see cref="AdmittedConnection"/>, it reports its first authorised request (from then on it is never evicted) and
-/// closes when <see cref="ConnectionAdmission"/> evicts it to make room (R3-001). Deadlines use
+/// <see cref="ConnectionLimits.IdleTimeout"/> without a request (blank lines don't count), after
+/// <see cref="ConnectionLimits.UnauthenticatedLifetime"/> if no request on it has passed authorisation yet, and
+/// <see cref="ConnectionLimits.AuthorisationLapse"/> after its last authorised request otherwise. With an
+/// <see cref="AdmittedConnection"/>, it reports requests in flight and authorised requests, and closes when
+/// <see cref="ConnectionAdmission"/> evicts it to make room (R3-001). Deadlines use
 /// <paramref name="timeProvider"/> (monotonic clock and timers), so tests drive them deterministically.
 /// </summary>
 public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLimits limits, TimeProvider timeProvider, ILogger<ConnectionSession> logger)
@@ -48,29 +56,28 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         // Shutdown or eviction: either ends the connection, whatever it is doing.
         using var scope = connection is null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, connection.Evicted);
         var token = scope?.Token ?? cancellationToken;
-        Action? onAuthorised = connection is null ? null : connection.MarkAuthorised;
+        Func<bool>? onAuthorised = connection is null ? null : connection.MarkAuthorised;
         var reader = new NdjsonLineReader(stream, limits.MaxMessageBytes);
         var failures = 0;
         var protocolErrors = 0;
         var opened = timeProvider.GetTimestamp();
         var lastRequest = opened;
-        var authorised = false;
+        long? lastAuthorised = null;
         try
         {
             while (true)
             {
-                // Both deadlines are absolute: a blank line doesn't move either, a ping only moves the idle one.
+                // Both deadlines are absolute: a blank line doesn't move either, a ping only moves the idle one, and only
+                // an authorised request moves the lifetime.
                 var now = timeProvider.GetTimestamp();
                 var wait = limits.IdleTimeout - timeProvider.GetElapsedTime(lastRequest, now);
-                var lifetimeBound = false;
-                if (!authorised)
+                var lifetimeLeft = lastAuthorised is { } at
+                    ? limits.AuthorisationLapse - timeProvider.GetElapsedTime(at, now)
+                    : limits.UnauthenticatedLifetime - timeProvider.GetElapsedTime(opened, now);
+                var lifetimeBound = lifetimeLeft < wait;
+                if (lifetimeBound)
                 {
-                    var lifetimeLeft = limits.UnauthenticatedLifetime - timeProvider.GetElapsedTime(opened, now);
-                    if (lifetimeLeft < wait)
-                    {
-                        wait = lifetimeLeft;
-                        lifetimeBound = true;
-                    }
+                    wait = lifetimeLeft;
                 }
 
                 LineReadResult read;
@@ -89,7 +96,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                 {
                     if (lifetimeBound)
                     {
-                        logger.LogDebug("Connection from VM {VmId} sent no authorised request within {Lifetime}; closing", caller.VmId, limits.UnauthenticatedLifetime);
+                        logger.LogDebug("Connection from VM {VmId} sent no authorised request within its lifetime; closing", caller.VmId);
                     }
                     else
                     {
@@ -117,13 +124,23 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         continue;
 
                     case LineRead line:
-                        var pending = dispatcher.DispatchRequestAsync(line.Bytes.Span, caller, token, onAuthorised);
-                        var outcome = await pending.ConfigureAwait(false);
-                        var response = outcome.Response;
-                        authorised |= outcome.Authorised;
-                        lastRequest = timeProvider.GetTimestamp();
-                        await SendAsync(stream, response, token).ConfigureAwait(false);
-                        if (IsFailure(response, authorised) && ++failures >= limits.MaxFailedRequests)
+                        // R4-001: a connection with a request in flight (until its reply is sent) is never evicted.
+                        connection?.RequestStarted();
+                        AgentResponse response;
+                        try
+                        {
+                            var outcome = await dispatcher.DispatchRequestAsync(line.Bytes.Span, caller, token, onAuthorised).ConfigureAwait(false);
+                            response = outcome.Response;
+                            lastRequest = timeProvider.GetTimestamp();
+                            lastAuthorised = outcome.Authorised ? lastRequest : lastAuthorised;
+                            await SendAsync(stream, response, token).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            connection?.RequestEnded();
+                        }
+
+                        if (IsFailure(response, everAuthorised: lastAuthorised is not null) && ++failures >= limits.MaxFailedRequests)
                         {
                             logger.LogDebug("Closing connection from VM {VmId} after {Count} failed requests", caller.VmId, failures);
                             return;
@@ -145,7 +162,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         }
         catch (OperationCanceledException) when (connection is { IsEvicted: true })
         {
-            logger.LogDebug("Connection from VM {VmId} closed to make room for a new one: it never sent an authorised request", caller.VmId);
+            logger.LogDebug("Connection from VM {VmId} closed to make room for a new one: it had no recent authorised request", caller.VmId);
         }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or OperationCanceledException)
         {
@@ -164,9 +181,9 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         await NdjsonLineWriter.WriteLineAsync(stream, ProtocolCodec.Encode(response), timeout.Token).ConfigureAwait(false);
     }
 
-    private static bool IsFailure(AgentResponse response, bool authorised) =>
+    private static bool IsFailure(AgentResponse response, bool everAuthorised) =>
         response.Value is UnauthorizedResponse
-        || (!authorised && response.Value is ErrorResponse { Code: ErrorCode.PoolKeyUnavailable or ErrorCode.VhdRootUnavailable });
+        || (!everAuthorised && response.Value is ErrorResponse { Code: ErrorCode.PoolKeyUnavailable or ErrorCode.VhdRootUnavailable });
 
     private static bool IsBlank(ReadOnlySpan<byte> line) => line.Trim(" \t\r"u8).IsEmpty;
 }

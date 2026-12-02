@@ -6,19 +6,17 @@ namespace HyperVolume.Agent.Sockets;
 /// <summary>The connection may be served through <see cref="Connection"/>; dispose that when it closes.</summary>
 public sealed record ConnectionAdmitted(AdmittedConnection Connection);
 
-/// <summary>
-/// The connection was refused: the host-wide or the caller VM's connection limit is reached and every connection that
-/// could make room has already sent an authorised request.
-/// </summary>
+/// <summary>The connection was refused: a limit is reached and no open connection may be evicted to make room.</summary>
 public sealed record ConnectionRefused(string Reason);
 
 public union ConnectionAdmissionResult(ConnectionAdmitted, ConnectionRefused);
 
 /// <summary>
-/// One admitted connection's slot. <see cref="MarkAuthorised"/> once a request on it has passed authorisation: from
-/// then on it is never evicted. <see cref="Evicted"/> is cancelled when <see cref="ConnectionAdmission"/> closes it to
-/// make room (it had never been authorised). <see cref="Dispose"/> releases the slot; it is idempotent, and a no-op
-/// after an eviction (which already released it), so a slot can't be released twice or leak.
+/// One admitted connection's slot. The session reports each request (<see cref="RequestStarted"/> /
+/// <see cref="RequestEnded"/>: a connection with a request in flight is never evicted) and each request that passed the
+/// key check (<see cref="MarkAuthorised"/>). <see cref="Evicted"/> is cancelled when <see cref="ConnectionAdmission"/>
+/// closes it to make room. <see cref="Dispose"/> releases the slot; it is idempotent, and a no-op after an eviction (which
+/// already released it), so a slot can't be released twice or leak.
 /// </summary>
 public sealed class AdmittedConnection : IDisposable
 {
@@ -37,19 +35,29 @@ public sealed class AdmittedConnection : IDisposable
     /// <summary>Admission order (lower = older).</summary>
     internal long Sequence { get; }
 
-    /// <summary>Guarded by the owner's lock.</summary>
-    internal bool Authorised { get; set; }
+    // Guarded by the owner's lock.
+    internal long? LastAuthorisedAt { get; set; }
 
-    /// <summary>Guarded by the owner's lock: no longer counted (closed or evicted).</summary>
+    internal int InFlight { get; set; }
+
     internal bool Released { get; set; }
 
     /// <summary>Cancelled when the connection is evicted to make room for a new one.</summary>
     public CancellationToken Evicted => _evicted.Token;
 
-    public bool IsEvicted => _evicted.IsCancellationRequested;
+    /// <summary>Set (under the owner's lock) before <see cref="Evicted"/> is cancelled.</summary>
+    public bool IsEvicted { get; internal set; }
 
-    /// <summary>A request on this connection passed authorisation: it is never evicted from now on.</summary>
-    public void MarkAuthorised() => _owner.MarkAuthorised(this);
+    public void RequestStarted() => _owner.Update(this, c => c.InFlight++);
+
+    public void RequestEnded() => _owner.Update(this, c => c.InFlight--);
+
+    /// <summary>
+    /// A request on this connection passed the key check: it counts as authorised for
+    /// <see cref="ConnectionLimits.AuthorisationLapse"/>. False if the slot was already released (evicted): the request
+    /// must not run (R4-008).
+    /// </summary>
+    public bool MarkAuthorised() => _owner.MarkAuthorised(this);
 
     /// <summary>Called by the owner outside its lock, once the slot has been released.</summary>
     internal void SignalEvicted() => _evicted.Cancel();
@@ -58,34 +66,23 @@ public sealed class AdmittedConnection : IDisposable
 }
 
 /// <summary>
-/// Open-connection limits: <see cref="MaxConcurrentConnections"/> for the host, and
-/// <see cref="AgentOptions.MaxConnectionsPerVm"/> per caller VM ID, so one VM can't take every slot and deny service to
-/// the other VMs and pools on the host (R2-001).
-/// <para>
-/// A full limit <b>evicts</b> rather than refuses (R3-001): the VM ID is shared by every process on the node VM, so a
-/// keyless pod holding idle connections must not lock the node's own CSI pods out. When the caller VM's limit is
-/// reached, that VM's oldest connection that has never sent an authorised request is closed and the new one admitted;
-/// when the host-wide limit is reached, the oldest never-authorised connection of the VM holding the most of them is.
-/// A connection that has passed authorisation is never evicted; if every slot that could make room is authorised, the
-/// new connection is refused. Evictions and refusals are each logged at Warning at most once a minute per VM, with a
-/// count of the ones suppressed. Thread-safe.
-/// </para>
+/// Open-connection limits, so neither one VM nor keyless pods can take every slot and deny service to others (R2-001,
+/// R3-001). A connection counts as <b>authorised</b> only while its last request that passed the key check is less
+/// than <see cref="ConnectionLimits.AuthorisationLapse"/> old (<c>ping</c> doesn't count; R4-003: a revoked key or a
+/// ping-only connection stops being protected). Budgets: <see cref="MaxConcurrentConnections"/> per host,
+/// <see cref="AgentOptions.MaxConnectionsPerVm"/> per caller VM, of which at most <see cref="MaxUnauthorisedPerVm"/>
+/// not authorised. A full budget <b>evicts</b> rather than refuses: an idle (no request in flight, R4-001) connection
+/// that isn't authorised, never-authorised ones before lapsed ones; the caller VM's own first, and at the host limit
+/// from the VM holding the most such connections; oldest first. If none can be evicted the new connection is refused.
+/// Evictions and refusals are each logged at Warning at most once a minute per VM, with a suppressed count. Thread-safe.
 /// </summary>
-public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeProvider, ILogger<ConnectionAdmission> logger)
+public sealed class ConnectionAdmission(AgentOptions options, ConnectionLimits limits, TimeProvider timeProvider, ILogger<ConnectionAdmission> logger)
 {
     public const int MaxConcurrentConnections = 128;
 
-    /// <summary>One VM's open connections: the never-authorised ones in admission order, and a count of the rest.</summary>
-    private sealed class VmConnections
-    {
-        public LinkedList<AdmittedConnection> Unauthorised { get; } = new();
+    public const int MaxUnauthorisedPerVm = 4;
 
-        public int AuthorisedCount { get; set; }
-
-        public int Total => Unauthorised.Count + AuthorisedCount;
-    }
-
-    private readonly Dictionary<Guid, VmConnections> _open = [];
+    private readonly Dictionary<Guid, List<AdmittedConnection>> _open = [];
     private readonly VmLogThrottle _refusalLog = new(timeProvider);
     private readonly VmLogThrottle _evictionLog = new(timeProvider);
     private readonly Lock _lock = new();
@@ -99,16 +96,20 @@ public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeP
         string reason;
         lock (_lock)
         {
-            var perVm = _open.GetValueOrDefault(vmId)?.Total ?? 0;
-            if (perVm >= options.MaxConnectionsPerVm)
+            var now = timeProvider.GetTimestamp();
+            var mine = _open.GetValueOrDefault(vmId) ?? [];
+            var unauthorised = mine.Count(c => !IsAuthorised(c, now));
+            if (mine.Count >= options.MaxConnectionsPerVm || unauthorised >= MaxUnauthorisedPerVm)
             {
-                reason = $"{perVm} connections from this VM already open (limit {options.MaxConnectionsPerVm} per VM)";
-                victim = _open[vmId].Unauthorised.First?.Value;
+                reason = mine.Count >= options.MaxConnectionsPerVm
+                    ? $"{mine.Count} connections from this VM already open (limit {options.MaxConnectionsPerVm} per VM)"
+                    : $"{unauthorised} connections from this VM without a recent authorised request (limit {MaxUnauthorisedPerVm} per VM)";
+                victim = VictimLocked(mine, now);
             }
             else if (_total >= MaxConcurrentConnections)
             {
                 reason = $"{MaxConcurrentConnections} connections already open on this host";
-                victim = OldestUnauthorisedOfBusiestVm();
+                victim = VictimLocked(_open.Values.SelectMany(c => c), now);
             }
             else
             {
@@ -119,6 +120,7 @@ public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeP
             {
                 // The victim's slot is released here, under the lock; its own Dispose is then a no-op.
                 RemoveLocked(victim);
+                victim.IsEvicted = true;
                 admitted = AddLocked(vmId);
             }
         }
@@ -126,7 +128,13 @@ public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeP
         if (victim is not null && admitted is not null)
         {
             // Outside the lock: cancelling runs the session's callbacks synchronously.
-            LogEviction(victim, vmId, reason);
+            if (_evictionLog.ShouldLog(victim.VmId, out var evictions))
+            {
+                logger.LogWarning(
+                    "Closed an idle connection from VM {VmId} without a recent authorised request, to admit a new one from VM {AdmittedVmId} ({Reason}). {Suppressed} similar eviction(s) for this VM were not logged.",
+                    victim.VmId, vmId, reason, evictions);
+            }
+
             victim.SignalEvicted();
             return new ConnectionAdmitted(admitted);
         }
@@ -134,7 +142,7 @@ public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeP
         if (_refusalLog.ShouldLog(vmId, out var suppressed))
         {
             logger.LogWarning(
-                "Refused a connection from VM {VmId}: {Reason}, and every one of them has sent an authorised request. {Suppressed} similar refusal(s) for this VM were not logged.",
+                "Refused a connection from VM {VmId}: {Reason}, and none of them can be closed to make room (each is authorised or has a request in flight). {Suppressed} similar refusal(s) for this VM were not logged.",
                 vmId, reason, suppressed);
         }
 
@@ -146,7 +154,7 @@ public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeP
     {
         lock (_lock)
         {
-            return _open.GetValueOrDefault(vmId)?.Total ?? 0;
+            return _open.GetValueOrDefault(vmId)?.Count ?? 0;
         }
     }
 
@@ -162,19 +170,25 @@ public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeP
         }
     }
 
-    internal void MarkAuthorised(AdmittedConnection connection)
+    internal bool MarkAuthorised(AdmittedConnection connection)
     {
         lock (_lock)
         {
-            if (connection.Released || connection.Authorised)
+            if (connection.Released)
             {
-                return;
+                return false;
             }
 
-            var vm = _open[connection.VmId];
-            vm.Unauthorised.Remove(connection);
-            vm.AuthorisedCount++;
-            connection.Authorised = true;
+            connection.LastAuthorisedAt = timeProvider.GetTimestamp();
+            return true;
+        }
+    }
+
+    internal void Update(AdmittedConnection connection, Action<AdmittedConnection> change)
+    {
+        lock (_lock)
+        {
+            change(connection);
         }
     }
 
@@ -189,15 +203,30 @@ public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeP
         }
     }
 
+    private bool IsAuthorised(AdmittedConnection connection, long now) =>
+        connection.LastAuthorisedAt is { } at && timeProvider.GetElapsedTime(at, now) < limits.AuthorisationLapse;
+
+    /// <summary>
+    /// The connection to evict among <paramref name="candidates"/>: idle and not authorised; never-authorised before
+    /// lapsed; then from the VM holding the most never-authorised (for lapsed ones: the most) connections; then oldest.
+    /// </summary>
+    private AdmittedConnection? VictimLocked(IEnumerable<AdmittedConnection> candidates, long now) =>
+        candidates
+            .Where(c => c.InFlight == 0 && !IsAuthorised(c, now))
+            .OrderBy(c => c.LastAuthorisedAt is null ? 0 : 1)
+            .ThenByDescending(c => c.LastAuthorisedAt is null ? _open[c.VmId].Count(o => o.LastAuthorisedAt is null) : _open[c.VmId].Count)
+            .ThenBy(c => c.Sequence)
+            .FirstOrDefault();
+
     private AdmittedConnection AddLocked(Guid vmId)
     {
         if (!_open.TryGetValue(vmId, out var vm))
         {
-            _open[vmId] = vm = new VmConnections();
+            _open[vmId] = vm = [];
         }
 
         var connection = new AdmittedConnection(this, vmId, ++_sequence);
-        vm.Unauthorised.AddLast(connection);
+        vm.Add(connection);
         _total++;
         return connection;
     }
@@ -205,53 +234,12 @@ public sealed class ConnectionAdmission(AgentOptions options, TimeProvider timeP
     private void RemoveLocked(AdmittedConnection connection)
     {
         var vm = _open[connection.VmId];
-        if (connection.Authorised)
-        {
-            vm.AuthorisedCount--;
-        }
-        else
-        {
-            vm.Unauthorised.Remove(connection);
-        }
-
+        vm.Remove(connection);
         connection.Released = true;
         _total--;
-        if (vm.Total == 0)
+        if (vm.Count == 0)
         {
             _open.Remove(connection.VmId);
-        }
-    }
-
-    /// <summary>The VM with the most never-authorised connections (ties: the one whose oldest is oldest), its oldest one.</summary>
-    private AdmittedConnection? OldestUnauthorisedOfBusiestVm()
-    {
-        AdmittedConnection? best = null;
-        var bestCount = 0;
-        foreach (var vm in _open.Values)
-        {
-            if (vm.Unauthorised.First?.Value is not { } oldest)
-            {
-                continue;
-            }
-
-            var count = vm.Unauthorised.Count;
-            if (count > bestCount || (count == bestCount && oldest.Sequence < best!.Sequence))
-            {
-                best = oldest;
-                bestCount = count;
-            }
-        }
-
-        return best;
-    }
-
-    private void LogEviction(AdmittedConnection victim, Guid admitted, string reason)
-    {
-        if (_evictionLog.ShouldLog(victim.VmId, out var suppressed))
-        {
-            logger.LogWarning(
-                "Closed the oldest connection from VM {VmId} that never sent an authorised request, to admit a new one from VM {AdmittedVmId} ({Reason}). {Suppressed} similar eviction(s) for this VM were not logged.",
-                victim.VmId, admitted, reason, suppressed);
         }
     }
 }

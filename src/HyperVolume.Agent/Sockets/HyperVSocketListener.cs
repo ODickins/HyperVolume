@@ -9,7 +9,7 @@ namespace HyperVolume.Agent.Sockets;
 /// <summary>An accepted connection as the listener sees it: a socket in production, a fake in tests.</summary>
 internal interface IAcceptedClient : IDisposable
 {
-    /// <summary>The caller's VM ID from the socket's remote endpoint, or null when it isn't a Hyper-V endpoint.</summary>
+    /// <summary>The caller's VM ID from the socket's remote endpoint, or null when it isn't a Hyper-V endpoint (or can't be read).</summary>
     Guid? RemoteVmId { get; }
 
     Stream OpenStream();
@@ -29,8 +29,9 @@ internal sealed class SocketClient(Socket socket) : IAcceptedClient
             {
                 return socket.RemoteEndPoint is HyperVolumeSocketEndPoint remote ? remote.VmId : null;
             }
-            catch (SocketException)
+            catch (Exception ex) when (ex is SocketException or ArgumentException or ObjectDisposedException or InvalidOperationException)
             {
+                // A peer that reset already, or a malformed address: not a caller we can identify (R4-002).
                 return null;
             }
         }
@@ -43,9 +44,9 @@ internal sealed class SocketClient(Socket socket) : IAcceptedClient
 
 /// <summary>
 /// Listens on AF_HYPERV with the wildcard VM ID and serves each connection concurrently.
-/// If binding fails (Hyper-V off, service ID not registered) it logs and retries instead of exiting. Connections are
-/// admitted by <see cref="ConnectionAdmission"/> (host-wide and per-VM limits, evicting never-authorised connections to
-/// make room) before anything is read from them.
+/// If binding fails (Hyper-V off, service ID not registered) it logs and retries instead of exiting. A failure of one
+/// connection (its accept, its endpoint, its admission) never stops the listener (R4-002). Connections are admitted by
+/// <see cref="ConnectionAdmission"/> before anything is read from them.
 /// </summary>
 public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession session, ConnectionAdmission admission, ILogger<HyperVSocketListener> logger)
     : BackgroundService
@@ -53,8 +54,12 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
     private const int Backlog = 64;
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
 
+    /// <summary>Pause after consecutive failed accepts, so an error that persists can't spin the loop.</summary>
+    private static readonly TimeSpan AcceptFailureDelay = TimeSpan.FromMilliseconds(100);
+
     private readonly ConcurrentDictionary<long, Task> _connections = new();
     private readonly VmLogThrottle _unrecognisedLog = new(TimeProvider.System);
+    private readonly VmLogThrottle _acceptFailureLog = new(TimeProvider.System);
     private long _nextConnectionId;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -71,7 +76,7 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
                 listener.Listen(Backlog);
                 logger.LogInformation("Listening on Hyper-V socket port {Port} (service ID {ServiceId})", options.Port, serviceId);
                 lastError = null;
-                await AcceptLoopAsync(listener, stoppingToken).ConfigureAwait(false);
+                await AcceptLoopAsync(async ct => new SocketClient(await listener.AcceptAsync(ct).ConfigureAwait(false)), stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -106,12 +111,36 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
         await Task.WhenAll(_connections.Values).ConfigureAwait(false);
     }
 
-    private async Task AcceptLoopAsync(Socket listener, CancellationToken stoppingToken)
+    /// <summary>
+    /// Accepts until cancelled. A failed accept of one connection (a peer that reset while queued, no buffer space under a
+    /// flood) is logged (throttled) and skipped; only errors of the listening socket itself (closed, not listening) leave
+    /// the loop, so the listener is rebound. <b>Verify on a real host</b> what AF_HYPERV reports for a guest that
+    /// connects and resets at once, and under a connection flood.
+    /// </summary>
+    internal async Task AcceptLoopAsync(Func<CancellationToken, ValueTask<IAcceptedClient>> accept, CancellationToken stoppingToken)
     {
+        var failures = 0;
         while (true)
         {
-            var client = await listener.AcceptAsync(stoppingToken).ConfigureAwait(false);
-            Accept(new SocketClient(client), stoppingToken);
+            IAcceptedClient client;
+            try
+            {
+                client = await accept(stoppingToken).ConfigureAwait(false);
+                failures = 0;
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode is not (SocketError.OperationAborted or SocketError.Interrupted
+                or SocketError.NotSocket or SocketError.InvalidArgument or SocketError.Shutdown))
+            {
+                LogAcceptFailure("An incoming connection failed before it was accepted", ex);
+                if (++failures > 1)
+                {
+                    await Task.Delay(AcceptFailureDelay, stoppingToken).ConfigureAwait(false);
+                }
+
+                continue;
+            }
+
+            Accept(client, stoppingToken);
         }
     }
 
@@ -127,30 +156,59 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
     /// </summary>
     internal void Accept(IAcceptedClient client, CancellationToken stoppingToken)
     {
-        // Security invariant: the caller's identity comes from the socket, never from a message.
-        if (client.RemoteVmId is not { } vmId)
+        AdmittedConnection? slot = null;
+        long id = 0;
+        try
         {
-            if (_unrecognisedLog.ShouldLog(Guid.Empty, out var suppressed))
+            // Security invariant: the caller's identity comes from the socket, never from a message.
+            if (client.RemoteVmId is not { } vmId)
             {
-                logger.LogWarning("Refused a connection from an unrecognised endpoint. {Suppressed} similar refusal(s) were not logged.", suppressed);
+                if (_unrecognisedLog.ShouldLog(Guid.Empty, out var suppressed))
+                {
+                    logger.LogWarning("Refused a connection from an unrecognised endpoint. {Suppressed} similar refusal(s) were not logged.", suppressed);
+                }
+
+                client.Dispose();
+                return;
             }
 
-            client.Dispose();
-            return;
-        }
+            if (admission.TryAdmit(vmId).Value is not ConnectionAdmitted { Connection: var admitted })
+            {
+                client.Dispose();
+                return;
+            }
 
-        if (admission.TryAdmit(vmId).Value is not ConnectionAdmitted { Connection: var slot })
+            slot = admitted;
+
+            // R3-005: tracked before it starts, so its own removal (in ServeAsync's finally) always comes after the add; a
+            // connection that closed at once used to finish first and leave its completed task in the table for ever.
+            id = Interlocked.Increment(ref _nextConnectionId);
+            var serve = new Task<Task>(() => ServeAsync(id, client, vmId, admitted, stoppingToken));
+            _connections[id] = serve.Unwrap();
+            serve.Start(TaskScheduler.Default);
+        }
+        catch (Exception ex)
         {
-            client.Dispose();
-            return;
+            // R4-002: one connection's failure must never reach the accept loop.
+            LogAcceptFailure("Could not accept a connection", ex);
+            _connections.TryRemove(id, out _);
+            slot?.Dispose();
+            try
+            {
+                client.Dispose();
+            }
+            catch (Exception disposeError) when (disposeError is SocketException or ObjectDisposedException or IOException)
+            {
+            }
         }
+    }
 
-        // R3-005: tracked before it starts, so its own removal (in ServeAsync's finally) always comes after the add; a
-        // connection that closed at once used to finish first and leave its completed task in the table for ever.
-        var id = Interlocked.Increment(ref _nextConnectionId);
-        var serve = new Task<Task>(() => ServeAsync(id, client, vmId, slot, stoppingToken));
-        _connections[id] = serve.Unwrap();
-        serve.Start(TaskScheduler.Default);
+    private void LogAcceptFailure(string what, Exception ex)
+    {
+        if (_acceptFailureLog.ShouldLog(Guid.Empty, out var suppressed))
+        {
+            logger.LogWarning(ex, "{What}; the listener carries on. {Suppressed} similar failure(s) were not logged.", what, suppressed);
+        }
     }
 
     private async Task ServeAsync(long id, IAcceptedClient client, Guid vmId, AdmittedConnection slot, CancellationToken stoppingToken)

@@ -380,23 +380,39 @@ public sealed class ConnectionSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task AfterAnAuthorisedRequest_OnlyTheIdleTimeoutApplies()
+    public async Task AuthorisedRequests_KeepAConnectionOpen_PastTheUnauthenticatedLifetime()
     {
         var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10));
         await stream.NextReadAsync();
-        await SendThenAdvance(stream, clock, Handshake + "\n", TimeSpan.FromSeconds(5));
-        for (var i = 0; i < 6; i++)
+        for (var i = 0; i < 10; i++)
         {
-            await SendThenAdvance(stream, clock, "{\"type\":\"ping\"}\n", TimeSpan.FromSeconds(20)); // well past the 10 s lifetime
+            await SendThenAdvance(stream, clock, (i % 2 == 0 ? Handshake : "{\"type\":\"ping\"}") + "\n", TimeSpan.FromSeconds(20)); // authorised every 40 s
         }
 
         Assert.False(run.IsCompleted);
-        clock.Advance(TimeSpan.FromSeconds(10)); // 30 s since the last ping
+        clock.Advance(TimeSpan.FromSeconds(10)); // 30 s since the last request
 
         await run.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(7, stream.Lines().Count);
+        Assert.Equal(10, stream.Lines().Count);
         Assert.True(ClosedBecause("idle for"));
-        Assert.False(ClosedBecause("sent no authorised request within"));
+    }
+
+    [Fact]
+    public async Task AnAuthorisedConnection_KeptAliveOnlyByPings_IsClosedWhenItsAuthorisationLapses()
+    {
+        // R4-003: one authorised request, then a ping every 25 s, kept a connection (and its protection) for ever.
+        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10));
+        await stream.NextReadAsync();
+        await SendThenAdvance(stream, clock, Handshake + "\n", TimeSpan.FromSeconds(20));
+        await SendThenAdvance(stream, clock, "{\"type\":\"ping\"}\n", TimeSpan.FromSeconds(20));
+        await SendThenAdvance(stream, clock, "{\"type\":\"ping\"}\n", TimeSpan.FromSeconds(19));
+        Assert.False(run.IsCompleted);
+
+        clock.Advance(TimeSpan.FromSeconds(1)); // AuthorisationLapse (60 s) since the handshake
+
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(3, stream.Lines().Count);
+        Assert.True(ClosedBecause("sent no authorised request within"));
     }
 
     [Fact]

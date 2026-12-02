@@ -24,7 +24,8 @@ public sealed class AgentOptions
 
     /// <summary>
     /// Open connections one VM may hold at once (1..<see cref="Sockets.ConnectionAdmission.MaxConcurrentConnections"/>,
-    /// the host-wide limit), so one VM can't take every connection slot on the host.
+    /// the host-wide limit), so one VM can't take every connection slot on the host; at most
+    /// <see cref="Sockets.ConnectionAdmission.MaxUnauthorisedPerVm"/> of them without a recent authorised request.
     /// </summary>
     public int MaxConnectionsPerVm { get; set; } = DefaultMaxConnectionsPerVm;
 
