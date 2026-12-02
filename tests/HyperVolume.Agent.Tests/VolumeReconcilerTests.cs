@@ -609,11 +609,30 @@ public sealed class VolumeReconcilerTests : IDisposable
         Assert.Equal("pvc-mine", disk.Name);
         Assert.Equal(0, disk.ControllerNumber);
         Assert.Equal(4, disk.ControllerLocation);
+        Assert.Equal(FakeHyperVHost.ControllerVmbusIdFor(0), disk.ControllerVmbusId);
         Assert.True(VolumeFiles.PathsEqual(VolumeFiles.DiskPath(_root.Path, mine), disk.Path));
 
         var snapshot = _inventory.Current!.Volumes.Single(v => v.Key == mine);
-        Assert.Equal(me.Id, Assert.Single(snapshot.Attachments).VmId);
+        var attachment = Assert.Single(snapshot.Attachments);
+        Assert.Equal(me.Id, attachment.VmId);
+        Assert.Equal(FakeHyperVHost.ControllerVmbusIdFor(0), attachment.ControllerVmbusId);
         Assert.Equal(LeaseStatus.Held, snapshot.Lease.Status);
+    }
+
+    [Fact]
+    public async Task Inventory_DiskOnControllerWithoutVmbusId_StillAppears_WithNullId()
+    {
+        var volume = NewVolume(DefaultPool, "pvc-a");
+        var me = _hyperV.AddVm("node-1", VmState.Running, DiskFor(volume, 2) with { ControllerVmbusId = null });
+        await Cycle();
+
+        var attachment = Assert.Single(_inventory.Current!.Volumes.Single(v => v.Key == volume).Attachments);
+        Assert.Null(attachment.ControllerVmbusId);
+        Assert.Equal((0, 2), (attachment.ControllerNumber, attachment.ControllerLocation));
+
+        var disk = Assert.Single(Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(me.Id)).Value).AttachedDisks);
+        Assert.Null(disk.ControllerVmbusId);
+        Assert.Equal(2, disk.ControllerLocation);
     }
 
     [Fact]

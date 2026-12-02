@@ -14,8 +14,12 @@ public enum VmState
 /// <summary>WMI identities needed to remove a disk: the disk's and its drive's <c>InstanceID</c>.</summary>
 public sealed record DiskWmiReference(string DiskSettingInstanceId, string DriveSettingInstanceId);
 
-/// <summary>A virtual hard disk attached to a VM's SCSI controller.</summary>
-public sealed record AttachedVirtualDisk(string Path, int ControllerNumber, int ControllerLocation, DiskWmiReference Reference);
+/// <summary>A virtual hard disk attached to a VM's SCSI controller. In the guest, LUN = <see cref="ControllerLocation"/>.</summary>
+/// <param name="ControllerVmbusId">
+/// The controller's VMBus device ID as the guest sees it (see <see cref="ScsiControllerResolver"/>); null if Hyper-V
+/// didn't report a usable one.
+/// </param>
+public sealed record AttachedVirtualDisk(string Path, int ControllerNumber, int ControllerLocation, DiskWmiReference Reference, Guid? ControllerVmbusId = null);
 
 /// <param name="Notes">The VM's Notes (<c>Msvm_VirtualSystemSettingData.Notes</c>, lines joined with <c>\n</c>), or null.</param>
 public sealed record VirtualMachine(Guid Id, string Name, VmState State, ushort EnabledState, IReadOnlyList<AttachedVirtualDisk> Disks, string? Notes = null)

@@ -117,10 +117,12 @@ public static class AgentHost
         services.AddSingleton<IVhdRootState>(sp => sp.GetRequiredService<VhdRootMonitor>());
         services.AddHostedService(sp => sp.GetRequiredService<VhdRootMonitor>());
 
+        services.AddSingleton<ScsiControllerResolver>();
         services.AddSingleton<IHyperVHost, CimHyperVHost>();
         services.AddSingleton<ILeaseStore, LeaseStore>();
         services.AddSingleton<VolumeLocks>();
         services.AddSingleton<PoolLocks>();
+        services.AddSingleton<PoolQuotaLock>();
         services.AddSingleton<VmLocks>();
         services.AddSingleton<VirtualDiskSizeCache>();
         services.AddSingleton<PoolCatalog>();

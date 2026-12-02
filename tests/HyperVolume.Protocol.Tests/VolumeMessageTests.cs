@@ -60,12 +60,35 @@ public class VolumeMessageTests
             created);
     }
 
+    [Fact]
+    public void VolumeAttachedResponse_EncodesTheGuestLookupFields()
+    {
+        var json = Utf8(ProtocolCodec.Encode(new AgentResponse(new VolumeAttachedResponse
+        {
+            Pool = "_default", Name = "pvc-test-1", Path = "/r/_default/pvc-test-1.vhdx", ControllerNumber = 0, ControllerLocation = 2,
+            ControllerVmbusId = Guid.Parse("{39163581-238B-4DDC-BFF0-8769639443FE}"), VirtualSizeBytes = 1073741824, AlreadyAttached = false,
+        })));
+
+        Assert.Equal(
+            """{"type":"volumeAttached","protocolVersion":1,"pool":"_default","name":"pvc-test-1","path":"/r/_default/pvc-test-1.vhdx","controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","virtualSizeBytes":1073741824,"alreadyAttached":false}""",
+            json);
+    }
+
+    [Fact]
+    public void ControllerUnresolved_ErrorCode_Encodes()
+    {
+        var json = Utf8(ProtocolCodec.Encode(new AgentResponse(new ErrorResponse { Code = ErrorCode.ControllerUnresolved, Message = "m" })));
+
+        Assert.Contains("\"code\":\"controllerUnresolved\"", json, StringComparison.Ordinal);
+    }
+
     public static TheoryData<AgentResponse> Responses => new()
     {
         new AgentResponse(new VolumeResponse { Pool = "p", Name = "pvc-a", Path = "x", SizeBytes = 1, Resized = false }),
         new AgentResponse(new VolumeAttachedResponse
         {
-            Pool = "p", Name = "pvc-a", Path = "x", SizeBytes = 1, ControllerNumber = 0, ControllerLocation = 3, NewlyAttached = true,
+            Pool = "p", Name = "pvc-a", Path = "x", ControllerNumber = 0, ControllerLocation = 3,
+            ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), VirtualSizeBytes = 1, AlreadyAttached = true,
         }),
         new AgentResponse(new VolumeDetachedResponse { Pool = "p", Name = "pvc-a", WasAttached = true }),
         new AgentResponse(new VolumeDeletedResponse { Pool = "p", Name = "pvc-a", Deleted = false }),

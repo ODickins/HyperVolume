@@ -41,7 +41,7 @@ public sealed class VolumeRequestHandlerTests : IDisposable
         _rootState = new FakeRootState(_root.Path);
         _leases = new LeaseStore(_rootState, _leaseOptions, new HostIdentity(), _time, new ListLogger<LeaseStore>());
         _poolFolders = new PoolFolders(_rootState, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>());
-        _handler = new VolumeRequestHandler(_rootState, _inventory, _poolFolders, _hyperV, _leases, _volumeLocks, new PoolLocks(), new VmLocks(),
+        _handler = new VolumeRequestHandler(_rootState, _inventory, _poolFolders, _hyperV, _leases, _volumeLocks, new PoolLocks(), new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(),
             new VirtualDiskSizeCache(_hyperV), _time, new ListLogger<VolumeRequestHandler>());
         _vm = _hyperV.AddVm("node-1", VmState.Running);
         _hyperV.OtherDevices[_vm.Id] = [(0, 0)]; // OS disk
@@ -208,6 +208,69 @@ public sealed class VolumeRequestHandlerTests : IDisposable
         Assert.Equal(ErrorCode.HyperVError, ErrorCodeOf(await Create("pvc-a", GiB)));
     }
 
+    // ---- Cross-host quota lock ----
+
+    /// <summary>A second agent on another host: same CSV folder, Hyper-V and inventory, but its own in-process locks.</summary>
+    private VolumeRequestHandler OtherHost(TimeSpan quotaLockTimeout) => new(
+        _rootState, _inventory, _poolFolders, _hyperV, _leases, new VolumeLocks(), new PoolLocks(),
+        new PoolQuotaLock(new ListLogger<PoolQuotaLock>()) { Timeout = quotaLockTimeout }, new VmLocks(),
+        new VirtualDiskSizeCache(_hyperV), _time, new ListLogger<VolumeRequestHandler>());
+
+    [Fact]
+    public async Task TwoHosts_CreatingInTheSameQuotaPool_AreSerialised_AndCantOverAllocate()
+    {
+        var small = _hyperV.AddVm("small-1", VmState.Running);
+        await Inventory();
+        var otherHost = OtherHost(TimeSpan.FromMilliseconds(200));
+        AgentResponse? whileHeld = null;
+
+        // Host A is mid-create (holding the pool's quota lock); host B tries to create in the same pool.
+        _hyperV.DuringNextCreate = async () =>
+            whileHeld = await otherHost.CreateAsync(new CreateVolumeRequest { Name = "pvc-b", SizeBytes = 600 * MiB }, As(small), CancellationToken.None);
+        Assert.IsType<VolumeResponse>((await Create("pvc-a", 600 * MiB, small)).Value);
+
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(whileHeld!.Value));
+        Assert.False(File.Exists(Path.Combine(_root.Combine("small"), PoolQuotaLock.FileName)), "the lock file goes with the handle");
+
+        // B's retry counts A's disk.
+        var retry = await otherHost.CreateAsync(new CreateVolumeRequest { Name = "pvc-b", SizeBytes = 600 * MiB }, As(small), CancellationToken.None);
+        Assert.Equal(ErrorCode.QuotaExceeded, ErrorCodeOf(retry));
+        Assert.Single(_hyperV.Created);
+    }
+
+    [Fact]
+    public async Task PoolWithoutQuota_TakesNoQuotaLock()
+    {
+        await Inventory();
+        var otherHost = OtherHost(TimeSpan.FromMilliseconds(200));
+        AgentResponse? concurrent = null;
+
+        _hyperV.DuringNextCreate = async () =>
+            concurrent = await otherHost.CreateAsync(new CreateVolumeRequest { Name = "pvc-b", SizeBytes = GiB }, As(_vm), CancellationToken.None);
+        await Create("pvc-a", GiB);
+
+        Assert.IsType<VolumeResponse>(concurrent!.Value.Value);
+        Assert.Equal(2, _hyperV.Created.Count);
+    }
+
+    [Fact]
+    public async Task QuotaLock_HeldElsewhere_MakesResizeNotReady()
+    {
+        var small = _hyperV.AddVm("small-1", VmState.Running);
+        await Inventory();
+        await Create("pvc-a", 100 * MiB, small);
+        var quickHost = OtherHost(TimeSpan.FromMilliseconds(100));
+
+        using (File.Open(Path.Combine(_root.Combine("small"), PoolQuotaLock.FileName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            var busy = await quickHost.ResizeAsync(new ResizeVolumeRequest { Name = "pvc-a", SizeBytes = 200 * MiB }, As(small), CancellationToken.None);
+            Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(busy));
+        }
+
+        Assert.Empty(_hyperV.Resized);
+        Assert.IsType<VolumeResponse>((await quickHost.ResizeAsync(new ResizeVolumeRequest { Name = "pvc-a", SizeBytes = 200 * MiB }, As(small), CancellationToken.None)).Value);
+    }
+
     // ---- attachVolume ----
 
     [Fact]
@@ -219,13 +282,65 @@ public sealed class VolumeRequestHandlerTests : IDisposable
         var first = Assert.IsType<VolumeAttachedResponse>((await Attach("pvc-a")).Value);
         var again = Assert.IsType<VolumeAttachedResponse>((await Attach("pvc-a")).Value);
 
-        Assert.True(first.NewlyAttached);
-        Assert.False(again.NewlyAttached);
+        Assert.False(first.AlreadyAttached);
+        Assert.True(again.AlreadyAttached);
         Assert.Equal((0, 1), (first.ControllerNumber, first.ControllerLocation)); // 0:0 is the OS disk
-        Assert.Equal((0, 1), (again.ControllerNumber, again.ControllerLocation));
-        Assert.Equal(GiB, first.SizeBytes);
+        Assert.Equal(first with { AlreadyAttached = true }, again); // same placement, same everything
+        Assert.Equal(FakeHyperVHost.ControllerVmbusIdFor(0), first.ControllerVmbusId);
+        Assert.Equal(GiB, first.VirtualSizeBytes);
         Assert.Single(_hyperV.Attached);
         Assert.Equal(_vm.Id, Assert.IsType<LeaseFound>((await LeaseOf("pvc-a")).Value).Lease.OwnerVmId);
+    }
+
+    [Fact]
+    public async Task Attach_ReportsWhatHyperVListsAfterwards_NotWhatTheAttachCallReturned()
+    {
+        await Inventory();
+        await Create("pvc-a", 2 * GiB);
+        _hyperV.MisreportAttach = d => d with { ControllerNumber = 3, ControllerLocation = 63, ControllerVmbusId = Guid.NewGuid() };
+        var queriesBefore = _hyperV.VmQueries;
+
+        var attached = Assert.IsType<VolumeAttachedResponse>((await Attach("pvc-a")).Value);
+
+        var listed = Assert.Single(_hyperV.Get(_vm.Id).Disks);
+        Assert.Equal((listed.ControllerNumber, listed.ControllerLocation, listed.ControllerVmbusId),
+            (attached.ControllerNumber, attached.ControllerLocation, (Guid?)attached.ControllerVmbusId));
+        Assert.Equal((0, 1), (attached.ControllerNumber, attached.ControllerLocation));
+        Assert.Equal(2 * GiB, attached.VirtualSizeBytes);
+        Assert.Equal(("_default", "pvc-a", DiskPath("pvc-a")), (attached.Pool, attached.Name, attached.Path));
+        Assert.Equal(queriesBefore + 2, _hyperV.VmQueries); // before the attach, and the read-back after it
+    }
+
+    [Fact]
+    public async Task Attach_ControllerUnresolvable_IsAnError_DiskStaysAttached_AndLeaseIsHeld()
+    {
+        await Inventory();
+        await Create("pvc-a", GiB);
+        _hyperV.UnresolvableControllers.Add(0);
+
+        Assert.Equal(ErrorCode.ControllerUnresolved, ErrorCodeOf(await Attach("pvc-a")));
+
+        Assert.Contains(_hyperV.Get(_vm.Id).Disks, d => VolumeFiles.PathsEqual(d.Path, DiskPath("pvc-a")));
+        Assert.Empty(_hyperV.Removed);
+        Assert.Equal(_vm.Id, Assert.IsType<LeaseFound>((await LeaseOf("pvc-a")).Value).Lease.OwnerVmId);
+
+        // A retry finds it already attached; still an error while the ID can't be read, and still nothing undone.
+        Assert.Equal(ErrorCode.ControllerUnresolved, ErrorCodeOf(await Attach("pvc-a")));
+        Assert.Single(_hyperV.Attached);
+        Assert.IsType<LeaseFound>((await LeaseOf("pvc-a")).Value);
+    }
+
+    [Fact]
+    public async Task Attach_VirtualSizeUnreadableAfterAttach_IsHyperVError_DiskStaysAttached()
+    {
+        await Inventory();
+        await Create("pvc-a", GiB);
+        _hyperV.SizeErrors.Add(DiskPath("pvc-a"));
+
+        Assert.Equal(ErrorCode.HyperVError, ErrorCodeOf(await Attach("pvc-a")));
+
+        Assert.Single(_hyperV.Get(_vm.Id).Disks);
+        Assert.IsType<LeaseFound>((await LeaseOf("pvc-a")).Value);
     }
 
     [Fact]

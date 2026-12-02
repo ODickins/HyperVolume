@@ -58,7 +58,7 @@ public class ConnectionSessionTests
         var handshake = new HandshakeHandler(root, new VolumeInventory(), folders, new HostIdentity());
         var hyperV = new FakeHyperVHost();
         var leases = new LeaseStore(root, new LeasesOptions(), new HostIdentity(), TimeProvider.System, new ListLogger<LeaseStore>());
-        var volumes = new VolumeRequestHandler(root, new VolumeInventory(), folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new VmLocks(),
+        var volumes = new VolumeRequestHandler(root, new VolumeInventory(), folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(),
             new VirtualDiskSizeCache(hyperV), TimeProvider.System, new ListLogger<VolumeRequestHandler>());
         var dispatcher = new RequestDispatcher(handshake, volumes, new ListLogger<RequestDispatcher>());
         return new ConnectionSession(dispatcher, limits ?? ConnectionLimits.Default, new ListLogger<ConnectionSession>());

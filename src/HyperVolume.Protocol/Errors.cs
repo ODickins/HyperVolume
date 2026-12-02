@@ -61,6 +61,13 @@ public enum ErrorCode
     /// <summary>A Hyper-V operation failed; the message has the details.</summary>
     [JsonStringEnumMemberName("hyperVError")]
     HyperVError,
+
+    /// <summary>
+    /// The disk is attached, but its SCSI controller's VMBus ID couldn't be read, so the guest can't safely find it.
+    /// The disk stays attached and the lease held; retry the attach, or detach.
+    /// </summary>
+    [JsonStringEnumMemberName("controllerUnresolved")]
+    ControllerUnresolved,
 }
 
 /// <summary>A message that could not be decoded or processed.</summary>

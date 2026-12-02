@@ -131,13 +131,9 @@ public sealed partial class CimHyperVHost
             return new HyperVError($"VM {vmId} not found on this host");
         }
 
-        // Same controller order as QueryMachines, so controller numbers match the inventory.
-        var controllers = QueryAllocations(session, RasdClass, ScsiControllerSubType)
-            .Where(c => OwningVmId(c) == vmId)
-            .OrderBy(c => int.TryParse(GetString(c, "Address"), out var address) ? address : int.MaxValue)
-            .ThenBy(c => GetString(c, "InstanceID"), StringComparer.OrdinalIgnoreCase)
-            .Select(c => GetString(c, "InstanceID") ?? "")
-            .ToList();
+        // Same resolver as QueryMachines, so controller numbers match the inventory.
+        var vmControllers = QueryControllers(session).ForVm(vmId);
+        var controllers = vmControllers.Select(c => c.InstanceId).ToList();
 
         // Everything that takes a slot: disk drives (with or without media), DVD drives, anything else on the controller.
         var occupied = session.QueryInstances(Namespace, Wql, $"SELECT * FROM {RasdClass} WHERE InstanceID LIKE 'Microsoft:{vmId}%'")
@@ -184,7 +180,9 @@ public sealed partial class CimHyperVHost
         }
 
         logger.LogDebug("Attached {Path} to VM {VmId} at SCSI {Controller}:{Location}", path, vmId, slot.ControllerNumber, slot.Location);
-        return new AttachedVirtualDisk(VolumeFiles.NormalisePath(path) ?? path, slot.ControllerNumber, slot.Location, new DiskWmiReference(diskId, driveId));
+        // Callers must not trust this for the guest: they read the placement back with GetVirtualMachinesAsync.
+        return new AttachedVirtualDisk(VolumeFiles.NormalisePath(path) ?? path, slot.ControllerNumber, slot.Location,
+            new DiskWmiReference(diskId, driveId), vmControllers[slot.ControllerNumber].VmbusId);
     }
 
     /// <summary>Lowest free location on the first controller that has one. <paramref name="controllers"/> are InstanceIDs in controller order.</summary>

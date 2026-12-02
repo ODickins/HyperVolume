@@ -7,7 +7,7 @@ namespace HyperVolume.Agent.HyperV;
 /// <see cref="IHyperVHost"/> over the Hyper-V WMI provider (<c>root\virtualization\v2</c>) using
 /// Microsoft.Management.Infrastructure (CIM) against the local machine.
 /// </summary>
-public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger) : IHyperVHost
+public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiControllerResolver controllerResolver) : IHyperVHost
 {
     private const string Namespace = @"root\virtualization\v2";
     private const string Wql = "WQL";
@@ -77,7 +77,12 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger) : IHype
             }
         }, cancellationToken);
 
-    private static List<VirtualMachine> QueryMachines(CimSession session)
+    /// <summary>Every VM's SCSI controllers, numbered and with their VMBus IDs, via the shared resolver.</summary>
+    private ScsiControllerIndex QueryControllers(CimSession session) =>
+        controllerResolver.Index(QueryAllocations(session, "Msvm_ResourceAllocationSettingData", ScsiControllerSubType)
+            .Select(c => new ScsiControllerSetting(GetString(c, "InstanceID") ?? "", GetString(c, "Address"), GetStringArray(c, "VirtualSystemIdentifiers"))));
+
+    private List<VirtualMachine> QueryMachines(CimSession session)
     {
         // Exact class match excludes Msvm_PlannedComputerSystem (incoming live migration). The host itself is also
         // an Msvm_ComputerSystem, but its Name is the host name rather than a GUID.
@@ -98,22 +103,12 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger) : IHype
             }
         }
 
-        var controllers = QueryAllocations(session, "Msvm_ResourceAllocationSettingData", ScsiControllerSubType);
+        // Settings for checkpoints share these classes; their InstanceIDs start with the checkpoint's ID, not a VM's,
+        // so grouping by VM ID (in the index) drops them.
+        var controllers = QueryControllers(session);
         var drives = QueryAllocations(session, "Msvm_ResourceAllocationSettingData", DiskDriveSubType)
             .ToDictionary(d => GetString(d, "InstanceID") ?? "", StringComparer.OrdinalIgnoreCase);
         var disks = QueryAllocations(session, "Msvm_StorageAllocationSettingData", VirtualHardDiskSubType);
-
-        // Settings for checkpoints share these classes; their InstanceIDs start with the checkpoint's ID, not a VM's,
-        // so grouping by VM ID drops them.
-        var controllerNumbers = controllers
-            .Select(c => (VmId: OwningVmId(c), InstanceId: GetString(c, "InstanceID") ?? "", Address: GetString(c, "Address")))
-            .Where(c => c.VmId != Guid.Empty)
-            .GroupBy(c => c.VmId)
-            .SelectMany(group => group
-                .OrderBy(c => int.TryParse(c.Address, out var address) ? address : int.MaxValue)
-                .ThenBy(c => c.InstanceId, StringComparer.OrdinalIgnoreCase)
-                .Select((c, index) => (c.InstanceId, Number: index)))
-            .ToDictionary(c => c.InstanceId, c => c.Number, StringComparer.OrdinalIgnoreCase);
 
         var disksByVm = new Dictionary<Guid, List<AttachedVirtualDisk>>();
         foreach (var disk in disks)
@@ -126,9 +121,8 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger) : IHype
                 continue;
             }
 
-            var controllerId = ParentInstanceId(drive);
-            if (controllerId is null || !controllerNumbers.TryGetValue(controllerId, out var controllerNumber)
-                || !int.TryParse(GetString(drive, "AddressOnParent"), out var location))
+            var controller = controllers.Resolve(driveId, ParentInstanceId(drive));
+            if (controller is null || !int.TryParse(GetString(drive, "AddressOnParent"), out var location))
             {
                 continue; // Not on a SCSI controller (e.g. IDE on Gen 1), so not ours to manage.
             }
@@ -139,7 +133,8 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger) : IHype
                 disksByVm[vmId] = list = [];
             }
 
-            list.Add(new AttachedVirtualDisk(VolumeFiles.NormalisePath(path) ?? path, controllerNumber, location, reference));
+            // A null VMBus ID was already logged (once) by the resolver; the disk is still reported.
+            list.Add(new AttachedVirtualDisk(VolumeFiles.NormalisePath(path) ?? path, controller.Number, location, reference, controller.VmbusId));
         }
 
         return machines
@@ -294,19 +289,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger) : IHype
         session.QueryInstances(Namespace, Wql, query).FirstOrDefault();
 
     /// <summary>RASD/SASD InstanceIDs look like <c>Microsoft:{vm or checkpoint guid}\{device}\...</c>.</summary>
-    private static Guid OwningVmId(CimInstance setting)
-    {
-        var instanceId = GetString(setting, "InstanceID");
-        const string prefix = "Microsoft:";
-        if (instanceId is null || !instanceId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-        {
-            return Guid.Empty;
-        }
-
-        var rest = instanceId.AsSpan(prefix.Length);
-        var end = rest.IndexOf('\\');
-        return Guid.TryParse(end < 0 ? rest : rest[..end], out var id) ? id : Guid.Empty;
-    }
+    private static Guid OwningVmId(CimInstance setting) => ScsiControllerResolver.OwningVmId(GetString(setting, "InstanceID"));
 
     /// <summary>
     /// <c>Parent</c> is a WMI object path such as

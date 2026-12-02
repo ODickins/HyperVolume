@@ -2,8 +2,12 @@ using System.Text.Json.Serialization;
 
 namespace HyperVolume.Protocol;
 
-/// <summary>A managed VHDX currently attached to the calling VM. <see cref="Name"/> is the CSI volume name (= PV name).</summary>
-public sealed record AttachedDisk(string Pool, string Name, string Path, int ControllerNumber, int ControllerLocation);
+/// <summary>
+/// A managed VHDX currently attached to the calling VM. <see cref="Name"/> is the CSI volume name (= PV name).
+/// <see cref="ControllerVmbusId"/> is the SCSI controller's VMBus device ID as the guest sees it
+/// (<c>/sys/bus/vmbus/devices/&lt;id&gt;</c>); null if the agent couldn't read it. In the guest, LUN = <see cref="ControllerLocation"/>.
+/// </summary>
+public sealed record AttachedDisk(string Pool, string Name, string Path, int ControllerNumber, int ControllerLocation, Guid? ControllerVmbusId);
 
 /// <summary>
 /// The pool the calling VM belongs to. <see cref="Name"/> is the pool's folder name under the VHDX root

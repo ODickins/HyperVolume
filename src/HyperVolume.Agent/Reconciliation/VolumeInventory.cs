@@ -41,7 +41,7 @@ public sealed record LeaseSnapshot(LeaseStatus Status, Guid? OwnerVmId, string? 
 }
 
 /// <summary>A managed disk attached to a VM on this host.</summary>
-public sealed record VolumeAttachment(Guid VmId, string VmName, VmState VmState, string Path, int ControllerNumber, int ControllerLocation);
+public sealed record VolumeAttachment(Guid VmId, string VmName, VmState VmState, string Path, int ControllerNumber, int ControllerLocation, Guid? ControllerVmbusId);
 
 /// <param name="FileSizeBytes">Actual size of the VHDX file; null if there is no file.</param>
 /// <param name="VirtualSizeBytes">Virtual (maximum) size; null if there is no file or it couldn't be read.</param>

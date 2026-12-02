@@ -50,7 +50,7 @@ public sealed class HandshakeHandler(IVhdRootState vhdRoot, IVolumeInventory inv
                 // Only the caller's own disks, and only from its own pool.
                 var disks = snapshot.AttachedTo(caller.VmId)
                     .Where(x => x.Volume.Pool == pool.Name)
-                    .Select(x => new AttachedDisk(x.Volume.Pool, x.Volume.Name, x.Attachment.Path, x.Attachment.ControllerNumber, x.Attachment.ControllerLocation))
+                    .Select(x => new AttachedDisk(x.Volume.Pool, x.Volume.Name, x.Attachment.Path, x.Attachment.ControllerNumber, x.Attachment.ControllerLocation, x.Attachment.ControllerVmbusId))
                     .OrderBy(d => d.ControllerNumber)
                     .ThenBy(d => d.ControllerLocation)
                     .ToList();

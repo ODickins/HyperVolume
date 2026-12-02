@@ -665,7 +665,7 @@ public sealed class VolumeReconciler(
         context.DiskFile is { } file ? SafeLength(file) : null,
         context.VirtualSizeBytes,
         context.Attachments
-            .Select(a => new VolumeAttachment(a.Vm.Id, a.Vm.Name, a.Vm.State, a.Disk.Path, a.Disk.ControllerNumber, a.Disk.ControllerLocation))
+            .Select(a => new VolumeAttachment(a.Vm.Id, a.Vm.Name, a.Vm.State, a.Disk.Path, a.Disk.ControllerNumber, a.Disk.ControllerLocation, a.Disk.ControllerVmbusId))
             .ToList(),
         LeaseSnapshot.From(lease, timeProvider.GetUtcNow()));
 

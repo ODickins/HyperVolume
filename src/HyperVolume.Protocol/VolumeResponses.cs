@@ -31,7 +31,11 @@ public sealed record VolumeResponse
     public bool? Resized { get; init; }
 }
 
-/// <summary>Reply to <see cref="AttachVolumeRequest"/>: where the disk sits on the calling VM. In the guest, LUN = <see cref="ControllerLocation"/>.</summary>
+/// <summary>
+/// Reply to <see cref="AttachVolumeRequest"/>: where the disk sits on the calling VM, read back from Hyper-V after the
+/// attach. In the guest the controller is <c>/sys/bus/vmbus/devices/&lt;ControllerVmbusId&gt;</c>, the LUN is
+/// <see cref="ControllerLocation"/>, and the block device must be <see cref="VirtualSizeBytes"/> long.
+/// </summary>
 public sealed record VolumeAttachedResponse
 {
     public const string TypeName = "volumeAttached";
@@ -48,14 +52,20 @@ public sealed record VolumeAttachedResponse
 
     public required string Path { get; init; }
 
-    public required long SizeBytes { get; init; }
-
+    /// <summary>Index of the SCSI controller in the VM (host-side numbering; not visible in the guest).</summary>
     public required int ControllerNumber { get; init; }
 
+    /// <summary>Location on the controller = SCSI LUN in the guest.</summary>
     public required int ControllerLocation { get; init; }
 
-    /// <summary>False if the disk was already attached to the caller.</summary>
-    public required bool NewlyAttached { get; init; }
+    /// <summary>The controller's VMBus device ID (its <c>VirtualSystemIdentifiers</c>), as the guest sees it.</summary>
+    public required Guid ControllerVmbusId { get; init; }
+
+    /// <summary>The VHDX's virtual size: the size of the block device in the guest.</summary>
+    public required long VirtualSizeBytes { get; init; }
+
+    /// <summary>True if the disk was already attached to the caller (an idempotent no-op).</summary>
+    public required bool AlreadyAttached { get; init; }
 }
 
 /// <summary>Reply to <see cref="DetachVolumeRequest"/>.</summary>

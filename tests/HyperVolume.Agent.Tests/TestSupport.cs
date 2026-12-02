@@ -75,15 +75,27 @@ public sealed class FakeHyperVHost : IHyperVHost
     }
 
     public static AttachedVirtualDisk Disk(string path, int controller = 0, int location = 1) =>
-        new(path, controller, location, new DiskWmiReference($"disk-{location}", $"drive-{location}"));
+        new(path, controller, location, new DiskWmiReference($"disk-{location}", $"drive-{location}"), ControllerVmbusIdFor(controller));
+
+    /// <summary>The VMBus ID the fake gives SCSI controller <paramref name="controller"/> (same on every VM).</summary>
+    public static Guid ControllerVmbusIdFor(int controller) => new($"39163581-238b-4ddc-bff0-{controller:x12}");
+
+    /// <summary>Controllers whose VMBus ID Hyper-V doesn't report: disks attached there get a null ID.</summary>
+    public HashSet<int> UnresolvableControllers { get; } = [];
+
+    /// <summary>Changes what AttachDiskAsync returns (not what the VM listing shows), to prove callers read back.</summary>
+    public Func<AttachedVirtualDisk, AttachedVirtualDisk>? MisreportAttach { get; set; }
 
     public VirtualMachine Get(Guid vmId) => _vms.Single(v => v.Id == vmId);
 
     /// <summary>One-shot: runs after the next VM listing is taken (so that listing is stale), then clears itself.</summary>
     public Func<Task>? AfterNextVmQuery { get; set; }
 
+    public int VmQueries { get; private set; }
+
     public async Task<VirtualMachineQueryResult> GetVirtualMachinesAsync(CancellationToken cancellationToken)
     {
+        VmQueries++;
         VirtualMachineQueryResult result = QueryError is { } error ? new HyperVError(error) : new VirtualMachineList([.. _vms]);
         if (AfterNextVmQuery is { } hook)
         {
@@ -127,18 +139,27 @@ public sealed class FakeHyperVHost : IHyperVHost
     /// <summary>Slots taken by something that isn't a managed disk (OS disk, DVD drive), per VM.</summary>
     public Dictionary<Guid, List<(int Controller, int Location)>> OtherDevices { get; } = [];
 
+    /// <summary>One-shot: runs while the next create is in progress (before the file exists), then clears itself.</summary>
+    public Func<Task>? DuringNextCreate { get; set; }
+
     /// <summary>Writes an empty file (so File.Exists works) and records its virtual size.</summary>
-    public Task<DiskCreateResult> CreateVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken)
+    public async Task<DiskCreateResult> CreateVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken)
     {
         if (CreateError is { } error)
         {
-            return Task.FromResult<DiskCreateResult>(new HyperVError(error));
+            return new HyperVError(error);
+        }
+
+        if (DuringNextCreate is { } hook)
+        {
+            DuringNextCreate = null;
+            await hook();
         }
 
         File.WriteAllText(path, "");
         VirtualSizes[path] = sizeBytes;
         Created.Add((path, sizeBytes));
-        return Task.FromResult<DiskCreateResult>(new VirtualDiskCreated(path, sizeBytes));
+        return new VirtualDiskCreated(path, sizeBytes);
     }
 
     public Task<DiskAttachResult> AttachDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
@@ -160,9 +181,14 @@ public sealed class FakeHyperVHost : IHyperVHost
                 if (!occupied.Contains((controller, location)))
                 {
                     var disk = Disk(path, controller, location);
+                    if (UnresolvableControllers.Contains(controller))
+                    {
+                        disk = disk with { ControllerVmbusId = null };
+                    }
+
                     _vms[index] = vm with { Disks = [.. vm.Disks, disk] };
                     Attached.Add((vmId, disk));
-                    return Task.FromResult<DiskAttachResult>(disk);
+                    return Task.FromResult<DiskAttachResult>(MisreportAttach is { } misreport ? misreport(disk) : disk);
                 }
             }
         }

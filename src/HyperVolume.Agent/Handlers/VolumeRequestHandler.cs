@@ -22,6 +22,7 @@ public sealed class VolumeRequestHandler(
     ILeaseStore leases,
     VolumeLocks volumeLocks,
     PoolLocks poolLocks,
+    PoolQuotaLock poolQuotaLock,
     VmLocks vmLocks,
     VirtualDiskSizeCache sizes,
     TimeProvider timeProvider,
@@ -43,6 +44,10 @@ public sealed class VolumeRequestHandler(
 
     private union MachineLookup(HostMachines, ErrorResponse);
 
+    private sealed record NoQuotaLock;
+
+    private union QuotaLockResult(IDisposable, NoQuotaLock, ErrorResponse);
+
     public async Task<AgentResponse> CreateAsync(CreateVolumeRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -59,6 +64,15 @@ public sealed class VolumeRequestHandler(
 
         using var volumeLock = await volumeLocks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
         using var poolLock = await poolLocks.AcquireAsync(target.Pool.Name, cancellationToken).ConfigureAwait(false);
+
+        // Quota pools: hold the cross-host lock from the existence check to the end of the create.
+        var quotaLock = await LockQuotaAsync(target, cancellationToken).ConfigureAwait(false);
+        if (quotaLock.Value is ErrorResponse busy)
+        {
+            return busy;
+        }
+
+        using var quotaHandle = quotaLock.Value as IDisposable;
 
         if (File.Exists(target.DiskPath))
         {
@@ -149,7 +163,8 @@ public sealed class VolumeRequestHandler(
 
         if (existing is not null)
         {
-            return await AttachedAsync(target, existing, newlyAttached: false, cancellationToken).ConfigureAwait(false);
+            // Already there: the listing above is fresh from Hyper-V, so report from it.
+            return await AttachedAsync(target, me, existing, alreadyAttached: true, cancellationToken).ConfigureAwait(false);
         }
 
         DiskAttachResult result;
@@ -163,7 +178,7 @@ public sealed class VolumeRequestHandler(
             case AttachedVirtualDisk disk:
                 logger.LogInformation("Attached volume {Volume} to VM {VmName} ({VmId}) at SCSI {Controller}:{Location}",
                     target.Key, me.Name, me.Id, disk.ControllerNumber, disk.ControllerLocation);
-                return await AttachedAsync(target, disk, newlyAttached: true, cancellationToken).ConfigureAwait(false);
+                return await ReadBackAttachedAsync(target, me, caller, cancellationToken).ConfigureAwait(false);
 
             case NoFreeScsiSlot noSlot:
                 await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
@@ -289,6 +304,13 @@ public sealed class VolumeRequestHandler(
         }
 
         using var poolLock = await poolLocks.AcquireAsync(target.Pool.Name, cancellationToken).ConfigureAwait(false);
+        var quotaLock = await LockQuotaAsync(target, cancellationToken).ConfigureAwait(false);
+        if (quotaLock.Value is ErrorResponse busy)
+        {
+            return busy;
+        }
+
+        using var quotaHandle = quotaLock.Value as IDisposable;
         if (await CheckQuotaAsync(target, size - current.VirtualSizeBytes, cancellationToken).ConfigureAwait(false) is { } quotaError)
         {
             return quotaError;
@@ -430,6 +452,25 @@ public sealed class VolumeRequestHandler(
         }
     }
 
+    /// <summary>
+    /// The cross-host <see cref="PoolQuotaLock"/> for pools with a quota (no quota: nothing to protect, no lock, no I/O).
+    /// Returns the handle to dispose (null when not needed) or a <c>notReady</c> error when another host holds it.
+    /// </summary>
+    private async Task<QuotaLockResult> LockQuotaAsync(Target target, CancellationToken cancellationToken)
+    {
+        if (target.Pool.QuotaGB is null)
+        {
+            return new NoQuotaLock();
+        }
+
+        return (await poolQuotaLock.AcquireAsync(target.PoolPath, cancellationToken).ConfigureAwait(false)).Value switch
+        {
+            PoolQuotaLockHeld held => new QuotaLockResult(held.Handle),
+            PoolQuotaLockBusy busy => Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}': {busy.Reason}."),
+            _ => Error(ErrorCode.InternalError, "Unexpected quota lock result."),
+        };
+    }
+
     /// <summary>Quota check against the pool's live usage (every valid VHDX in the folder now), not the last snapshot.</summary>
     private async Task<ErrorResponse?> CheckQuotaAsync(Target target, long additionalBytes, CancellationToken cancellationToken)
     {
@@ -481,20 +522,58 @@ public sealed class VolumeRequestHandler(
         }
     }
 
-    private async Task<AgentResponse> AttachedAsync(Target target, AttachedVirtualDisk disk, bool newlyAttached, CancellationToken cancellationToken)
+    /// <summary>
+    /// After a successful attach: list the VMs again and take the disk's placement from that listing (the same code
+    /// path as the inventory), never from the attach call. The disk stays attached and the lease held whatever happens.
+    /// </summary>
+    private async Task<AgentResponse> ReadBackAttachedAsync(Target target, VirtualMachine me, CallerContext caller, CancellationToken cancellationToken)
     {
-        var size = (await hyperV.GetVirtualDiskSizeAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value is VirtualDiskSize known
-            ? known.VirtualSizeBytes
-            : 0;
+        var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
+        if (lookup.Value is not HostMachines { Me: var now })
+        {
+            var error = ErrorOf(lookup);
+            return error with { Message = $"Volume {target.Key} was attached, but reading it back failed: {error.Message} The disk stays attached; retry the attach." };
+        }
+
+        if (now.Disks.FirstOrDefault(d => VolumeFiles.PathsEqual(d.Path, target.DiskPath)) is not { } disk)
+        {
+            logger.LogError("Attached volume {Volume} to VM {VmName} ({VmId}), but Hyper-V doesn't list it on the VM afterwards", target.Key, me.Name, me.Id);
+            return Error(ErrorCode.HyperVError, $"Volume {target.Key} was attached, but Hyper-V doesn't list it on the VM afterwards; retry the attach.");
+        }
+
+        return await AttachedAsync(target, me, disk, alreadyAttached: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The attach response from a disk as Hyper-V lists it. Without a controller VMBus ID or a virtual size the guest
+    /// can't identify the disk safely, so that's an error (the disk stays attached and the lease held), never success.
+    /// </summary>
+    private async Task<AgentResponse> AttachedAsync(Target target, VirtualMachine me, AttachedVirtualDisk disk, bool alreadyAttached, CancellationToken cancellationToken)
+    {
+        if (disk.ControllerVmbusId is not { } vmbusId)
+        {
+            logger.LogError(
+                "Volume {Volume} is attached to VM {VmName} ({VmId}) at SCSI {Controller}:{Location}, but that controller's VMBus ID couldn't be read; reporting controllerUnresolved",
+                target.Key, me.Name, me.Id, disk.ControllerNumber, disk.ControllerLocation);
+            return Error(ErrorCode.ControllerUnresolved, string.Create(CultureInfo.InvariantCulture,
+                $"Volume {target.Key} is attached at SCSI {disk.ControllerNumber}:{disk.ControllerLocation}, but the controller's VMBus ID (VirtualSystemIdentifiers) couldn't be read, so the guest can't identify the disk safely. The disk stays attached; retry the attach or detach it."));
+        }
+
+        if ((await hyperV.GetVirtualDiskSizeAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value is not VirtualDiskSize size)
+        {
+            return Error(ErrorCode.HyperVError, $"Volume {target.Key} is attached, but its virtual size couldn't be read. The disk stays attached; retry the attach.");
+        }
+
         return new VolumeAttachedResponse
         {
             Pool = target.Pool.Name,
             Name = target.Key.Name,
             Path = target.DiskPath,
-            SizeBytes = size,
             ControllerNumber = disk.ControllerNumber,
             ControllerLocation = disk.ControllerLocation,
-            NewlyAttached = newlyAttached,
+            ControllerVmbusId = vmbusId,
+            VirtualSizeBytes = size.VirtualSizeBytes,
+            AlreadyAttached = alreadyAttached,
         };
     }
 
