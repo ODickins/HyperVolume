@@ -4,14 +4,20 @@ namespace HyperVolume.Agent.Auth;
 
 /// <summary>
 /// The agent's view of each pool's <c>_pool.json</c>: cached by path + last-write time + length, so a key rotated on
-/// another host is picked up on the next request without a restart. A missing file is created (exclusively); an
+/// another host is picked up on the next request without a restart; and re-read at least every
+/// <see cref="RefreshInterval"/> anyway, because every rotated file has the same length and a restore or copy can keep
+/// the old last-write time. A missing file is created (exclusively); an
 /// unreadable one is reported (Error, once per version of the file) and never overwritten. Each new version of the file
 /// (on creation, at first load, after a change) has its ACL checked; a too-open one is logged at Error. Callers must have checked
 /// that the VHDX root is available: this never decides that on its own. Never logs a key.
 /// </summary>
 public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvider, ILogger<PoolKeyStore> logger)
 {
-    private sealed record CacheEntry(DateTime LastWriteUtc, long Length, PoolKeyResult Result);
+    /// <summary>A cached file is re-read after this long even if its last-write time and length look unchanged.</summary>
+    public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
+
+    /// <param name="LoadedAt">Monotonic timestamp of the read.</param>
+    private sealed record CacheEntry(DateTime LastWriteUtc, long Length, PoolKeyResult Result, long LoadedAt);
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _reportedUnreadable = new(StringComparer.OrdinalIgnoreCase);
@@ -35,7 +41,8 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
             return Ensure(poolPath, pool);
         }
 
-        if (_cache.TryGetValue(path, out var cached) && cached.LastWriteUtc == info.LastWriteTimeUtc && cached.Length == info.Length)
+        if (_cache.TryGetValue(path, out var cached) && cached.LastWriteUtc == info.LastWriteTimeUtc && cached.Length == info.Length
+            && timeProvider.GetElapsedTime(cached.LoadedAt) < RefreshInterval)
         {
             return cached.Result;
         }
@@ -63,15 +70,21 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     {
         switch (result.Value)
         {
-            case PoolKeyFound:
+            case PoolKeyFound { Key: var key }:
                 _reportedUnreadable.TryRemove(path, out _);
-                _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result);
-                // A new version of the file (first load, or changed): its ACL may have been changed with it.
-                CheckAcl(path, pool);
+                var unchanged = _cache.TryGetValue(path, out var previous) && previous.Result.Value is PoolKeyFound { Key: var before }
+                    && before == key && previous.LastWriteUtc == info.LastWriteTimeUtc && previous.Length == info.Length;
+                _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result, timeProvider.GetTimestamp());
+                if (!unchanged)
+                {
+                    // A new version of the file (first load, or changed): its ACL may have been changed with it.
+                    CheckAcl(path, pool);
+                }
+
                 break;
             case PoolKeyUnreadable unreadable:
-                // Cached too: a broken file isn't re-read (with retries) on every request, only when it changes.
-                _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result);
+                // Cached too: a broken file isn't re-read (with retries) on every request, only when it changes (or refreshes).
+                _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result, timeProvider.GetTimestamp());
                 ReportUnreadable(path, info.LastWriteTimeUtc, pool, unreadable);
                 break;
             case PoolKeyBusy busy:
@@ -97,7 +110,7 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
                 var info = new FileInfo(path);
                 if (info.Exists)
                 {
-                    _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result);
+                    _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result, timeProvider.GetTimestamp());
                 }
 
                 break;

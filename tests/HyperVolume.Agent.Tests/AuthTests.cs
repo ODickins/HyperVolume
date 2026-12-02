@@ -456,6 +456,43 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
+    public async Task KeyChangedWithTheSameLengthAndLastWriteTime_IsPickedUpWithinTheRefreshInterval()
+    {
+        // AUTH-012: rotated files all have the same length; a restore/copy can keep the cached last-write time.
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var old = _f.KeyFor(AuthTestFixture.DefaultPool);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value); // cached now
+        var path = PoolKeyFiles.PathFor(_f.PoolPath(AuthTestFixture.DefaultPool));
+        var lastWrite = File.GetLastWriteTimeUtc(path);
+        var length = new FileInfo(path).Length;
+
+        var replacement = new PoolKey(PoolKeyFiles.NewKey(), _f.Clock.GetUtcNow(), null, null);
+        File.WriteAllText(path, PoolKeyFiles.Serialise(replacement));
+        File.SetLastWriteTimeUtc(path, lastWrite);
+        Assert.Equal(length, new FileInfo(path).Length);
+
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Reason);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", replacement.AuthKey), vm)).Value);
+    }
+
+    [Fact]
+    public async Task PeriodicRefresh_OfAnUnchangedFile_DoesNotRecheckItsAcl()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+            _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        }
+
+        Assert.Single(_f.Acl.Checked);
+    }
+
+    [Fact]
     public async Task SixFailuresInAMinute_RateLimitThatVmOnly_ForAMinute()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
