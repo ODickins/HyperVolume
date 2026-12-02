@@ -41,7 +41,7 @@ public sealed class AuthCommandTests : IDisposable
         var error = new StringWriter();
         var sink = new ListLogSink();
         using var log = new Serilog.LoggerConfiguration().MinimumLevel.Verbose().WriteTo.Sink(sink).CreateLogger();
-        var code = AuthCommand.Run(args, new AuthCommandContext(settingsPath, "hv01", _clock, () => elevated, _creator, _acl, log, output, error));
+        var code = AuthCommand.Run(args, new AuthCommandContext(settingsPath, "hv01", _clock, () => elevated, _creator, _acl, log, output, error, @"CONTOSO\admin1"));
         return new CommandRun(code, output.ToString(), error.ToString(), sink);
     }
 
@@ -120,8 +120,48 @@ public sealed class AuthCommandTests : IDisposable
         Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
         Assert.Contains(key, run.Output, StringComparison.Ordinal);
         Assert.Contains("2026-12-02", run.Output, StringComparison.Ordinal);
-        Assert.Contains($"kubectl create secret generic hypervolume-auth -n <namespace> --from-literal=authKey={key}", run.Output, StringComparison.Ordinal);
+        Assert.Contains("kubectl create secret generic hypervolume-auth -n <namespace> --from-file=authKey=./authKey", run.Output, StringComparison.Ordinal);
         Assert.DoesNotContain(run.LogMessages, m => m.Contains(key, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ShowAndRotate_NeverPutTheKeyOnASuggestedCommandLine()
+    {
+        // R2-009: '--from-literal=authKey=<key>' put the key into shell history and the process list.
+        Auth("init");
+        var shown = Auth("show-key");
+        var rotated = Auth("rotate-key", "--confirm");
+        var newKey = TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder));
+
+        foreach (var (run, key) in new[] { (shown, Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath(PoolNames.DefaultFolder)).Value).Key.PreviousAuthKey!), (rotated, newKey) })
+        {
+            Assert.DoesNotContain("--from-literal", run.Output, StringComparison.Ordinal);
+            Assert.Contains("--from-file=authKey=./authKey", run.Output, StringComparison.Ordinal);
+            Assert.Contains("umask 077", run.Output, StringComparison.Ordinal);
+            Assert.Contains("rm authKey", run.Output, StringComparison.Ordinal);
+            var keyLines = run.Output.Split('\n').Where(l => l.Contains(key, StringComparison.Ordinal)).ToList();
+            Assert.Equal(["Key:      " + key], keyLines.Select(l => l.TrimEnd('\r')));
+        }
+
+        Assert.Contains("kubectl apply -f -", rotated.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShowKey_IsAuditLogged_WithPoolHostAndUser_ButNeverTheKey()
+    {
+        // R2-009: disclosing a key left no trace in the agent log.
+        Auth("init", "--pool", "cluster-a");
+        var key = TestKeys.KeyIn(PoolPath("cluster-a"));
+
+        var run = Auth("show-key", "--pool", "cluster-a");
+
+        var logged = Assert.Single(run.Log.Events);
+        Assert.Equal(Serilog.Events.LogEventLevel.Information, logged.Level);
+        var text = logged.RenderMessage();
+        Assert.Contains("cluster-a", text, StringComparison.Ordinal);
+        Assert.Contains("hv01", text, StringComparison.Ordinal);
+        Assert.Contains(@"CONTOSO\admin1", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(key[..8], text, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -164,6 +204,8 @@ public sealed class AuthCommandTests : IDisposable
         var logged = Assert.Single(run.Log.Events);
         Assert.Equal(Serilog.Events.LogEventLevel.Warning, logged.Level);
         Assert.Contains("cluster-a", logged.RenderMessage(), StringComparison.Ordinal);
+        Assert.Contains(@"CONTOSO\admin1", logged.RenderMessage(), StringComparison.Ordinal);
+        Assert.Contains("hv01", logged.RenderMessage(), StringComparison.Ordinal);
         Assert.DoesNotContain(oldA, logged.RenderMessage(), StringComparison.Ordinal);
         Assert.DoesNotContain(a.AuthKey, logged.RenderMessage(), StringComparison.Ordinal);
     }

@@ -169,14 +169,18 @@ On any Hyper-V host that mounts the VHDX root, from an elevated prompt (`--pool`
 
 ```powershell
 HyperVolume.Agent.exe auth init --pool prod-k3s       # creates the pool folder and its key if missing (never replaces a key)
-HyperVolume.Agent.exe auth show-key --pool prod-k3s   # prints the key and a ready-to-run kubectl command
+HyperVolume.Agent.exe auth show-key --pool prod-k3s   # prints the key and how to create the Secret (logged: pool, host, user; never the key)
 ```
 
-Then, in that Kubernetes cluster:
+Then, in that Kubernetes cluster, create the Secret **without putting the key on a command line** (it would end up in shell history and the process list): save it to a file only you can read, create the Secret from the file, delete the file.
 
 ```bash
-kubectl create secret generic hypervolume-auth -n <namespace> --from-literal=authKey=<key>
+(umask 077; read -rs -p 'authKey: ' k; printf %s "$k" > authKey; unset k)   # paste the key; nothing is echoed
+kubectl create secret generic hypervolume-auth -n <namespace> --from-file=authKey=./authKey
+rm authKey
 ```
+
+PowerShell: `$k = Read-Host 'authKey' -MaskInput; New-Item authKey -ItemType File -Force | Out-Null; icacls authKey /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null; Set-Content authKey $k -NoNewline; Remove-Variable k`, then the same `kubectl` command, then `Remove-Item authKey`.
 
 The CSI controller and node pods of that cluster read the key from the `hypervolume-auth` Secret (key `authKey`).
 
@@ -185,6 +189,8 @@ The CSI controller and node pods of that cluster read the key from the `hypervol
 ```powershell
 HyperVolume.Agent.exe auth rotate-key --pool prod-k3s --confirm --grace-minutes 60
 ```
+
+Update the Secret the same way (file, not command line), replacing it in place: `kubectl create secret generic hypervolume-auth -n <namespace> --from-file=authKey=./authKey --dry-run=client -o yaml | kubectl apply -f -`.
 
 The old key keeps working for the grace period (default 60 minutes) so you can update the Secret; after that only the new key is accepted. Every agent picks up the new key on its next request, without a restart. The agent log names each VM that still uses the old key during the grace period, so you can see which nodes haven't picked up the new Secret. Rotating one pool doesn't affect any other. While a previous key is still in its grace period, `rotate-key` refuses to rotate again (it would drop that key at once) and tells you when the grace period ends; add `--force` if you really mean to.
 

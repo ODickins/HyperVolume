@@ -12,6 +12,7 @@ namespace HyperVolume.Agent.Auth;
 /// <param name="FolderCreator">Creates a pool folder with its restricted ACL.</param>
 /// <param name="Acl">Checks a new key file's ACL.</param>
 /// <param name="Log">Audit log (the agent's log file). Never given a key.</param>
+/// <param name="UserName">Who runs the command (for the audit log); defaults to the current process's user.</param>
 public sealed record AuthCommandContext(
     string SettingsPath,
     string HostName,
@@ -21,7 +22,11 @@ public sealed record AuthCommandContext(
     IPoolKeyAclVerifier Acl,
     ILogger Log,
     TextWriter Output,
-    TextWriter Error);
+    TextWriter Error,
+    string? UserName = null)
+{
+    public string User => UserName ?? $@"{Environment.UserDomainName}\{Environment.UserName}";
+}
 
 /// <summary>
 /// <c>HyperVolume.Agent.exe auth init|show-key|rotate-key|list</c>: the per-pool keys in <c>&lt;pool folder&gt;\_pool.json</c>.
@@ -167,11 +172,13 @@ public static class AuthCommand
         switch (PoolKeyFiles.Read(poolPath).Value)
         {
             case PoolKeyFound { Key: var key }:
+                // R2-009: disclosing a key leaves a trace (pool, host, user; never the key).
+                context.Log.Information("Key of pool {Pool} shown by 'auth show-key' on {Host} by {User}", pool, context.HostName, context.User);
                 var output = context.Output;
                 output.WriteLine($"Pool:     {pool}");
                 output.WriteLine($"Key:      {key.AuthKey}");
                 output.WriteLine($"Created:  {Format(key.AuthKeyCreatedUtc)}");
-                WriteSecretExample(output, key.AuthKey);
+                WriteSecretExample(output);
                 return ExitSuccess;
             case PoolKeyMissing:
                 context.Error.WriteLine($"Pool {pool} has no key yet. Run 'HyperVolume.Agent.exe auth init{PoolArgument(pool)}'.");
@@ -202,8 +209,8 @@ public static class AuthCommand
                 return ExitUsage;
             case PoolKeyFound { Key: var key }:
                 context.Log.Warning(
-                    "Key of pool {Pool} rotated by 'auth rotate-key' on {Host}; the previous key is accepted until {Expires:u}",
-                    pool, context.HostName, now + grace);
+                    "Key of pool {Pool} rotated by 'auth rotate-key' on {Host} by {User}; the previous key is accepted until {Expires:u}",
+                    pool, context.HostName, context.User, now + grace);
                 var output = context.Output;
                 if (droppedUntil is { } cutShort)
                 {
@@ -216,7 +223,7 @@ public static class AuthCommand
                 output.WriteLine($"Pool {pool}: new key created {Format(key.AuthKeyCreatedUtc)}.");
                 output.WriteLine($"The previous key is accepted until {Format(now + grace)} ({grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes); update the cluster's Secret before then.");
                 output.WriteLine($"Key:      {key.AuthKey}");
-                WriteSecretExample(output, key.AuthKey, replace: true);
+                WriteSecretExample(output, replace: true);
                 return ExitSuccess;
             case PoolKeyMissing:
                 context.Error.WriteLine($"Pool {pool} has no key to rotate. Run 'HyperVolume.Agent.exe auth init{PoolArgument(pool)}'.");
@@ -394,14 +401,23 @@ public static class AuthCommand
         return new Options(verb, pool, confirm, grace ?? DefaultGraceMinutes, force);
     }
 
-    private static void WriteSecretExample(TextWriter output, string key, bool replace = false)
+    /// <summary>
+    /// How to put the key into the cluster's Secret without it ever being on a command line (shell history, the process
+    /// list): read it into an owner-only file without echo, create the Secret from the file, delete the file (R2-009).
+    /// Never contains the key itself.
+    /// </summary>
+    private static void WriteSecretExample(TextWriter output, bool replace = false)
     {
         output.WriteLine();
         output.WriteLine(replace
-            ? "Update the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods), e.g.:"
-            : "Create the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods):");
-        var create = $"kubectl create secret generic {RequestAuthoriser.SecretName} -n <namespace> --from-literal=authKey={key}";
-        output.WriteLine(replace ? $"  {create} --dry-run=client -o yaml | kubectl apply -f -" : $"  {create}");
+            ? "Update the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods). Never put the key on a command line:"
+            : "Create the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods). Never put the key on a command line:");
+        output.WriteLine("  1. Save the key above to a file only you can read (paste it at the prompt; nothing is echoed):");
+        output.WriteLine("       bash:       (umask 077; read -rs -p 'authKey: ' k; printf %s \"$k\" > authKey; unset k)");
+        output.WriteLine("       PowerShell: $k = Read-Host 'authKey' -MaskInput; New-Item authKey -ItemType File -Force | Out-Null; icacls authKey /inheritance:r /grant:r \"${env:USERNAME}:F\" | Out-Null; Set-Content authKey $k -NoNewline; Remove-Variable k");
+        var create = $"kubectl create secret generic {RequestAuthoriser.SecretName} -n <namespace> --from-file=authKey=./authKey";
+        output.WriteLine($"  2. {(replace ? $"{create} --dry-run=client -o yaml | kubectl apply -f -" : create)}");
+        output.WriteLine("  3. Delete the file: rm authKey (PowerShell: Remove-Item authKey)");
     }
 
     private static string PoolArgument(string pool) => pool == PoolNames.DefaultFolder ? "" : $" {PoolFlag} {pool}";

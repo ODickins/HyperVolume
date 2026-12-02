@@ -40,7 +40,8 @@ if (args is [var command, ..])
             new WindowsPoolKeyAclVerifier(),
             log,
             Console.Out,
-            Console.Error));
+            Console.Error,
+            WindowsIdentity.GetCurrent().Name));
     }
 }
 
