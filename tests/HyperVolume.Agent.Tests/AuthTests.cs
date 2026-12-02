@@ -164,6 +164,54 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.Null(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key.PreviousAuthKey);
     }
 
+    private sealed class SimulatedCrashException : Exception;
+
+    [Fact]
+    public void Create_InterruptedBeforeCommit_LeavesNoKeyFile_AndTheNextCreateSucceeds()
+    {
+        // AUTH-003: an interrupted create must never leave an empty or partial _pool.json (a permanent poolKeyUnavailable).
+        var poolPath = _f.PoolPath(AuthTestFixture.Pool("crash"));
+        Directory.CreateDirectory(poolPath);
+
+        Assert.Throws<SimulatedCrashException>(() => PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch, () => throw new SimulatedCrashException()));
+
+        Assert.False(File.Exists(PoolKeyFiles.PathFor(poolPath)));
+        Assert.IsType<PoolKeyMissing>(PoolKeyFiles.Read(poolPath).Value);
+        Assert.True(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value).Created);
+        Assert.Equal([PoolKeyFiles.FileName], Directory.GetFiles(poolPath).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void Rotate_InterruptedBeforeCommit_KeepsTheOldKey_AndCanBeRetried()
+    {
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        var before = File.ReadAllText(PoolKeyFiles.PathFor(poolPath));
+
+        Assert.Throws<SimulatedCrashException>(() => PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5), () => throw new SimulatedCrashException()));
+
+        Assert.Equal(before, File.ReadAllText(PoolKeyFiles.PathFor(poolPath)));
+        Assert.Equal(key, Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key.AuthKey);
+        var rotated = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5)).Value).Key;
+        Assert.Equal(key, rotated.PreviousAuthKey);
+        Assert.Equal(rotated, Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key);
+        Assert.Equal([PoolKeyFiles.FileName], Directory.GetFiles(poolPath).Select(Path.GetFileName)); // no temp file, lock released
+    }
+
+    [Fact]
+    public async Task LeftoverTempAndLockFiles_AreNeitherVolumesNorKeys()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"), "{");
+        File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.LockFileName), "");
+
+        Assert.True(VolumeFiles.IsReservedFile(PoolKeyFiles.LockFileName));
+        Assert.Empty(Assert.IsType<VolumeListResponse>((await _f.SendAsync(AuthTestFixture.WithKey("listVolumes", key), vm)).Value).Volumes);
+        Assert.Equal(key, TestKeys.KeyIn(poolPath));
+    }
+
     [Fact]
     public void Rotate_WhileAnotherHandleHoldsTheFileExclusively_IsBusy()
     {

@@ -39,13 +39,17 @@ public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, Pool
 
 /// <summary>
 /// <c>&lt;VhdRoot&gt;\&lt;pool folder&gt;\_pool.json</c>: <c>{authKey, authKeyCreatedUtc, previousAuthKey, previousAuthKeyExpiresUtc}</c>.
-/// Created with <see cref="FileMode.CreateNew"/> (and <see cref="FileShare.None"/> while it is written), so racing agents
-/// end up with exactly one key: the loser reads the winner's file. Rotated under an exclusive open. An unreadable file
-/// is never replaced. Reasons in results never quote file content (it could contain a key).
+/// Never written in place: created and rotated by writing a flushed temp file and moving it into place, so readers and
+/// crashes never see an empty or partial file. Racing creators end up with exactly one key (the loser of the
+/// non-overwriting move reads the winner's file); rotations are serialised by <c>_pool.lock</c>. An unreadable file is
+/// never replaced. Reasons in results never quote file content (it could contain a key).
 /// </summary>
 public static class PoolKeyFiles
 {
     public const string FileName = Volumes.VolumeFiles.PoolKeyFileName;
+
+    /// <summary>Serialises rotations across hosts (see <see cref="Rotate(string, DateTimeOffset, TimeSpan)"/>).</summary>
+    public const string LockFileName = Volumes.VolumeFiles.PoolKeyLockFileName;
 
     private const int MaxBytes = 64 * 1024;
     private const int MaxKeyLength = 256;
@@ -99,10 +103,15 @@ public static class PoolKeyFiles
     }
 
     /// <summary>
-    /// Creates the file with a new key if it doesn't exist (exclusive create). If it exists (or another agent wins the
-    /// race), reads it instead: an existing key is never replaced here. The pool folder must exist.
+    /// Creates the file with a new key if it doesn't exist. The content is written and flushed to a temp file first, then
+    /// moved into place without overwriting, so a crash never leaves an empty or partial <c>_pool.json</c>, and racing
+    /// agents end up with exactly one key: the loser of the move reads the winner's file. An existing key is never
+    /// replaced here. The pool folder must exist.
     /// </summary>
-    public static PoolKeyResult Create(string poolPath, DateTimeOffset now)
+    public static PoolKeyResult Create(string poolPath, DateTimeOffset now) => Create(poolPath, now, beforeCommit: null);
+
+    /// <param name="beforeCommit">Test hook: runs after the temp file is written, before it is moved into place.</param>
+    internal static PoolKeyResult Create(string poolPath, DateTimeOffset now, Action? beforeCommit)
     {
         var path = PathFor(poolPath);
         if (File.Exists(path))
@@ -111,13 +120,12 @@ public static class PoolKeyFiles
         }
 
         var key = new PoolKey(NewKey(), now, null, null);
+        var temp = TempPathFor(poolPath);
         try
         {
-            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            {
-                Write(stream, key);
-            }
-
+            WriteNew(temp, key);
+            beforeCommit?.Invoke();
+            File.Move(temp, path, overwrite: false);
             return new PoolKeyFound(key, Created: true);
         }
         catch (DirectoryNotFoundException)
@@ -137,36 +145,66 @@ public static class PoolKeyFiles
         {
             return new PoolKeyUnreadable($"cannot create '{path}': {ex.Message}");
         }
+        finally
+        {
+            DeleteQuietly(temp);
+        }
     }
 
     /// <summary>
     /// <c>auth rotate-key</c>: a new current key; the old one becomes the previous key until <paramref name="now"/> +
-    /// <paramref name="grace"/>. Under an exclusive open (<see cref="FileShare.None"/>), re-reading first. Refuses a
-    /// missing or unreadable file.
+    /// <paramref name="grace"/>. Serialised across hosts by <c>_pool.lock</c> (<see cref="FileShare.None"/> +
+    /// <see cref="FileOptions.DeleteOnClose"/>, like <c>_quota.lock</c>); under it the file is re-read, the new content
+    /// written and flushed to a temp file, then moved over <c>_pool.json</c>. A crash at any point leaves either the old
+    /// or the new file, never an empty or partial one. Refuses a missing or unreadable file.
     /// </summary>
-    public static PoolKeyResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace)
+    public static PoolKeyResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace) => Rotate(poolPath, now, grace, beforeCommit: null);
+
+    /// <param name="beforeCommit">Test hook: runs after the temp file is written, before it replaces the key file.</param>
+    internal static PoolKeyResult Rotate(string poolPath, DateTimeOffset now, TimeSpan grace, Action? beforeCommit)
     {
         var path = PathFor(poolPath);
-        for (var attempt = 1; ; attempt++)
+        if (!File.Exists(path))
         {
+            return new PoolKeyMissing();
+        }
+
+        if (TryLockForRotation(poolPath, out var rotationLock) is { } lockFailure)
+        {
+            return lockFailure;
+        }
+
+        using (rotationLock)
+        {
+            var read = Read(poolPath);
+            if (read.Value is not PoolKeyFound { Key: var current })
+            {
+                return read;
+            }
+
+            var rotated = new PoolKey(NewKey(), now, current.AuthKey, now + grace).WithoutExpiredPrevious(now);
+            var temp = TempPathFor(poolPath);
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough);
-                if (stream.Length == 0)
+                WriteNew(temp, rotated);
+                beforeCommit?.Invoke();
+                for (var attempt = 1; ; attempt++)
                 {
-                    return new PoolKeyUnreadable($"'{path}' is empty");
-                }
-
-                switch (Parse(ReadAll(stream), path).Value)
-                {
-                    case PoolKeyFound { Key: var current }:
-                        var rotated = new PoolKey(NewKey(), now, current.AuthKey, now + grace).WithoutExpiredPrevious(now);
-                        Write(stream, rotated);
+                    try
+                    {
+                        File.Move(temp, path, overwrite: true);
                         return new PoolKeyFound(rotated);
-                    case PoolKeyUnreadable unreadable:
-                        return unreadable;
-                    default:
-                        return new PoolKeyUnreadable($"'{path}' could not be parsed");
+                    }
+                    catch (IOException ex) when (ex is not (FileNotFoundException or DirectoryNotFoundException))
+                    {
+                        // A reader without FileShare.Delete (another host) has it open: retry, then report busy.
+                        if (attempt >= Attempts)
+                        {
+                            return new PoolKeyBusy($"'{path}' is open elsewhere ({ex.Message})");
+                        }
+
+                        Backoff(attempt);
+                    }
                 }
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -179,12 +217,11 @@ public static class PoolKeyFiles
             }
             catch (IOException ex)
             {
-                if (attempt >= Attempts)
-                {
-                    return new PoolKeyBusy($"'{path}' is open elsewhere ({ex.Message})");
-                }
-
-                Backoff(attempt);
+                return new PoolKeyUnreadable($"cannot update '{path}': {ex.Message}");
+            }
+            finally
+            {
+                DeleteQuietly(temp);
             }
         }
     }
@@ -247,13 +284,60 @@ public static class PoolKeyFiles
             ? parsed
             : null;
 
-    private static void Write(FileStream stream, PoolKey key)
+    /// <summary>A unique temp file beside the key file (<c>.tmp</c>: never a volume, lease or reserved name).</summary>
+    private static string TempPathFor(string poolPath) => Path.Combine(poolPath, $"{FileName}.{Guid.NewGuid():N}.tmp");
+
+    /// <summary>Writes the whole file to a new path and flushes it to disk before anything points at it.</summary>
+    private static void WriteNew(string path, PoolKey key)
     {
         var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(Serialise(key));
-        stream.Position = 0;
-        stream.SetLength(0);
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
         stream.Write(bytes);
         stream.Flush(flushToDisk: true);
+    }
+
+    /// <summary>
+    /// Takes <c>_pool.lock</c> (exclusive, deleted on close; a crashed holder's handle, and so the lock, goes with it).
+    /// Null on success; otherwise why not (busy after retries, missing folder, access denied).
+    /// </summary>
+    private static PoolKeyResult? TryLockForRotation(string poolPath, out FileStream? handle)
+    {
+        var path = Path.Combine(poolPath, LockFileName);
+        handle = null;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                handle = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                return null;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return new PoolKeyMissing();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Held by another host (or pending deletion after its release): retry, then report busy.
+                if (attempt >= Attempts)
+                {
+                    return new PoolKeyBusy($"'{path}' is held elsewhere (another rotation in progress?) ({ex.Message})");
+                }
+
+                Backoff(attempt);
+            }
+        }
+    }
+
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A leftover temp file is harmless: never read, never a volume.
+        }
     }
 
     private static string ReadAll(FileStream stream)
