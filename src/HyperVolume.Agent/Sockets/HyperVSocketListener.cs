@@ -145,8 +145,12 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
             return;
         }
 
+        // R3-005: tracked before it starts, so its own removal (in ServeAsync's finally) always comes after the add; a
+        // connection that closed at once used to finish first and leave its completed task in the table for ever.
         var id = Interlocked.Increment(ref _nextConnectionId);
-        _connections[id] = Task.Run(() => ServeAsync(id, client, vmId, slot, stoppingToken), CancellationToken.None);
+        var serve = new Task<Task>(() => ServeAsync(id, client, vmId, slot, stoppingToken));
+        _connections[id] = serve.Unwrap();
+        serve.Start(TaskScheduler.Default);
     }
 
     private async Task ServeAsync(long id, IAcceptedClient client, Guid vmId, AdmittedConnection slot, CancellationToken stoppingToken)

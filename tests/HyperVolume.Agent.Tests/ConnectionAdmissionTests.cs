@@ -326,6 +326,34 @@ public sealed class ConnectionEvictionTests : IDisposable
     }
 }
 
+/// <summary>R3-005: the listener's table of connection tasks.</summary>
+public sealed class ListenerConnectionTrackingTests : IDisposable
+{
+    private readonly AuthTestFixture _f = new();
+
+    public void Dispose() => _f.Dispose();
+
+    [Fact]
+    public async Task ConnectionsThatCloseAtOnce_DontAccumulateInTheConnectionTable()
+    {
+        // A client that closes straight away finished (and removed its entry) before the listener added it, so the
+        // completed task stayed in the table for ever: memory grew with every connect-and-close.
+        var (listener, admission) = _f.Listener();
+        var clients = new List<FakeClient>();
+        for (var i = 0; i < 10_000; i++)
+        {
+            var client = new FakeClient(Guid.NewGuid(), "", endAfterInput: true);
+            clients.Add(client);
+            listener.Accept(client, CancellationToken.None);
+        }
+
+        await Task.WhenAll(clients.Select(c => c.Closed)).WaitAsync(TimeSpan.FromSeconds(30));
+        await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(SpinWait.SpinUntil(() => admission.OpenTotal == 0 && listener.OpenConnections == 0, TimeSpan.FromSeconds(10)),
+            $"{listener.OpenConnections} connection task(s) still tracked, {admission.OpenTotal} slot(s) still counted");
+    }
+}
+
 /// <summary>
 /// An accepted connection for <see cref="HyperVSocketListener.Accept"/>: sends <c>input</c>, then (unless
 /// <c>endAfterInput</c>) waits until the connection is cancelled; records what the agent writes.
