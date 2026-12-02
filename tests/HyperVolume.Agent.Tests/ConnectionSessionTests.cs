@@ -485,6 +485,40 @@ public sealed class ConnectionSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task AdmissionAndSession_MeasureTheLapseFromTheSameMoment_AfterASlowAuthorisedRequest()
+    {
+        // R5-005: a 50 s create left admission counting the connection as lapsed 10 s after the reply, while the session
+        // kept it open as authorised for 60 s.
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch) { ControlsTimers = true };
+        var admission = new ConnectionAdmission(new AgentOptions { MaxConnectionsPerVm = 1 }, ConnectionLimits.Default, clock, new ListLogger<ConnectionAdmission>());
+        var connection = Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(CallerVmId).Value).Connection;
+        var inHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fixture.HyperV.DuringNextCreate = async () =>
+        {
+            inHandler.SetResult();
+            await release.Task;
+        };
+        using var stop = new CancellationTokenSource();
+        var stream = new ControlledStream();
+        var run = _fixture.Session(timeProvider: clock).RunAsync(stream, new CallerContext(CallerVmId), connection, stop.Token);
+        await stream.NextReadAsync();
+        stream.Send(AuthTestFixture.WithKey("createVolume", _key, ",\"name\":\"pvc-a\",\"sizeBytes\":1073741824") + "\n");
+        await inHandler.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(TimeSpan.FromSeconds(50));
+        release.SetResult();
+        await stream.NextReadAsync();                             // replied, waiting for the next request
+
+        clock.Advance(TimeSpan.FromSeconds(20));                  // 70 s after the key check, 20 s after the reply
+        Assert.IsType<ConnectionRefused>(admission.TryAdmit(CallerVmId).Value); // still authorised in admission too
+        Assert.False(connection.IsEvicted);
+        Assert.False(run.IsCompleted);
+        Assert.Equal("volume", JsonDocument.Parse(Assert.Single(stream.Lines())).RootElement.GetProperty("type").GetString());
+        await stop.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task WindowsLineEndings_AreAccepted()
     {
         Assert.Single(await Converse(Handshake + "\r\n"));

@@ -46,7 +46,11 @@ public sealed class AdmittedConnection : IDisposable
     /// </summary>
     internal bool Seen { get; set; }
 
-    // Guarded by the owner's lock.
+    /// <summary>
+    /// The one timestamp the authorisation lapse is measured from, by admission and session alike (R5-005): set when a
+    /// request passes the key check (<see cref="MarkAuthorised"/>) and again when it completes
+    /// (<see cref="AuthorisedRequestCompleted"/>). Guarded by the owner's lock.
+    /// </summary>
     internal long? LastAuthorisedAt { get; set; }
 
     internal int InFlight { get; set; }
@@ -85,6 +89,19 @@ public sealed class AdmittedConnection : IDisposable
     /// must not run (R4-008).
     /// </summary>
     public bool MarkAuthorised() => _owner.MarkAuthorised(this);
+
+    /// <summary>
+    /// An authorised request has completed (its reply is ready): refreshes <see cref="LastAuthorisedAt"/>, so the
+    /// session's lifetime and admission's lapse run from the same moment (R5-005: a slow attach used to count as lapsed
+    /// in admission a handler's duration earlier than in the session).
+    /// </summary>
+    public void AuthorisedRequestCompleted() => _owner.AuthorisedRequestCompleted(this);
+
+    /// <summary>
+    /// How long the connection still counts as authorised (negative once lapsed), from <see cref="LastAuthorisedAt"/>:
+    /// the session closes it then (R5-005). Null if no request on it has passed the key check.
+    /// </summary>
+    public TimeSpan? AuthorisationLeft() => _owner.AuthorisationLeft(this);
 
     /// <summary>Called by the owner outside its lock, once the slot has been released.</summary>
     internal void SignalEvicted() => _evicted.Cancel();
@@ -228,6 +245,22 @@ public sealed class ConnectionAdmission(AgentOptions options, ConnectionLimits l
 
             connection.LastAuthorisedAt = timeProvider.GetTimestamp();
             return true;
+        }
+    }
+
+    internal void AuthorisedRequestCompleted(AdmittedConnection connection)
+    {
+        lock (_lock)
+        {
+            connection.LastAuthorisedAt = timeProvider.GetTimestamp();
+        }
+    }
+
+    internal TimeSpan? AuthorisationLeft(AdmittedConnection connection)
+    {
+        lock (_lock)
+        {
+            return connection.LastAuthorisedAt is { } at ? limits.AuthorisationLapse - timeProvider.GetElapsedTime(at) : null;
         }
     }
 

@@ -73,9 +73,10 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         var lastRequest = opened;
         long? lastAuthorised = null;
 
-        // Until the connection closes: never-authorised connections count from opening, others from their last authorised request.
+        // Until the connection closes: never-authorised connections count from opening, others from their last authorised
+        // request; with an admission slot, from the slot's own timestamp, so admission and session agree (R5-005).
         TimeSpan LifetimeLeft(long now) => lastAuthorised is { } at
-            ? limits.AuthorisationLapse - timeProvider.GetElapsedTime(at, now)
+            ? connection?.AuthorisationLeft() ?? limits.AuthorisationLapse - timeProvider.GetElapsedTime(at, now)
             : limits.UnauthenticatedLifetime - timeProvider.GetElapsedTime(opened, now);
 
         try
@@ -155,7 +156,12 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                             var outcome = await dispatcher.DispatchRequestAsync(line.Bytes.Span, caller, token, onAuthorised).ConfigureAwait(false);
                             response = outcome.Response;
                             lastRequest = timeProvider.GetTimestamp();
-                            lastAuthorised = outcome.Authorised ? lastRequest : lastAuthorised;
+                            if (outcome.Authorised)
+                            {
+                                lastAuthorised = lastRequest;
+                                connection?.AuthorisedRequestCompleted(); // R5-005: the slot owns the lapse timestamp
+                            }
+
                             if (!outcome.Authorised && inFlight)
                             {
                                 inFlight = false;

@@ -229,6 +229,30 @@ public sealed class ConnectionAdmissionTests
     }
 
     [Fact]
+    public void ALongAuthorisedRequest_KeepsTheConnectionAuthorised_ForTheFullLapseAfterItsReply()
+    {
+        // R5-005: admission measured the lapse from the key check, the session from the reply: after a 50 s attach the
+        // CSI's only connection was evictable 10 s after its reply, while the session still counted it authorised.
+        var admission = Admission(perVm: 1);
+        var vm = Guid.NewGuid();
+        var csi = Admit(admission, vm);
+        csi.RequestStarted();
+        Assert.True(csi.MarkAuthorised());
+        _clock.Advance(TimeSpan.FromSeconds(50));                // a slow attach
+        csi.AuthorisedRequestCompleted();
+        csi.RequestEnded();
+
+        _clock.Advance(ConnectionLimits.Default.AuthorisationLapse - TimeSpan.FromSeconds(1));
+        Assert.IsType<ConnectionRefused>(admission.TryAdmit(vm).Value);
+        Assert.False(csi.IsEvicted);
+        Assert.Equal(TimeSpan.FromSeconds(1), csi.AuthorisationLeft());   // what the session closes it by
+
+        _clock.Advance(TimeSpan.FromSeconds(1));                 // the full lapse after its reply
+        Admit(admission, vm);
+        Assert.True(csi.IsEvicted);
+    }
+
+    [Fact]
     public void AFullVm_NeverEvictsAnotherVmsConnection()
     {
         var admission = Admission(perVm: 2);
