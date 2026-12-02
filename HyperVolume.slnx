@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/HyperVolume.Agent/HyperVolume.Agent.csproj" />
+    <Project Path="src/HyperVolume.Csi/HyperVolume.Csi.csproj" />
+    <Project Path="src/HyperVolume.Protocol/HyperVolume.Protocol.csproj" />
+    <Project Path="src/HyperVolume.Transport/HyperVolume.Transport.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/HyperVolume.Protocol.Tests/HyperVolume.Protocol.Tests.csproj" />
+    <Project Path="tests/HyperVolume.Transport.Tests/HyperVolume.Transport.Tests.csproj" />
+  </Folder>
+</Solution>

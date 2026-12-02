@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <UserSecretsId>dotnet-HyperVolume.Csi-ee82d187-528f-4147-a67d-adad5576fb33</UserSecretsId>
+  </PropertyGroup>
+
+  <!-- Linux-only: lets the platform analyzer flag Windows-only API use. -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HyperVolume.Protocol\HyperVolume.Protocol.csproj" />
+    <ProjectReference Include="..\HyperVolume.Transport\HyperVolume.Transport.csproj" />
+  </ItemGroup>
+
+</Project>
