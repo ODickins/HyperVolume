@@ -13,8 +13,9 @@ public sealed record Authorised(PoolInfo Pool);
 /// must carry <b>that</b> pool's key. In order:
 /// caller's pool from the inventory (<c>notReady</c> if unknown; a refused VM gets the existing refusal) →
 /// VHDX root available (<c>vhdRootUnavailable</c>, never <c>unauthorized</c>; in memory) → no key: <c>missingKey</c>
-/// before any file I/O → pool folder ensured → pool key file (<c>poolKeyUnavailable</c>; for a rate-limited VM the
-/// cached key, without file I/O) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
+/// before any file I/O → pool folder ensured → pool key file (<c>poolKeyUnavailable</c>; for a rate-limited VM a key
+/// the recent cached copy rejects gets <c>rateLimited</c> without a cause and a throttled background refresh, with no
+/// I/O on the request) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
 /// <c>rateLimited</c> while the VM is throttled). The right key is accepted even while the VM is throttled: the limit
 /// applies to failing requests only. A key from one pool never authorises anything in another. Never logs a key.
 /// </summary>
@@ -28,6 +29,8 @@ public sealed class RequestAuthoriser(
     ILogger<RequestAuthoriser> logger)
 {
     public const string SecretName = "hypervolume-auth";
+
+    public const string RateLimitedMessage = "Too many failed authorisations from this VM; requests without a valid authKey are refused for a minute.";
 
     public const string StorageUnavailableMessage = "The Hyper-V host's storage for HyperVolume is unavailable right now; retry.";
 
@@ -72,7 +75,12 @@ public sealed class RequestAuthoriser(
             // R2-006: a rate-limited VM's failing request is answered from the cached key (at most RefreshInterval old),
             // without touching the file, so its failures cost no I/O. A key the cache accepts is still verified against
             // the file below, so a stale cache never accepts a key the file no longer does.
-            return Fail(UnauthorizedReason.InvalidKey, callerVmId, vm.VmName, pool.Name);
+            // R3-004: the cache may predate a rotation, so its "no" may be wrong for a correct new key. The reply is
+            // rateLimited without a cause (true: the VM is throttled; it says nothing about the key it can't vouch for),
+            // and the file is refreshed in the background (single-flight, throttled) so the next request sees it.
+            keys.RefreshInBackground(knownPath, pool.Name);
+            failures.RecordFailure(callerVmId, vm.VmName, pool.Name, UnauthorizedReason.InvalidKey);
+            return Unauthorized(UnauthorizedReason.RateLimited, RateLimitedMessage);
         }
 
         string poolPath;
@@ -114,8 +122,7 @@ public sealed class RequestAuthoriser(
         if (failures.RecordFailure(vmId, vmName, pool, reason))
         {
             // R2-008: the reason stays rateLimited (the CSI backs off), and the cause says what was wrong with this request.
-            return Unauthorized(UnauthorizedReason.RateLimited,
-                "Too many failed authorisations from this VM; requests without a valid authKey are refused for a minute.") with { Cause = reason };
+            return Unauthorized(UnauthorizedReason.RateLimited, RateLimitedMessage) with { Cause = reason };
         }
 
         return Unauthorized(reason, reason == UnauthorizedReason.MissingKey

@@ -20,6 +20,9 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     /// <summary>How long a request waits for a shared key-file load before it gets <see cref="PoolKeyBusy"/> (hung storage).</summary>
     public static readonly TimeSpan DefaultLoadTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>A key file is refreshed in the background (<see cref="RefreshInBackground"/>) at most this often.</summary>
+    public static readonly TimeSpan BackgroundRefreshInterval = TimeSpan.FromSeconds(5);
+
     /// <param name="LoadedAt">Monotonic timestamp of the read.</param>
     private sealed record CacheEntry(DateTime LastWriteUtc, long Length, PoolKeyResult Result, long LoadedAt);
 
@@ -57,6 +60,7 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     private readonly ConcurrentDictionary<string, byte> _reportedMissing = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (string Verdict, (DateTime, long) Version)> _aclReported = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SharedLoad> _loading = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> _backgroundRefreshed = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Reads a key file, checking its ACL through the same handle (R3-003). Tests replace it to observe or gate loads; a
@@ -77,15 +81,7 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     /// </summary>
     public async Task<PoolKeyResult> GetAsync(string poolPath, string pool, CancellationToken cancellationToken)
     {
-        var path = PoolKeyFiles.PathFor(poolPath);
-        var candidate = new SharedLoad();
-        var load = _loading.GetOrAdd(path, candidate);
-        if (ReferenceEquals(load, candidate))
-        {
-            // Registered first: start it. It leaves the in-flight table just before its result is published.
-            candidate.Start(() => RefreshAsync(poolPath, path, pool), () => _loading.TryRemove(new KeyValuePair<string, SharedLoad>(path, candidate)));
-        }
-
+        var load = StartOrJoin(poolPath, pool);
         try
         {
             return await load.Task.WaitAsync(LoadTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
@@ -101,6 +97,59 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
 
             return new PoolKeyBusy($"reading the key file took longer than {LoadTimeout}");
         }
+    }
+
+    /// <summary>
+    /// Starts the shared load of the pool's key file without waiting for it (R3-004: a rate-limited VM's request was
+    /// rejected by the cached copy, which may predate a rotation, so the next request should see the file as it is now).
+    /// Joins a load already in flight, and starts at most one per <see cref="BackgroundRefreshInterval"/> per file, so a
+    /// flood of failing requests costs at most that much I/O. Never throws; the load's outcome lands in the cache.
+    /// </summary>
+    public void RefreshInBackground(string poolPath, string pool)
+    {
+        var path = PoolKeyFiles.PathFor(poolPath);
+        var now = timeProvider.GetTimestamp();
+        while (true)
+        {
+            if (_backgroundRefreshed.TryGetValue(path, out var last))
+            {
+                if (timeProvider.GetElapsedTime(last, now) < BackgroundRefreshInterval)
+                {
+                    return;
+                }
+
+                if (_backgroundRefreshed.TryUpdate(path, now, last))
+                {
+                    break;
+                }
+            }
+            else if (_backgroundRefreshed.TryAdd(path, now))
+            {
+                break;
+            }
+        }
+
+        // Observed here, so a failed load is never an unobserved task exception (requests report their own failures).
+        _ = StartOrJoin(poolPath, pool).Task.ContinueWith(
+            static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    /// <summary>The load in flight for the pool's key file, if any (tests).</summary>
+    internal Task? InFlight(string poolPath) => _loading.TryGetValue(PoolKeyFiles.PathFor(poolPath), out var load) ? load.Task : null;
+
+    /// <summary>The shared load for the pool's key file: the one in flight, or a new one started on the thread pool.</summary>
+    private SharedLoad StartOrJoin(string poolPath, string pool)
+    {
+        var path = PoolKeyFiles.PathFor(poolPath);
+        var candidate = new SharedLoad();
+        var load = _loading.GetOrAdd(path, candidate);
+        if (ReferenceEquals(load, candidate))
+        {
+            // Registered first: start it. It leaves the in-flight table just before its result is published.
+            candidate.Start(() => RefreshAsync(poolPath, path, pool), () => _loading.TryRemove(new KeyValuePair<string, SharedLoad>(path, candidate)));
+        }
+
+        return load;
     }
 
     /// <summary>
