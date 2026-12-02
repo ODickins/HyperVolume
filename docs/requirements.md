@@ -12,7 +12,7 @@ Everything we write is C#. Go, Helm and the other CLIs below are **tools only**:
 | Git | any recent | source control | required | required |
 | GitHub CLI (`gh`) | any recent | PRs and releases | optional | optional |
 | WiX Toolset SDK | 7.0.1 (`global.json` `msbuild-sdks`) | the agent MSI | restored automatically by the build; no install | n/a (MSI builds on Windows only) |
-| Docker (with buildx) | 29.x engine, buildx 0.39 | CSI container image (Stage 9 onwards) | Docker Desktop, Linux containers mode (WSL 2) | Docker Engine |
+| Docker (with buildx) | 29.x engine, buildx 0.39 | root-only device tests (`tools/run-root-tests.sh`, Stage 5 onwards), CSI container image (Stage 9 onwards) | Docker Desktop, Linux containers mode (WSL 2) | Docker Engine |
 | Helm | **v4.3.2** | Helm chart (Stage 11 onwards) | required to deploy | required to deploy |
 | kubectl | match your cluster's minor version | deploying and testing on a cluster | required to deploy | required to deploy |
 | kubeconform | v0.8.0 | validating rendered manifests (CI, Stage 11) | optional | optional |
@@ -97,6 +97,19 @@ sudo snap install powershell --classic
 
 Verify every download against the checksum the project publishes (Go: go.dev/dl JSON; Helm: `.sha256sum`; grpcurl: `checksums.txt`; kubeconform: `CHECKSUMS`).
 
+### Device-layer test tools (Linux)
+```bash
+# Root-only device tests (loop devices, mkfs, mount): no root or sudo on the machine, only Docker (user in the
+# docker group) and the loop kernel module. Pulls mcr.microsoft.com/dotnet/sdk:11.0 and installs xfsprogs,
+# e2fsprogs and util-linux inside a --privileged container, which is removed afterwards.
+tools/run-root-tests.sh
+
+# Real sysfs capture (run by the owner inside a Linux VM on Hyper-V with a few SCSI data disks attached; read-only,
+# no root; needs bash, coreutils, tar, gzip and lsblk, present on any distribution):
+bash capture-sysfs.sh            # writes ./hypervolume-sysfs-capture.tar.gz
+# then copy it to tests/HyperVolume.Csi.Tests/Fixtures/sysfs-captured/ in the repo.
+```
+
 ## Runtime requirements (not development tools)
 - **Hyper-V hosts (agent):** Windows Server with the Hyper-V role; the VHDX root on a Cluster Shared Volume (or a local folder on a standalone host); host clocks in sync (domain time or NTP). The MSI installs the service and registers the Hyper-V socket service GUID.
-- **Kubernetes node VMs (CSI):** Linux VMs on those hosts, with at least one SCSI controller and checkpoints disabled (`Set-VM -CheckpointType Disabled`). Supported distributions: kubeadm and k3s. The minimum Kubernetes and kernel versions are pinned in Stage 2/9 of `docs/csi-implementation-plan.md`. The CSI image carries its own `xfsprogs`, `e2fsprogs` and `util-linux`.
+- **Kubernetes node VMs (CSI):** Linux VMs on those hosts, with at least one SCSI controller and checkpoints disabled (`Set-VM -CheckpointType Disabled`). Supported distributions: kubeadm and k3s. The minimum Kubernetes and kernel versions are pinned in Stage 2/9 of `docs/csi-implementation-plan.md`. The CSI image carries its own `xfsprogs` (≥ 5.19), `e2fsprogs` (≥ 1.47) and `util-linux`. The pinned mkfs options need guest kernel ≥ 5.10 (xfs `bigtime`/`inobtcount`).

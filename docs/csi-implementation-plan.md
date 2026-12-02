@@ -111,6 +111,8 @@ Status: done (commits 1aa2865, a448e14, f52117e, f71b585, the design-wording com
 
 **Exit:** locator tests against the captured fixture; inspector/formatter/mounter tests against loop devices in a root-only test category (skipped with a reason when not root).
 
+Status: done (commits 1441275, 79d80e3, 74195ec, 3ed9762, 60cb88e and the docs commit that adds this line) **except the real sysfs capture, which is pending**: the locator is tested against a synthetic fixture built from the verified facts (`Fixtures/sysfs-synthetic/manifest.txt`); `CapturedSysfs_EveryScsiDiskIsFoundByItsControllerAndLun` is skipped until `tools/capture-sysfs.sh`'s tarball is in `Fixtures/sysfs-captured/`. Root tests (`tools/run-root-tests.sh`, privileged `dotnet/sdk:11.0` container, xfsprogs 6.18, e2fsprogs 1.47.2): 9/9 pass.
+
 ## Stage 6 — Node service
 **Goal:** stage, publish, unpublish and unstage under the §7 rules.
 
