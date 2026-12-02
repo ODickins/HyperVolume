@@ -95,6 +95,8 @@ Status: done (commits 0eba331, d9ab58d, aafc015, 23e5e2a and the docs commit tha
 
 **Exit:** table tests green; the tables are the review artefact for this PR.
 
+Status: done (commits 1aa2865, a448e14, f52117e, f71b585, the design-wording commit a64f915 and the docs commit that adds this line). Code in `src/HyperVolume.Csi/Rules/`, tables in `tests/HyperVolume.Csi.Tests/Rules/`; CreateVolume's default size is 1 GiB.
+
 ## Stage 5 — Linux device layer
 **Goal:** find, inspect, format and mount block devices behind seams that tests can fake.
 
