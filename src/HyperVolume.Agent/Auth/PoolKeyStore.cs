@@ -54,6 +54,7 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _reportedUnreadable = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _reportedMissing = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (string Verdict, (DateTime, long) Version)> _aclReported = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SharedLoad> _loading = new(StringComparer.OrdinalIgnoreCase);
 
@@ -146,14 +147,31 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     }
 
     /// <summary>
-    /// Creates the pool's key file if it is missing (exclusive create; a racing agent's file wins). Called whenever a
-    /// pool folder is created, and by a request's load when the file is missing. Never replaces an existing file.
+    /// Creates the pool's key file if it is missing (exclusive create; a racing agent's file wins), but only in a new or
+    /// empty pool folder: in a folder already in use (volumes, leases) a missing key file is <see cref="PoolKeyMissing"/>
+    /// with an Error, and only <c>auth init</c> creates one. Called whenever a pool folder is created, and by a request's
+    /// load when the file is missing. Never replaces an existing file.
     /// Returns what requests may use: a key whose file fails the ACL check is <see cref="PoolKeyUntrusted"/>.
     /// </summary>
     public PoolKeyResult Ensure(string poolPath, string pool)
     {
-        var result = PoolKeyFiles.Create(poolPath, timeProvider.GetUtcNow());
         var path = PoolKeyFiles.PathFor(poolPath);
+        if (!File.Exists(path) && InUse(poolPath) is { } evidence)
+        {
+            // R2-005: a pool in use whose key file is gone (deleted, lost in a restore) must not silently get a new key:
+            // that would lock out every node of the cluster with no hint why. A human runs 'auth init' and updates the Secret.
+            if (_reportedMissing.TryAdd(path, 0))
+            {
+                logger.LogError(
+                    "The key file {Path} of pool {Pool} is missing, but the pool folder is in use ({Evidence}). The agent won't create a new key on its own: that pool's requests get poolKeyUnavailable. If the key file can't be restored, run 'HyperVolume.Agent.exe auth init{PoolArgument}' on a Hyper-V host and put the new key into the cluster's {Secret} Secret ('auth show-key').",
+                    path, pool, evidence, pool == Pools.PoolNames.DefaultFolder ? "" : " --pool " + pool, RequestAuthoriser.SecretName);
+            }
+
+            return new PoolKeyMissing();
+        }
+
+        _reportedMissing.TryRemove(path, out _);
+        var result = PoolKeyFiles.Create(poolPath, timeProvider.GetUtcNow());
         switch (result.Value)
         {
             case PoolKeyFound { Created: true }:
@@ -182,6 +200,31 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Why the pool folder counts as in use (any file other than the reserved ones and leftover key temp files, e.g. a
+    /// volume or a lease), or null for a new or empty folder, where a key may be created automatically.
+    /// </summary>
+    private static string? InUse(string poolPath)
+    {
+        try
+        {
+            var other = Directory.EnumerateFiles(poolPath)
+                .Select(Path.GetFileName)
+                .FirstOrDefault(name => name is not null && !Volumes.VolumeFiles.IsReservedFile(name)
+                    && !(name.StartsWith(PoolKeyFiles.FileName + ".", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)));
+            return other is null ? null : $"it contains '{other}'";
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Can't tell: don't create a key blind.
+            return $"its files can't be listed: {ex.Message}";
+        }
     }
 
     /// <summary>

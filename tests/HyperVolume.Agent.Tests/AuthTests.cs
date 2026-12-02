@@ -47,6 +47,51 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(_f.PoolPath(pool)).Value);
     }
 
+    [Theory]
+    [InlineData("pvc-a.vhdx")]
+    [InlineData("pvc-a.lease")]
+    [InlineData("notes.txt")]
+    public async Task MissingKeyFile_InAPoolInUse_IsNotReplacedByANewKey(string inUse)
+    {
+        // R2-005: a deleted or lost _pool.json in a pool with volumes used to get a brand-new key silently, locking the
+        // whole cluster out with only an Information line.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var key = _f.KeyFor(pool);
+        var poolPath = _f.PoolPath(pool);
+        File.WriteAllText(Path.Combine(poolPath, inUse), "");
+        File.Delete(PoolKeyFiles.PathFor(poolPath));
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+
+        for (var i = 0; i < 3; i++)
+        {
+            var error = Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, error.Code);
+        }
+
+        Assert.False(File.Exists(PoolKeyFiles.PathFor(poolPath)));
+        var logged = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains("auth init --pool cluster-a", logged.Message, StringComparison.Ordinal);
+        Assert.Contains(inUse, logged.Message, StringComparison.Ordinal);
+        Assert.Single(_f.KeyLog.Entries, e => e.Message.StartsWith("Created the key file", StringComparison.Ordinal)); // the original only
+    }
+
+    [Fact]
+    public async Task MissingKeyFile_InAFolderWithOnlyReservedOrTempFiles_IsCreated()
+    {
+        var pool = AuthTestFixture.DefaultPool;
+        var vm = _f.AddVm("node-1", pool);
+        var poolPath = _f.PoolPath(pool);
+        Directory.CreateDirectory(poolPath);
+        File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.LockFileName), "");
+        File.WriteAllText(Path.Combine(poolPath, "_quota.lock"), "");
+        File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"), "{");
+
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm);
+
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value);
+    }
+
     [Fact]
     public async Task NoKeyFile_IsCreated_WhileTheRootIsUnavailable()
     {

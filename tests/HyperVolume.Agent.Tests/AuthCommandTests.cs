@@ -64,6 +64,19 @@ public sealed class AuthCommandTests : IDisposable
     }
 
     [Fact]
+    public void Init_StillCreatesAKey_InAPoolFolderInUse_WhoseKeyFileWasLost()
+    {
+        // R2-005: the agent no longer does this on its own; 'auth init' is how an admin replaces a lost key.
+        Directory.CreateDirectory(PoolPath("cluster-a"));
+        File.WriteAllText(Path.Combine(PoolPath("cluster-a"), "pvc-a.vhdx"), "");
+
+        var run = Auth("init", "--pool", "cluster-a");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath("cluster-a")).Value);
+    }
+
+    [Fact]
     public void Init_NormalisesThePoolName()
     {
         Assert.Equal(AuthCommand.ExitSuccess, Auth("init", "--pool", " Prod-K3s ").ExitCode);
