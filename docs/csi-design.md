@@ -1,0 +1,246 @@
+# HyperVolume CSI driver — design (plan v4)
+
+Status: `src/HyperVolume.Csi` is an empty .NET Worker template (references Protocol + Transport). The host-side Agent, wire protocol, leases, checkpoints, SCSI slot rules, attach response contract and guest disk lookup are specified in the repo's `CLAUDE.md`. v1–v3 of this plan were reviewed; v4 incorporates all three reviews and the owner's decisions. Agent connection rules referenced here are those on branch `auth-review-fixes` after the auth rewrite and the R5 fixes (re-check §10 against the final code in M0).
+
+**Changes since v3:** §7 rewritten around agent evidence only (V3-001..004); cross-process per-volume lock for rollouts (V3-005); resizer mode answers NodeGetCapabilities (V3-006); §10 corrected to the real agent rules, 20 s keep-alive from reply receipt, readiness loop owns the handshake cache (V3-007..009); `expectedStorageId` on mutating agent requests; NodeGetInfo/registration, malformed IDs on teardown, `getVolume` shape, `hostPID`, events, RBAC/flags (V3-010..016); multipath/LVM note and agent-ordering tests (V3-017/018). The agent-side V3-001 fix (attach ordering, three-way stat, `leaseConflict`, delete bug) is being done now, ahead of M0.
+
+## 1. Decisions (fixed)
+| Topic | Decision |
+|---|---|
+| Architecture | **Distributed provisioning:** `external-provisioner --node-deployment` in the node DaemonSet; no agent-talking controller Deployment. Expansion node-side (agent `resizeVolume` in `NodeExpandVolume`); a key-less resizer Deployment runs `external-resizer` in trivial mode against the same image in `--mode resizer`. |
+| Filesystems | **xfs (default)**, ext4 in M2; from `VolumeCapability.mount.fs_type`. |
+| Volume modes | Filesystem only in v1. |
+| Access modes | `SINGLE_NODE_WRITER`, `SINGLE_NODE_SINGLE_WRITER` + `SINGLE_NODE_MULTI_WRITER` (true RWOP), `SINGLE_NODE_READER_ONLY`; all `MULTI_NODE_*` refused. |
+| Volume ID | `<storageId>/<name>` (§6). |
+| Node ID | Hyper-V VM ID (`callerVmId`). The provisioner's ownership matching uses the Kubernetes node name (`NODE_NAME`); the two are independent. |
+| Packaging | Helm chart, every host path overridable (`kubeletDir` default `/var/lib/kubelet`, `pluginDir`, `registrationDir`), images overridable. |
+| Images | GHCR `ghcr.io/odickins/hypervolume-csi`, GitHub Actions, amd64. |
+| Target distros | kubeadm and k3s. Minimum Kubernetes = oldest upstream-supported minor at M1 time, pinned in M0. |
+| Stuck volumes on a running VM | **No mutating agent command.** Read-only agent `volume show` (§9) + runbook: power off the lease-owner VM, or detach by hand on its host, or wait ≤ lease TTL. |
+| Quota / space exhausted | Final error (`OutOfRange`) + event; no reschedule. Capacity reporting makes it rare (§5). |
+| Capacity tracking | M1: off (`storageCapacity: false`). M3: on, owner-ref **level 0** (pod-owned). |
+| Storage ID change on a node | **No automatic taint.** Event + metric + `/readyz` failing + `VolumeCondition`; admin cordons/relabels per runbook (§12). |
+| CSI↔agent versions | Pre-release: free protocol changes; each CSI image documents its minimum agent version and logs `agentVersion`. From the first tag: refuse a different `protocolVersion`. |
+| Checkpoints / VM-level backups of node VMs | Unsupported; detected and surfaced. |
+| ListVolumes | Not in v1. |
+| Interrupted mkfs | Manual recovery for v1 (event + runbook to wipe a never-used volume); no format marker. |
+
+## 2. Components
+| Piece | Kind | Holds key | Contents |
+|---|---|---|---|
+| Node plugin | DaemonSet, `hypervolume-system` | **yes**, driver container only | driver (`--mode node`, privileged) + `external-provisioner` + `node-driver-registrar` + `livenessprobe` |
+| Resizer | Deployment, 1 replica, leader election | no | driver (`--mode resizer`: Identity + `ControllerGetCapabilities` + `NodeGetCapabilities` only; never opens vsock; non-root, read-only rootfs) + `external-resizer` |
+| `CSIDriver` | cluster | | `attachRequired: false`, `podInfoOnMount: false`, `fsGroupPolicy: File`, `storageCapacity` per milestone; `helm.sh/resource-policy: keep` |
+| `StorageClass` (optional, per fs) | cluster | | `WaitForFirstConsumer`, `allowVolumeExpansion: true`, `csi.storage.k8s.io/fstype: xfs` |
+| Secret `hypervolume-auth` | `hypervolume-system` | | `authKey` from `auth show-key` |
+
+- Namespace `hypervolume-system`, PSA `privileged`, no other workloads.
+- **Node pod has one ServiceAccount, so every container in it has the union of the RBAC below** (stated in docs; no "per-sidecar" least privilege).
+- DaemonSet: `nodeSelector: kubernetes.io/os: linux` + overridable selector/affinity; tolerations `operator: Exists`; `priorityClassName: system-node-critical`; `RollingUpdate maxUnavailable: 1`; `terminationGracePeriodSeconds: 120`.
+- **Driver container volumes (node mode):**
+  - `kubeletDir` hostPath, `mountPropagation: Bidirectional`
+  - `pluginDir` hostPath (socket), `registrationDir` hostPath (registrar)
+  - `/dev` hostPath (hot-attached `sdX` must be visible; a privileged container's own `/dev` is a start-time snapshot)
+  - `/sys` hostPath
+  - `<pluginDir>/locks` (on the `pluginDir` hostPath) for cross-process per-volume locks (§7)
+- **`hostPID: true`** (decided): host-namespace mount checks use `findmnt --task 1` (reads `/proc/1/mountinfo`); paths compared after `realpath`. The driver isn't PID 1, so .NET reaps exec'd children.
+- registrar and livenessprobe get `--csi-address` pointing at the driver socket.
+- Document that multipathd (`find_multipaths`) and LVM auto-activation must ignore HyperVolume disks (a claimed disk shows holders, so NodeStage stays `Aborted`: safe but confusing).
+- vsock from the pod network namespace: **verify on target kernels**; chart `hostNetwork` escape hatch, with configurable, non-colliding sidecar `--http-endpoint` ports.
+
+### Sidecar flags
+- external-provisioner: `--node-deployment`, `--node-deployment-immediate-binding=false`, `--strict-topology`, `--immediate-topology=false`, `--timeout=120s` (≥ 70 s; also bounds its startup NodeGetInfo), snapshot orphan sweep disabled if the pinned version has the flag (else include the upstream snapshot RBAC), `--extra-create-metadata`, `--http-endpoint`; env `NODE_NAME`, `NAMESPACE`, `POD_NAME` from the downward API. M3 adds `--enable-capacity`, `--capacity-ownerref-level=0`. **Not** `--node-deployment-pv-label-filter` (breaks segment-wide delete).
+- external-resizer: `--leader-election`, `--timeout=120s`, `--http-endpoint`.
+- node-driver-registrar: `--kubelet-registration-path=<kubeletDir>/plugins/csi.hypervolume.io/csi.sock`.
+- Sidecar images pinned by digest.
+- The provisioner calls `NodeGetInfo` at startup and exits on error, and keeps its topology from startup. NodeGetInfo waits internally up to 60 s for agent readiness before failing, so a new node usually needs no CrashLoopBackOff; documented when it does.
+
+## 3. Driver image and process
+- `debian:bookworm-slim` + `xfsprogs`, `e2fsprogs`, `util-linux`. Self-contained .NET 11.
+- gRPC: Kestrel `ListenUnixSocket`, `HttpProtocols.Http2` explicit, stale socket removed at startup, CSI `csi.proto` v1.x via `Grpc.Tools`.
+- SIGTERM: stop accepting, finish in-flight calls within the grace period; never unmount/detach on shutdown.
+- mkfs option sets pinned per fs (no feature flags beyond the minimum kernel); `mkfs.xfs -K` (no discard pass). Minimum guest kernel documented.
+- **Startup self-check (node mode):** `kubeletDir` mount is `shared` in `/proc/self/mountinfo` and contains kubelet's `pods/` and `plugins/`; `/dev` is the host's. Failure → not ready + event (catches wrong `kubeletDir` overrides and missing propagation).
+- Structured JSON logs; "never log a key" rule + source-scan test ported from the agent; CSI `secrets` maps never logged.
+
+## 4. Capabilities (advertise only what's implemented)
+| | M1 | M2+ |
+|---|---|---|
+| Plugin (node mode) | `CONTROLLER_SERVICE`, `VOLUME_ACCESSIBILITY_CONSTRAINTS` | + `VolumeExpansion.ONLINE` |
+| Plugin (resizer mode) | — | `CONTROLLER_SERVICE` (required, else external-resizer errors), `VolumeExpansion.ONLINE` |
+| Controller (node mode) | `CREATE_DELETE_VOLUME`, `SINGLE_NODE_MULTI_WRITER` | + `GET_CAPACITY` (M3, with capacity tracking) |
+| Controller (resizer mode) | — | empty list |
+| Node (resizer mode) | — | `EXPAND_VOLUME` only (external-resizer chooses trivial mode by calling NodeGetCapabilities); no other Node RPCs. Startup test against the pinned resizer image. |
+| Node (node mode) | `STAGE_UNSTAGE_VOLUME`, `SINGLE_NODE_MULTI_WRITER` | + `EXPAND_VOLUME`, `GET_VOLUME_STATS`, `VOLUME_CONDITION` |
+
+Never: controller `EXPAND_VOLUME`, `LIST_VOLUMES`, `PUBLISH_UNPUBLISH_VOLUME`.
+
+## 5. RPC behaviour
+| CSI | Agent | Behaviour |
+|---|---|---|
+| GetPluginInfo | — | `csi.hypervolume.io`, product `Version` |
+| Probe | — | process/gRPC health only |
+| NodeGetInfo | `handshake` | waits ≤ 60 s for `inventoryReady`, non-null `storageId` and `maxManagedVolumes`; then node ID = VM ID, topology `csi.hypervolume.io/storage` = `storageId`, `max_volumes_per_node` = `maxManagedVolumes` − headroom (default 1). **Never send ≤ 0** (0 = unlimited): if the result is ≤ 0 and `managedAttachedCount == 0`, fail `Unavailable` + Node event ("no free SCSI slots; add a SCSI controller"); if disks are already attached, report `max(result, 1)` + event, so the plugin can still register and unstage them. |
+| CreateVolume | `createVolume` | §6 naming. Accessibility requirement **absent → create locally**; present and excluding this node's storage ID → `FailedPrecondition`. xfs minimum 300 MiB (round up within `limit_bytes`, else `OutOfRange`); ≤ 64 TiB. Returns `accessible_topology` = storage ID. Idempotent by name + size. |
+| DeleteVolume | `deleteVolume` | malformed ID → **OK** (can't be ours). Sends `expectedStorageId` (§9): agent refuses a mismatch → `FailedPrecondition` (never OK); confirmed `deleted:false` → OK; `notReady` (agent couldn't tell whether the file exists) → `Unavailable`. Cheap: parse, then one agent call, no handshake. |
+| ValidateVolumeCapabilities | `getVolume` (new, §9) | malformed ID or `notFound` → `NotFound`; else confirm supported caps. |
+| GetCapacity (M3) | `capacity` | `available_capacity` = `allocatableBytes`; `maximum_volume_size` = **0 when `csvFreeBytes − reserveBytes ≤ 0`**, else min(64 TiB, quota remaining). Only for the node's own segment. |
+| NodeStageVolume | `attachVolume` | §7 |
+| NodePublishVolume | — | bind mount staging → target; `readonly` → `ro` remount; post-publish check that the target is a mountpoint in the **host** mount namespace; idempotent. |
+| NodeUnpublishVolume | — | ignores the volume ID (malformed is fine): unmount target if mounted; OK if absent. |
+| NodeUnstageVolume | `detachVolume` | §7 |
+| NodeExpandVolume (M2) | `resizeVolume` | ID + storage-ID check; agent resize (grow only; quota checked here — with the trivial resizer the PV is already raised, so a quota failure shows as a pod event with the PVC `FileSystemResizePending`, documented with recovery); SCSI rescan; wait for new size; `xfs_growfs <mountpoint>` / `resize2fs <dev>`; accepts `staging_target_path` or `volume_path`. Offline-expanded volumes grow at next stage. |
+| NodeGetVolumeStats (M2) | — | `statfs`; `VolumeCondition` from device presence, ro-after-error, and the **cached** handshake's checkpoint state (never a fresh agent call). |
+
+Malformed volume IDs on node RPCs: NodeStage, NodePublish, NodeExpand, NodeGetVolumeStats → `NotFound`. **Teardown never fails on a malformed ID** (kubelet retries teardown errors for ever, leaving pods stuck Terminating): NodeUnpublish as above; NodeUnstage unmounts staging if mounted, then OK (the agent never accepted such a name, so nothing was attached).
+
+## 6. Volume names and IDs
+- Agent names `[a-z0-9.-]{1,128}`, validated never sanitised; CSI string limit 128 bytes; `<36-char storageId>/` leaves 91.
+- Name = CO name if it's a valid agent name of ≤ 91 chars (default `pvc-<uid>`), else `v-<first 32 hex of sha256(CO name)>`. Deterministic, so CreateVolume retries map to the same name.
+- ID = `<storageId>/<name>`, parsed strictly where it matters (malformed handling per §5). The storage-ID part is sent as `expectedStorageId` on every mutating agent request (§9), so the agent itself refuses a volume on a different root — atomically, with no reliance on a cached handshake. Mismatch → `FailedPrecondition` (CreateVolume, DeleteVolume, NodeExpand), **`Aborted` at NodeStage** (§7: never final once a disk may be attached).
+
+## 7. Node stage / unstage safety
+**Locks.** Each Stage/Unstage/Expand holds a **cross-process** per-volume lock: `flock` on `<pluginDir>/locks/<sha256(volumeId)>` (hostPath shared by the old and new pod during a DaemonSet rollout, which overlap for up to the grace period). Inside one process an operation table lets a retry of the same operation with the same arguments join the running one; a different operation on the same volume, or failure to get the flock within ~1 s, → `Aborted`. Joined operations run **detached from the gRPC call's cancellation**. On SIGTERM the process waits for detached operations too (within `terminationGracePeriodSeconds: 120`). The stale-socket step tries to connect first; if a listener answers it logs and still takes over (kubelet must reach the new pod), relying on the flock for safety.
+
+**Final-code rule (NodeStage), stated purely in agent evidence.** kubelet treats any final code as "not staged" and then never calls NodeUnstage; the driver can't know whether kubelet holds an uncertain state (driver restarts, kubelet reconstruction), so it always assumes it might:
+- **Before `attachVolume` is sent:** final codes only for request validation that can't involve an attached disk (malformed ID, unsupported capability, missing fields).
+- **`attachVolume` answers** (after the agent-side V3-001 fix, §9): `notFound` (confirmed by a three-way stat), `volumeInUse` (attach checks "attached to the caller" first; a conflict while attached to the caller is the distinct `leaseConflict`), and `noFreeSlot` are positive evidence → may be final. `noFreeSlot` maps to `ResourceExhausted`, which kubelet treats as non-final; that's harmless (Unstage succeeds when nothing is staged) and kept for the scheduler semantics.
+- **Everything else** — any other agent code (`leaseConflict`, `vmHasCheckpoints`, `inCheckpointChain`, `unauthorized`, `poolRefused`, `notReady`, `hyperVError`, `controllerUnresolved`, storage-ID mismatch, …), timeouts, and any failure after a successful `attachVolume` (`alreadyAttached` true **or** false) — returns `Aborted`/`Unavailable`, **unless a `detachVolume` returned success within this same call**.
+- Unit-tested as a table: (`attachVolume` not reached / returned success / returned each error code) × exit point.
+
+**NodeStage steps:**
+1. Parse ID, capability check (final on failure — nothing involved yet).
+2. **Fast OK path only:** if staging is mounted and its major:minor equals the device located from the cached handshake's VMBus + LUN → OK. Any other state of a mounted staging path falls through (never a final code from inventory data).
+3. `attachVolume` with `expectedStorageId`. The reply carries the fresh placement (VMBus ID, LUN, `virtualSizeBytes`). If staging was mounted (step 2 fell through): its device now matches → OK; mismatch → `Aborted` + log.
+4. Guest disk lookup (CLAUDE.md steps: VMBus ID + LUN, 30 s poll, one scan, keep waiting within budget).
+5. Size check vs `virtualSizeBytes`; guest smaller and `alreadyAttached:true` → one `device/rescan`, re-check. Mismatch → `Aborted`; never detach on a size mismatch.
+6. **Busy check before format or mount:** `open(dev, O_RDONLY|O_EXCL)` must succeed (fails with `EBUSY` while any filesystem in any mount namespace has it mounted, or it has holders); `findmnt`/holders used for the diagnostic message only.
+7. Format decision (below), then mount with pinned options.
+- Failure in 4–7: best-effort detach only if the device was **located** and the busy check passed (a lookup failure → `Aborted`, never a detach), using the same teardown as unstage (flush, `device/delete`, `detachVolume`); detach success → a final code is allowed; otherwise `Aborted`/`Unavailable`.
+- **Shutdown:** once SIGTERM has been received, don't start mkfs; return `Aborted` (a rollout must not kill mkfs mid-way and leave a never-used volume needing the manual runbook).
+
+**Format only when all hold** (unit-tested against a fake exec layer):
+The busy-check fd (`O_RDONLY|O_EXCL`) stays open through checks 1–4, so nothing can mount or claim the device in between; it is closed just before mkfs (`blkid -p` and `wipefs -n` open without `O_EXCL`, so they still work).
+1. `BLKGETSIZE64` on that fd equals `virtualSizeBytes` (also guards `blkid`'s exit 2 for unopenable devices).
+2. First and last 1 MiB, read through that fd with `O_DIRECT`, are zeros.
+3. `blkid -p -o export` exits exactly 2.
+4. `wipefs -n -J` exits 0 **and** its parsed JSON has `"signatures": []` (it exits 1 with empty output when it can't open the device: never read empty output as "blank").
+Never `-f`/`-F`. Existing filesystem of another type → nothing mounted, busy check passes → best-effort detach → `FailedPrecondition` on detach success, else `Aborted`. Any other `blkid` result → `Aborted`. An interrupted mkfs leaves a never-used volume refusing to format → message + runbook (manual `wipefs` after confirming it never held data).
+
+**NodeUnstage:**
+1. Malformed ID → unmount staging if mounted, OK.
+2. `getVolume` (fresh placement, §9). **Any non-positive result** (error, timeout, `notReady`, `storageIdMismatch`, …) → return the §11 error **before touching anything else**; never fall through to a detach.
+3. Unmount staging if mounted.
+4. If `getVolume` says the volume is attached to this VM **through a checkpoint chain** → return `inCheckpointChain` now, without touching the guest device (detach would refuse anyway; deleting the guest device on every retry is pointless).
+5. If `getVolume` says the volume is attached to this VM directly:
+   - Device identity always comes from `getVolume`'s VMBus ID + LUN via the locator; the staging mount's device (if any) is only a cross-check (a mismatch → `Aborted`), because unmounting can free an sd index for a concurrent hot-add.
+   - Not locatable → one **targeted rescan** (`echo "0 0 <lun>" > /sys/class/scsi_host/hostN/scan`) and look again — this recovers a retry after an earlier attempt deleted the guest device and then failed to detach. Still not locatable → `Aborted` (never a blind detach).
+   - Busy check (`O_EXCL`) fails → `Aborted` + log (orphaned pod bind mount after a kubelet restart, a mount in another namespace, holders).
+   - Else `blockdev --flushbufs`, then re-check the `N:0:0:<lun>` device's major:minor and write `delete` through that sysfs path.
+   If `getVolume` says not attached to this VM, or `notFound`, skip to step 6.
+6. `detachVolume` (with `expectedStorageId`). `wasAttached:false` → OK. `inCheckpointChain` → error (disk stays attached, kubelet retries).
+
+**Lock files:** files under `<pluginDir>/locks` are never deleted (deleting one while another process waits on it lets both believe they hold the lock).
+
+**Forgotten uncertain stages (kubelet limitation).** kubelet rebuilds its state from pod volume directories, which exist only after publish. If NodeStage attaches and returns a non-final error, and the pod is deleted while kubelet is down, NodeUnstage is never called and the disk stays attached and leased. M1 includes a minimal **orphan check** (log + metric; Node event from M2): a volume attached to this VM per the agent, with no staging mount, no held flock, and absent from the Node's `status.volumesInUse`. Runbook: confirm and run the unstage teardown by hand (or detach on the host). Automatic unstage on that predicate is an open decision (§17).
+
+## 8. Security
+- Key only in the node DaemonSet's driver container: Secret volume, no `subPath`, `defaultMode: 0400`, not in env or sidecars. Re-read per request so rotation needs no restart. On `invalidKey`, re-read once and retry, with a per-process minimum interval between `invalidKey` retries and reconnect jitter (avoid tight loops against the agent's 3-failure connection close).
+- After a rotation the agent may answer `invalidKey` to the new key for up to ~5 s (≤ 30 s worst case): retried, not surfaced until it persists.
+- Rotation runbook: `auth rotate-key --confirm --grace-minutes 60` → update Secret → watch the agent log for "previous key used" per VM. Leaked key: `--grace-minutes 0`, expect ~1–2 min of retried operations.
+- Who can read the key: secret `get`, pod create or `exec` in `hypervolume-system`, node root. Documented.
+- **Node ServiceAccount (union; diffed against the pinned sidecars' upstream `rbac.yaml` in CI):** PV get/list/watch/create/delete/patch; PVC get/list/watch/update; storageclasses, csinodes, nodes get/list/watch; events create/patch/list/watch/update; M3: csistoragecapacities CRUD, pods get. **No `nodes patch`.**
+- **Resizer ServiceAccount:** PV get/list/watch/patch; PVC get/list/watch + status patch; pods get/list/watch; volumeattributesclasses get/list/watch; leases; events.
+
+## 9. Agent changes this plan needs
+**Being done now (ahead of M0), V3-001:**
+- `attachVolume`: compute "attached to the caller" from the fresh VM listing **before** the file-existence and lease checks. Attached to the caller → `alreadyAttached:true` regardless of the file probe; attached to the caller but the lease is held by another VM or corrupt → new distinct code `leaseConflict` (CSI: non-final).
+- Three-way file stat (found / confirmed not found / can't tell → `notReady`) replaces `File.Exists` in attach **and delete**. Fixes today's bug: a transient CSV error made `deleteVolume` answer `deleted:false`, so the CSI would delete the PV and orphan the VHDX.
+- Ordering stated as an invariant in CLAUDE.md "Volume requests"; a test per ordering.
+
+**M0:**
+- **`expectedStorageId`** (optional field) on `createVolume`, `attachVolume`, `detachVolume`, `resizeVolume`, `deleteVolume`, `getVolume`: the agent refuses a mismatch with the root's current storage ID (`storageIdMismatch`, non-retryable). Atomic guard against acting on a different root or a copied root (CLAUDE.md "Duplicates").
+- **`getVolume {name}`**: read-only, in `PoolRequestHandler` (no `VolumeLocks`, no change mark), caller's pool only, needs the key. Reply has the `listVolumes` entry shape (size, lease owner VM/host/expiry, `attached`, `inCheckpointChain`) **plus the caller's fresh attachment placement** (`attachedToCaller`, VMBus ID, LUN) from a live VM listing. Missing → `notFound` error; uses the three-way stat.
+- **`volume show --pool <p> --name <n>`** CLI: read-only, CLI conventions (elevation, available root, exit 0/1/2); reads lease files with `FileShare.ReadWrite | Delete` so the service never sees `LeaseContended`. Prints lease owner VM/host, expiry, attachment on this host, chain state, and the fix ("power off VM Y", "detach on host X; lease released within `IntervalSeconds`", "wait ≤ TTL").
+- **Lapse refresh:** authorised status (admission's `LastAuthorisedAt`) refreshed when an authorised reply completes, not only at the key check (in progress as R5-005; confirm the final behaviour).
+- Optional: handshake skips `PoolFolders.Ensure` once the folder has been seen this process lifetime (a keep-alive shouldn't stat the CSV each time).
+- CLAUDE.md updates (§16).
+
+## 10. Agent client (against the agent rules after the R5 fixes — re-check in M0)
+Agent rules: one request at a time per connection; idle close 30 s, measured from the previous reply being sent; authorised status lapses 60 s after the last authorised request (refreshed at reply completion, R5-005) and the connection is then closed; per VM 16 connections, of which at most 4 **not authorised** (never-authorised **or lapsed**); new connections younger than 2 s aren't evicted (R5-002); a connection is protected while a request is in flight; unauthorised replies don't hold the in-flight mark and every reply write is time-bounded (R5-001); **3 failures per connection, cumulative** (`unauthorized`, plus `poolKeyUnavailable`/`vhdRootUnavailable` on never-authorised connections) close it.
+- Seams: `IAgentTransport` (vsock / Unix socket), `IAgentClient` (typed requests, union results).
+- **Pool of 2 connections** (configurable, max 3). Open new connections **one at a time** (at most one pre-auth connection per process), first request (a `handshake`) in the same send as the connect.
+- **Keep-alive:** a `handshake` **20 s after the previous reply was received** on each pooled connection; also immediately after any request that took > 30 s. Connections unused for 2 minutes are retired.
+- **After a timed-out request:** discard that connection (a late reply would desynchronise it); don't open a replacement only for keep-alive; back off exponentially while requests are timing out (a hung CSV mustn't fill the VM's 16 slots with stuck keep-alives).
+- EOF/reset after a request was sent, or on an idle connection → reconnect and resend (agent operations are idempotent), with jitter.
+- **Readiness loop owns the handshake cache:** a background handshake every 30 s (through the pool) feeds NodeGetInfo, `/readyz`, topology/storage-ID checks, `VolumeCondition` and the orphan report. Nothing else depends on a "recent handshake" existing.
+- Timeouts start **at enqueue**: agent create/attach/resize 90 s, others 30 s, all below the sidecars' 120 s and kubelet's ~2 min; exceeded → `DeadlineExceeded`.
+
+## 11. Error mapping
+Agent code always in the gRPC message (`agent: volumeInUse: …`). Node-RPC errors reach the **pod** as kubelet events through that message; CreateVolume/DeleteVolume errors reach the PVC/PV through the provisioner. The driver itself emits events only for background findings (§12), on the **Node** object.
+
+| Agent result | CreateVolume | DeleteVolume | NodeStage | NodeUnstage | NodeExpand |
+|---|---|---|---|---|---|
+| `notReady`, `vhdRootUnavailable`, `clusterConfigUnavailable`, `poolKeyUnavailable`, connection failure | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |
+| client timeout | DeadlineExceeded | DeadlineExceeded | DeadlineExceeded | DeadlineExceeded | DeadlineExceeded |
+| `quotaExceeded`, `insufficientSpace` | OutOfRange | — | — | — | OutOfRange |
+| `alreadyExists` | AlreadyExists | — | — | — | — |
+| `invalidArgument` | InvalidArgument | InvalidArgument | Aborted | InvalidArgument | InvalidArgument |
+| `notFound` (confirmed) | — | OK | NotFound | OK | NotFound |
+| `volumeInUse` | — | FailedPrecondition | FailedPrecondition (agent message names the lease owner VM and host) | — | FailedPrecondition |
+| `leaseConflict` (attached to caller, lease conflict) | — | — | **Aborted** | — | Aborted |
+| `noFreeSlot` | — | — | ResourceExhausted (non-final in kubelet; harmless) | — | — |
+| `storageIdMismatch` | FailedPrecondition | FailedPrecondition | **Aborted** | Aborted | FailedPrecondition |
+| `inCheckpointChain`, `vmHasCheckpoints` | — | FailedPrecondition | **Aborted** | FailedPrecondition | FailedPrecondition |
+| `controllerUnresolved`, `hyperVError`, other agent errors | Internal | Internal | **Aborted** | Internal | Internal |
+| `unauthorized` (`missingKey`, `invalidKey`) | Unauthenticated | Unauthenticated | **Aborted** | Unauthenticated | Unauthenticated |
+| `poolRefused` / `handshakeRefused` | FailedPrecondition | FailedPrecondition | **Aborted** | FailedPrecondition | FailedPrecondition |
+
+NodeStage column follows §7's final-code rule; any post-attach failure is `Aborted`/`Unavailable` regardless of this table unless a detach succeeded in the same call.
+
+## 12. Operations
+- **Driver-emitted events** go on the **Node** object (needs a Kubernetes client; `events create/patch` already in the union RBAC): orphans, storage-ID change, checkpoint warnings, self-check failures, SCSI-slot exhaustion. M1 can ship without them.
+- **Orphan report** (startup + every 5 min, from the readiness loop's handshake): the §7 forgotten-stage predicate (attached per the agent, no staging mount, no held flock, not in the Node's `status.volumesInUse`). M1: log + metric; M2: + Node event. No auto-detach unless decided otherwise (§17).
+- **Stuck volume runbook:** pod event names the lease owner → `volume show` on the owner's host → power that VM off / detach by hand / wait ≤ TTL. RWO isn't enforced across nodes by Kubernetes for `attachRequired: false`; the agent lease is the guard (`volumeInUse` during rollouts is expected). `node.kubernetes.io/out-of-service` does nothing here.
+- **Storage ID:** null/unavailable → not ready, keep identity. Real change → Node event + metric + `/readyz` failing + `VolumeCondition`. Unpublish keeps working; **unstage of old-root volumes stays `Aborted`** (the agent's `expectedStorageId` check refuses the detach) and those disks stay attached: safe, but they need detaching by hand on the host (runbook step). Runbook: cordon; `kubectl label node <n> csi.hypervolume.io/storage=<new> --overwrite`; delete the plugin **pod**; uncordon. Don't relabel the last node of a segment while its PVs are being deleted. Never live-migrate node VMs across segments.
+- **Checkpoints/backups:** handshake warnings → Node events + metrics + startup Warning (`Set-VM -CheckpointType Disabled`, exclude node VMs from VM-level backup).
+- **Distributed delete fan-out:** every node in the segment calls DeleteVolume per PV; correct (idempotent) but tested at target scale.
+- **Space reclaim:** `discard` off by default; `fstrim` CronJob example.
+- **Readiness/liveness:** liveness = process alive; `/readyz` = readiness-loop handshake OK + startup self-check passed.
+- **Metrics:** agent request latency/codes, per-RPC latency, orphan count, pool usage; sidecar `--http-endpoint`.
+- **Upgrade:** DaemonSet rolling update (old and new pod overlap; flock serialises them; staged mounts persist on the host), tested including a rollout during stage. **Uninstall:** delete workloads and PVCs first; CSIDriver kept; VHDXs remain on the CSV.
+- **Supply chain:** cosign keyless signing, SBOM + provenance, sidecars by digest, image tag = product `Version`.
+- **Future (M4 report):** VHDX without a PV (agent `listVolumes` vs PV list), e.g. after a selected node vanished mid-create and the pod moved segments.
+
+## 13. Helm chart
+Values: `kubeletDir`, `pluginDir`, `registrationDir`; images (registry/repo/tag/digest); `imagePullSecrets`; namespace; `nodeSelector`/`affinity`/`tolerations`; resources; `podAnnotations`; `priorityClassName`; `hostNetwork` + sidecar metrics ports; agent pool size; `maxVolumesHeadroom`; timeouts; StorageClasses (xfs default, optional ext4); log level; metrics; `storageCapacity`. `values.k3s.yaml`, `values.schema.json`, `NOTES.txt` with the `auth show-key` → Secret steps.
+
+## 14. Testing
+1. **Unit:** error mapping; ID parsing/naming; the §7 final-code table as (`attachVolume` not reached / returned success / returned each error) × exit point; format-decision rules (fake exec, including `wipefs` always-0 and `blkid` unopenable-device cases); unstage rules (device not locatable while attached → Aborted; `O_EXCL` busy → Aborted; malformed ID → OK); flock + operation-table interplay with two processes; locator against a **synthetic sysfs tree** captured from a real Hyper-V guest; key re-read; connection pool vs a model of the agent's connection rules (keep-alive timing, cumulative failure close, timed-out connections discarded).
+2. **Fake agent:** real NDJSON codec over a Unix socket; pools, keys, leases across two "VMs", quotas, checkpoint flags, `getVolume` with placement, `expectedStorageId`, the agent's connection rules, and the V3-001 orderings (corrupt lease + attached-to-me → `leaseConflict`; transient stat failure → `notReady`).
+3. **csi-sanity** via the Go `sanity` package with a custom `IDGenerator` producing `<storageId>/<name>`, as root on an Ubuntu runner; fake agent + a fake locator mapping each attach to a fresh `losetup` device; only advertised capabilities tested.
+4. **Kubernetes external storage e2e** (`e2e.test` + testdriver YAML) on real Hyper-V, kubeadm and k3s.
+5. **Fault injection on real Hyper-V:** kubelet restart (incl. while a pod terminates — orphaned bind mount), guest reboot, VM Off (with StatefulSet pod force-delete), agent stopped, wrong key and rotation (grace 60 and 0), checkpoint taken between NodeStage attempts, transient CSV error during delete and attach, full SCSI controller and Gen1 VM, live migration during attach/detach/create and while staged, quick migration/Saved, host failure with cluster restart elsewhere, storage-ID change, interrupted mkfs, DaemonSet rollout during stage, driver killed between guest `device/delete` and `detachVolume` (retry must rescan and finish), pod deleted while kubelet is down after an uncertain stage (orphan check must report it), wrong `kubeletDir` override (self-check must catch it), resizer startup against the pinned image (M2).
+
+## 15. Milestones
+- **Now (agent, ahead of M0):** V3-001 attach ordering, three-way stat, `leaseConflict`, delete bug.
+- **M0 — Foundations (no Kubernetes):** agent `expectedStorageId`, `getVolume`, `volume show`, lapse refresh (if not already done); agent client + pool + keep-alive + readiness loop + key reader; error mapping and §7 rule tables as code + tests; flock/operation table; fake agent; exec seams; synthetic-sysfs locator tests; startup self-check; key-logging scan; pin minimum Kubernetes and sidecar versions.
+- **M1 — First end-to-end (single segment, real Hyper-V, kubeadm, xfs, topology on, capacity tracking off):** node DaemonSet from plain YAML: Identity, NodeGetInfo, CreateVolume, DeleteVolume, ValidateVolumeCapabilities (node-deployment), NodeStage/Unstage/Publish/Unpublish under §7; M1 capabilities only. Includes the orphan check (log + metric). Done when: a WFFC PVC binds; a pod writes data; the pod moves to another node with data intact; deleting the PVC removes the VHDX; kubelet-restart, VM-Off, checkpoint-between-attempts and kill-between-delete-and-detach tests pass; csi-sanity green in CI.
+- **M2 — Robustness:** ext4; NodeExpandVolume + resizer Deployment (with NodeGetCapabilities); NodeGetVolumeStats + VolumeCondition; Node events; orphan report; checkpoint warnings; readiness/metrics; fault-injection suite.
+- **M3 — Packaging and topology:** Helm chart; k3s; GHCR with signing/SBOM; multi-segment; capacity tracking (`GET_CAPACITY`, level-0 owner refs, `maximum_volume_size` = 0 on exhaustion); storage-ID-change runbook tested; e2e suite on kubeadm and k3s.
+- **M4 — Release hardening:** upgrade/uninstall tests; version-skew enforcement; runbooks; VHDX-without-PV report; first tagged release (starts agent protocol versioning).
+
+## 16. CLAUDE.md updates (to make with M0)
+- Volume ID `<storageId>/<name>` and the §6 name derivation.
+- "Future: CSI topology": replace the controller/`ResourceExhausted` model with distributed provisioning; replace "node plugin restarts on storage-ID change" with the §12 runbook.
+- "Future CSI side" (auth): only the node DaemonSet holds the key; keep-alive handshake 20 s after each reply; readiness loop.
+- Future CSI mapping: `max_volumes_per_node` never ≤ 0 (with the attached-disks exception); no ListVolumes in v1.
+- Guest disk lookup: keep step 6 (now the `O_EXCL` busy check) and cross-reference §7; "verify on a real host" that guest block size equals `virtualSizeBytes`.
+- Volume requests: the V3-001 ordering invariant; `expectedStorageId`; `leaseConflict` and `storageIdMismatch` codes.
+- Commands: `volume show`; wire protocol: `getVolume`.
+
+## 17. Open items
+- O1: `nodeAllocatableUpdatePeriodSeconds` (dynamic `max_volumes_per_node`) once the minimum Kubernetes version allows.
+- O3: automatic unstage of volumes matching the §7 forgotten-stage predicate, or report-only (current plan)?
+- O4 (optional): agent returns the VHDX's disk identifier so the guest can verify it before formatting or mounting.
+- O2: whether the snapshot orphan sweep flag exists in the pinned external-provisioner (else ship the snapshot RBAC).
