@@ -708,3 +708,71 @@ public class KeyComparerTests
         Assert.False(KeyComparer.Matches(null, null));
     }
 }
+
+/// <summary>AUTH-010: keys must not reach the log through structured destructuring either, only <c>ToString</c> was covered.</summary>
+public sealed class KeyLoggingTests
+{
+    private static (Serilog.ILogger Logger, ListLogSink Sink) RealLogger()
+    {
+        var sink = new ListLogSink();
+        var options = new Configuration.LoggingOptions { MinimumLevel = Serilog.Events.LogEventLevel.Verbose };
+        var logger = Hosting.LoggingSetup.CoreConfiguration(options).WriteTo.Sink(sink).CreateLogger();
+        return (logger, sink);
+    }
+
+    private static string Everything(ListLogSink sink) => string.Join("\n", sink.Events.Select(e =>
+        e.RenderMessage() + " " + string.Join(" ", e.Properties.Select(p => $"{p.Key}={p.Value}"))));
+
+    [Fact]
+    public void DestructuredRequestsAndKeyRecords_NeverContainTheKey()
+    {
+        var secret = PoolKeyFiles.NewKey();
+        var (logger, sink) = RealLogger();
+
+        logger.Information("{@Request}", new CreateVolumeRequest { Name = "pvc-a", SizeBytes = 1, AuthKey = new AuthKey(secret) });
+        logger.Information("{@Request}", new AgentRequest(new HandshakeRequest { AuthKey = new AuthKey(secret) }));
+        logger.Information("{@Key} {@Pool}", new AuthKey(secret), new PoolKey(secret, DateTimeOffset.UnixEpoch, secret, DateTimeOffset.UnixEpoch));
+        logger.Information("{Key} {Request}", new AuthKey(secret), new CreateVolumeRequest { Name = "pvc-a", SizeBytes = 1, AuthKey = new AuthKey(secret) });
+
+        var text = Everything(sink);
+        Assert.Contains("pvc-a", text, StringComparison.Ordinal);
+        Assert.Contains("[redacted]", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(secret[..8], text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void DestructuringThroughMicrosoftLogging_NeverContainsTheKey()
+    {
+        var secret = PoolKeyFiles.NewKey();
+        var (logger, sink) = RealLogger();
+        using var factory = new Serilog.Extensions.Logging.SerilogLoggerFactory(logger);
+
+        factory.CreateLogger("test").LogWarning("Request {@Request}", new AttachVolumeRequest { Name = "pvc-a", AuthKey = new AuthKey(secret) });
+
+        var text = Everything(sink);
+        Assert.Contains("pvc-a", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(secret[..8], text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AgentSource_NeverDestructuresOrEncodesMessagesIntoTheLog()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "HyperVolume.slnx")))
+        {
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(dir);
+        var offending = Directory.EnumerateFiles(Path.Combine(dir.FullName, "src"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            .SelectMany(f => File.ReadLines(f).Select((line, i) => (File: f, Line: i + 1, Text: line)))
+            .Where(l => !l.Text.TrimStart().StartsWith("//", StringComparison.Ordinal))
+            .Where(l => l.Text.Contains("{@", StringComparison.Ordinal)
+                || (l.Text.Contains("Encode(", StringComparison.Ordinal) && System.Text.RegularExpressions.Regex.IsMatch(l.Text, @"\bLog\w*\(|\.(Verbose|Debug|Information|Warning|Error|Fatal)\(")))
+            .Select(l => $"{l.File}:{l.Line}")
+            .ToList();
+
+        Assert.Empty(offending);
+    }
+}

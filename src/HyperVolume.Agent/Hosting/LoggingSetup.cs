@@ -21,12 +21,7 @@ public static class LoggingSetup
     /// </summary>
     public static Logger CreateLogger(LoggingOptions options, bool writeToConsole)
     {
-        var configuration = new LoggerConfiguration()
-            .MinimumLevel.Is(options.MinimumLevel)
-            .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
-            .MinimumLevel.Override("Microsoft.Hosting.Lifetime", LogEventLevel.Information)
-            .MinimumLevel.Override(typeof(AgentLifecycle).FullName!, LogEventLevel.Information)
-            .Enrich.FromLogContext()
+        var configuration = CoreConfiguration(options)
             .WriteTo.File(
                 path: Path.Combine(options.Directory, "agent-.log"),
                 outputTemplate: FileTemplate,
@@ -58,6 +53,18 @@ public static class LoggingSetup
 
         return logger;
     }
+
+    /// <summary>
+    /// Levels, enrichment and destructuring shared by every sink. Keys are redacted when destructured
+    /// (<see cref="KeyRedactionPolicy"/>), so even a <c>{@Request}</c> can't write one to the log.
+    /// </summary>
+    internal static LoggerConfiguration CoreConfiguration(LoggingOptions options) => new LoggerConfiguration()
+        .MinimumLevel.Is(options.MinimumLevel)
+        .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.Hosting.Lifetime", LogEventLevel.Information)
+        .MinimumLevel.Override(typeof(AgentLifecycle).FullName!, LogEventLevel.Information)
+        .Enrich.FromLogContext()
+        .Destructure.With<KeyRedactionPolicy>();
 
     /// <summary>Creates the event source if missing (needs admin, which the service has). Returns null or the problem.</summary>
     private static string? TryEnsureEventLogSource()
