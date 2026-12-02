@@ -24,7 +24,8 @@ internal union KeyFileStat(KeyFileFound, KeyFileNotFound, KeyFileStatFailed);
 /// seen within 30 s).</item>
 /// <item>A reload that can't tell (stat failed, file busy, load timed out) keeps using the last trusted key only while
 /// the file confirmed it less than <see cref="MaxFallbackAge"/> ago; after that, retryable <see cref="PoolKeyBusy"/>
-/// (R4-005, R4-006).</item>
+/// (R4-005, R4-006). Not when the stat showed the file changed (R5-004): a busy or slow read of a new version fails
+/// closed with <see cref="PoolKeyBusy"/> at once.</item>
 /// <item>A definite answer from the file (not found, untrusted, unreadable, a different key) replaces the cached one
 /// at once. A confirmed-missing file is created only in a new or empty pool folder (R2-005, R4-007).</item>
 /// </list>
@@ -196,10 +197,18 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
                     return FromFile(path, pool, previous with { ConfirmedAt = now });
                 }
 
+                // R5-004: the stat shows the file is no longer the version the cached key came from. Until the new version
+                // is read nothing may fall back to the old key: forget the last read now, so a timed-out caller can't either.
+                var changed = previous is not null && previous.Version != version;
+                if (changed && _entries.TryGetValue(path, out var current))
+                {
+                    _entries[path] = current with { Read = null };
+                }
+
                 var result = await Reader(poolPath, CancellationToken.None).ConfigureAwait(false);
                 return result.Value switch
                 {
-                    PoolKeyBusy busy => Fallback(path, pool, busy.Reason, remember: true),
+                    PoolKeyBusy busy => Fallback(path, pool, changed ? $"it has changed but can't be read yet: {busy.Reason}" : busy.Reason, remember: true),
                     PoolKeyFound or PoolKeyUnreadable => FromFile(path, pool, Vetted(path, version, pool, result)),
                     _ => Remember(path, result, read: null),
                 };

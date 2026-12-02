@@ -194,6 +194,60 @@ public sealed class PoolKeyCacheTests : IDisposable
         Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
     }
 
+    [Fact]
+    public async Task ARotatedFile_ThatCantBeReadYet_DoesNotKeepTheOldKeyAlive()
+    {
+        // R5-004: after 'rotate-key --grace-minutes 0 --force' (a leaked key), a busy read of the new file fell back to
+        // the old key for up to 2 min although the stat showed the file had changed.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var leaked = _f.KeyFor(pool);
+        var poolPath = _f.PoolPath(pool);
+        var (authoriser, _) = Counting();
+        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)).Value);
+
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero, force: true).Value);
+        _readBusy = true;
+        _f.Clock.Advance(PoolKeyStore.FreshWindow);
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)));
+
+        _statFails = true;                                // and a later stat failure has no confirmed key to fall back to
+        _f.Clock.Advance(PoolKeyStore.FreshWindow);
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)));
+        _f.Clock.Advance(TimeSpan.FromSeconds(100));
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)));
+        Assert.Contains(_f.KeyLog.Entries, e => e.Message.Contains("has changed but can't be read yet", StringComparison.Ordinal));
+        Assert.DoesNotContain(_f.KeyLog.Entries, e => e.Message.Contains("Using the key last read", StringComparison.Ordinal));
+
+        _statFails = _readBusy = false;
+        _f.Clock.Advance(PoolKeyStore.FreshWindow);
+        Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)).Value);
+        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(TestKeys.KeyIn(poolPath)), vm, CancellationToken.None)).Value);
+    }
+
+    [Fact]
+    public async Task ARotatedFile_WhoseReadHangs_DoesNotKeepTheOldKeyAlive_ForATimedOutCaller()
+    {
+        // R5-004, timeout path: the caller gave up waiting and fell back to the old key, though the stat had shown a change.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var leaked = _f.KeyFor(pool);
+        var poolPath = _f.PoolPath(pool);
+        using var gate = new ManualResetEventSlim(initialState: true);
+        var (authoriser, store) = Counting(loadTimeout: TimeSpan.FromMilliseconds(200), readGate: gate);
+        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)).Value);
+
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero, force: true).Value);
+        gate.Reset();
+        _f.Clock.Advance(PoolKeyStore.FreshWindow);
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)));
+
+        gate.Set();
+        await (store.InFlight(poolPath) ?? Task.CompletedTask);
+        Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)).Value);
+        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(TestKeys.KeyIn(poolPath)), vm, CancellationToken.None)).Value);
+    }
+
     [Theory]
     [InlineData("untrusted")]
     [InlineData("unreadable")]
