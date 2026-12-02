@@ -37,6 +37,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\HyperVolume.Csi\HyperVolume.Csi.csproj" Aliases="driver" />
+    <ProjectReference Include="..\HyperVolume.Csi.FakeAgent\HyperVolume.Csi.FakeAgent.csproj" />
   </ItemGroup>
 
 </Project>

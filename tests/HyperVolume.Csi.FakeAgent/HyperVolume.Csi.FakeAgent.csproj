@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A fake HyperVolume agent for the CSI driver's tests: the real wire protocol (ProtocolCodec, NDJSON) over Unix
+    sockets, an in-memory model of pools, VMs, volumes and leases, the agent's connection rules and fault injection.
+    A library for HyperVolume.Csi.Tests, and a small console host (Program.cs) for the csi-sanity harness (Stage 8).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\HyperVolume.Protocol\HyperVolume.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\HyperVolume.Transport\HyperVolume.Transport.csproj" />
+  </ItemGroup>
+
+</Project>
