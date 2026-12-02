@@ -16,24 +16,93 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     /// <summary>A cached file is re-read after this long even if its last-write time and length look unchanged.</summary>
     public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>How long a request waits for a shared key-file load before it gets <see cref="PoolKeyBusy"/> (hung storage).</summary>
+    public static readonly TimeSpan DefaultLoadTimeout = TimeSpan.FromSeconds(10);
+
     /// <param name="LoadedAt">Monotonic timestamp of the read.</param>
     private sealed record CacheEntry(DateTime LastWriteUtc, long Length, PoolKeyResult Result, long LoadedAt);
 
+    /// <summary>One shared check/load of a key file, run on the thread pool by whoever registered it.</summary>
+    private sealed class SharedLoad
+    {
+        private readonly TaskCompletionSource<PoolKeyResult> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _timeoutLogged;
+
+        public Task<PoolKeyResult> Task => _result.Task;
+
+        /// <summary>Runs <paramref name="load"/> on the thread pool; <paramref name="done"/> runs before the result is published.</summary>
+        public void Start(Func<Task<PoolKeyResult>> load, Action done) =>
+            _ = System.Threading.Tasks.Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await load().ConfigureAwait(false);
+                    done();
+                    _result.SetResult(result);
+                }
+                catch (Exception ex)
+                {
+                    done();
+                    _result.SetException(ex);
+                }
+            });
+
+        /// <summary>True the first time a waiter timed out on this load (so it is logged once, not per request).</summary>
+        public bool FirstTimeout() => Interlocked.Exchange(ref _timeoutLogged, 1) == 0;
+    }
+
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _reportedUnreadable = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, Lazy<Task<PoolKeyResult>>> _loading = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SharedLoad> _loading = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Reads a key file (tests replace it to observe or gate loads).</summary>
     internal Func<string, CancellationToken, Task<PoolKeyResult>> Reader { get; init; } = PoolKeyFiles.ReadAsync;
 
+    /// <summary>How long a request waits for the shared load (tests shorten it).</summary>
+    internal TimeSpan LoadTimeout { get; init; } = DefaultLoadTimeout;
+
     /// <summary>
-    /// The pool's keys, creating the file if it doesn't exist yet. <paramref name="poolPath"/> must exist. A load is
-    /// asynchronous (a busy file is retried with <c>Task.Delay</c>, never a blocked thread) and single-flight per path:
-    /// concurrent requests for the same pool share one read.
+    /// The pool's keys, creating the file if it doesn't exist yet. <paramref name="poolPath"/> must exist. All file I/O
+    /// (the stat, the read, and creating a missing file) runs in one shared task on the thread pool per path, never on
+    /// the caller's thread: concurrent requests for the same pool share it. A caller waits at most
+    /// <see cref="LoadTimeout"/> (then <see cref="PoolKeyBusy"/>, retryable; the load carries on and later callers join
+    /// it, so a hung CSV ties up one thread per pool, not one per request) and stops waiting when its own
+    /// <paramref name="cancellationToken"/> is cancelled. The shared load itself is not tied to any request's cancellation.
     /// </summary>
     public async Task<PoolKeyResult> GetAsync(string poolPath, string pool, CancellationToken cancellationToken)
     {
         var path = PoolKeyFiles.PathFor(poolPath);
+        var candidate = new SharedLoad();
+        var load = _loading.GetOrAdd(path, candidate);
+        if (ReferenceEquals(load, candidate))
+        {
+            // Registered first: start it. It leaves the in-flight table just before its result is published.
+            candidate.Start(() => RefreshAsync(poolPath, path, pool), () => _loading.TryRemove(new KeyValuePair<string, SharedLoad>(path, candidate)));
+        }
+
+        try
+        {
+            return await load.Task.WaitAsync(LoadTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            if (load.FirstTimeout())
+            {
+                logger.LogWarning(
+                    "Reading the key file of pool {Pool} has taken longer than {Timeout}; that pool's requests get poolKeyUnavailable until it completes (the storage may be hung)",
+                    pool, LoadTimeout);
+            }
+
+            return new PoolKeyBusy($"reading the key file took longer than {LoadTimeout}");
+        }
+    }
+
+    /// <summary>
+    /// The shared load: stat, then the cached result if the file is unchanged and fresh, else a read (or create, if
+    /// missing).
+    /// </summary>
+    private async Task<PoolKeyResult> RefreshAsync(string poolPath, string path, string pool)
+    {
         var info = new FileInfo(path);
         if (!info.Exists)
         {
@@ -47,23 +116,9 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
             return cached.Result;
         }
 
-        var load = _loading.GetOrAdd(path, _ => new Lazy<Task<PoolKeyResult>>(() => LoadAsync(poolPath, path, info, pool)));
-        return await load.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>One shared load: not tied to any one request's cancellation; leaves the in-flight table when done.</summary>
-    private async Task<PoolKeyResult> LoadAsync(string poolPath, string path, FileInfo info, string pool)
-    {
-        try
-        {
-            var result = await Reader(poolPath, CancellationToken.None).ConfigureAwait(false);
-            Remember(path, info, pool, result);
-            return result;
-        }
-        finally
-        {
-            _loading.TryRemove(path, out _);
-        }
+        var result = await Reader(poolPath, CancellationToken.None).ConfigureAwait(false);
+        Remember(path, info, pool, result);
+        return result;
     }
 
     private void Remember(string path, FileInfo info, string pool, PoolKeyResult result)

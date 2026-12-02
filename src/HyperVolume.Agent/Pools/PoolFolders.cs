@@ -62,12 +62,8 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
         {
             if (Directory.Exists(path))
             {
-                // A pool folder without a key file (created by an older agent, or by hand) gets one on first use.
-                if (!File.Exists(PoolKeyFiles.PathFor(path)))
-                {
-                    keys.Ensure(path, pool.Name);
-                }
-
+                // A pool folder without a key file (created by an older agent, or by hand) is handled by the first
+                // request's key load (PoolKeyStore.GetAsync), off the request thread: nothing more to do here.
                 return new PoolFolderReady(path, Created: false);
             }
 

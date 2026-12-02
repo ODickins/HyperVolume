@@ -34,13 +34,16 @@ public sealed class PoolKeyFileTests : IDisposable
     }
 
     [Fact]
-    public void ExistingPoolFolderWithoutKey_GetsOneOnFirstUse()
+    public async Task ExistingEmptyPoolFolderWithoutKey_GetsOneOnTheFirstRequest()
     {
         var pool = AuthTestFixture.Pool("legacy");
+        var vm = _f.AddVm("node-1", pool);
         Directory.CreateDirectory(_f.PoolPath(pool));
 
         Assert.IsType<PoolFolderReady>(_f.Folders.Ensure(pool).Value);
+        Assert.False(File.Exists(PoolKeyFiles.PathFor(_f.PoolPath(pool)))); // not on the folder check (R2-002: request thread)
 
+        Assert.Equal(UnauthorizedReason.MissingKey, Assert.IsType<UnauthorizedResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm)).Value).Reason);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(_f.PoolPath(pool)).Value);
     }
 
@@ -162,34 +165,105 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.Single(_f.Acl.Checked);
     }
 
+    /// <summary>A store whose reads block their thread <b>synchronously</b> until <paramref name="gate"/> is set, as a hung file open does.</summary>
+    private PoolKeyStore BlockingStore(ManualResetEventSlim gate, Action onRead, TimeSpan? loadTimeout = null) =>
+        new(_f.Acl, _f.Clock, _f.KeyLog)
+        {
+            Reader = (path, ct) =>
+            {
+                onRead();
+                gate.Wait(TimeSpan.FromSeconds(30));
+                return PoolKeyFiles.ReadAsync(path, ct);
+            },
+            LoadTimeout = loadTimeout ?? PoolKeyStore.DefaultLoadTimeout,
+        };
+
     [Fact]
-    public async Task ConcurrentRequests_ShareOneKeyFileLoad()
+    public async Task ConcurrentRequests_ShareOneKeyFileLoad_WithoutBlockingTheirThreads()
     {
-        // AUTH-011: N concurrent requests while the file is being (re)loaded must not mean N reads, each sleeping on a thread.
+        // AUTH-011 / R2-002: N concurrent requests while the file is being (re)loaded must mean one read, and no caller's
+        // thread may block on it (the reader here blocks synchronously, like a hung FileStream open).
         var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
         Directory.CreateDirectory(poolPath);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
-        var gate = new TaskCompletionSource();
+        using var gate = new ManualResetEventSlim();
         var reads = 0;
-        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog)
-        {
-            Reader = async (path, ct) =>
-            {
-                Interlocked.Increment(ref reads);
-                await gate.Task;
-                return await PoolKeyFiles.ReadAsync(path, ct);
-            },
-        };
+        var store = BlockingStore(gate, () => Interlocked.Increment(ref reads));
 
+        var started = System.Diagnostics.Stopwatch.StartNew();
         var requests = Enumerable.Range(0, 50).Select(_ => store.GetAsync(poolPath, "_default", CancellationToken.None)).ToList();
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"GetAsync blocked its caller for {started.Elapsed}");
         Assert.All(requests, r => Assert.False(r.IsCompleted));
-        gate.SetResult();
+        gate.Set();
         var results = await Task.WhenAll(requests);
 
         Assert.Equal(1, reads);
         Assert.All(results, r => Assert.IsType<PoolKeyFound>(r.Value));
         Assert.IsType<PoolKeyFound>((await store.GetAsync(poolPath, "_default", CancellationToken.None)).Value);
         Assert.Equal(1, reads); // cached now
+    }
+
+    [Fact]
+    public async Task WaitingForAHungKeyFileLoad_HonoursTheCallersCancellation()
+    {
+        // R2-002: a cancelled request must stop waiting, even though the shared load is stuck in a synchronous open.
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        Directory.CreateDirectory(poolPath);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
+        using var gate = new ManualResetEventSlim();
+        using var reading = new ManualResetEventSlim();
+        var store = BlockingStore(gate, reading.Set);
+
+        var first = store.GetAsync(poolPath, "_default", CancellationToken.None);
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.GetAsync(poolPath, "_default", cancelled.Token));
+
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"a cancelled waiter took {started.Elapsed}");
+        Assert.False(first.IsCompleted);
+        gate.Set();
+        Assert.IsType<PoolKeyFound>((await first).Value);
+    }
+
+    [Fact]
+    public async Task AHungKeyFileLoad_TimesOutAsBusy_LoggedOnce_AndLaterRequestsJoinIt()
+    {
+        var pool = AuthTestFixture.DefaultPool;
+        var poolPath = _f.PoolPath(pool);
+        Directory.CreateDirectory(poolPath);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
+        using var gate = new ManualResetEventSlim();
+        var reads = 0;
+        var store = BlockingStore(gate, () => Interlocked.Increment(ref reads), loadTimeout: TimeSpan.FromMilliseconds(200));
+
+        Assert.IsType<PoolKeyBusy>((await store.GetAsync(poolPath, "_default", CancellationToken.None)).Value);
+        Assert.IsType<PoolKeyBusy>((await store.GetAsync(poolPath, "_default", CancellationToken.None)).Value);
+
+        Assert.Equal(1, reads); // the second request joined the stuck load instead of starting another
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("longer than", StringComparison.Ordinal));
+        gate.Set();
+        for (var i = 0; i < 50 && (await store.GetAsync(poolPath, "_default", CancellationToken.None)).Value is PoolKeyBusy; i++)
+        {
+        }
+
+        Assert.IsType<PoolKeyFound>((await store.GetAsync(poolPath, "_default", CancellationToken.None)).Value);
+    }
+
+    [Fact]
+    public async Task AHungKeyFileLoad_GivesTheRequestPoolKeyUnavailable()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        using var gate = new ManualResetEventSlim();
+        var store = BlockingStore(gate, () => { }, loadTimeout: TimeSpan.FromMilliseconds(200));
+        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, _f.Folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
+
+        var result = await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None);
+
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>(result.Value).Code);
+        gate.Set();
     }
 
     [Fact]
