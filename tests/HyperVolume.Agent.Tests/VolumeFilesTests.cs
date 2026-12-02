@@ -10,6 +10,18 @@ public class VolumeFilesTests
     private const string Name = "pvc-0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a";
 
     [Fact]
+    public void Stat_TellsFoundFromConfirmedNotFound()
+    {
+        using var dir = new TempDirectory();
+        var file = dir.Combine("pvc-a.vhdx");
+        File.WriteAllText(file, "");
+
+        Assert.IsType<VolumeFileFound>(VolumeFiles.Stat(file).Value);
+        Assert.IsType<VolumeFileNotFound>(VolumeFiles.Stat(dir.Combine("pvc-b.vhdx")).Value);
+        Assert.IsType<VolumeFileNotFound>(VolumeFiles.Stat(dir.Combine("no-pool", "pvc-a.vhdx")).Value);
+    }
+
+    [Fact]
     public void Paths_ArePoolFolderPlusName()
     {
         var key = new VolumeKey("prod-k3s", Name);

@@ -115,6 +115,7 @@ public class ProtocolCodecTests
     [Theory]
     [InlineData(ErrorCode.InCheckpointChain, "inCheckpointChain")]
     [InlineData(ErrorCode.VmHasCheckpoints, "vmHasCheckpoints")]
+    [InlineData(ErrorCode.LeaseConflict, "leaseConflict")]
     [InlineData(ErrorCode.ClusterConfigUnavailable, "clusterConfigUnavailable")]
     public void CheckpointErrorCodes_EncodeCamelCase(ErrorCode code, string wire)
     {

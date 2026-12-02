@@ -13,6 +13,18 @@ public enum VolumeFileKind
 /// <summary>A file inside a pool folder. <see cref="Name"/> is null (and <see cref="InvalidReason"/> set) for an invalid volume name.</summary>
 public sealed record VolumeFileName(VolumeFileKind Kind, string? Name, string? InvalidReason);
 
+/// <summary>The volume file exists.</summary>
+public sealed record VolumeFileFound;
+
+/// <summary>The file system confirmed there is no such file (or no folder).</summary>
+public sealed record VolumeFileNotFound;
+
+/// <summary>The stat itself failed (I/O error, access denied, CSV metadata hiccup): whether the file exists is unknown.</summary>
+public sealed record VolumeFileStatFailed(string Reason);
+
+/// <summary>Whether a volume file exists, telling "not found" from "can't tell" (V3-001; <see cref="File.Exists(string)"/> is false for both).</summary>
+public union VolumeFileStat(VolumeFileFound, VolumeFileNotFound, VolumeFileStatFailed);
+
 /// <summary>
 /// Layout of the VHDX root, which is the volume database: <c>VhdRoot\&lt;pool&gt;\&lt;name&gt;.vhdx</c> is a managed
 /// volume and <c>&lt;name&gt;.lease</c> beside it is its lease. Files directly in VhdRoot, folders that aren't pool
@@ -29,6 +41,29 @@ public static class VolumeFiles
     /// <summary><c>VhdRoot\&lt;longest pool&gt;\&lt;128-char name&gt;.lease</c>: the longest path the agent can produce.</summary>
     public static int WorstCaseLeasePathLength(string root, int longestPoolFolder) =>
         Path.TrimEndingDirectorySeparator(root).Length + 1 + longestPoolFolder + 1 + VolumeNames.MaxLength + LeaseExtension.Length;
+
+    /// <summary>
+    /// Stats <paramref name="path"/>: only <c>FileNotFound</c>/<c>DirectoryNotFound</c> is a confirmed "not found"; any
+    /// other I/O or access error is <see cref="VolumeFileStatFailed"/>. Modelled on <c>PoolKeyStore.Stat</c> (R3-008).
+    /// <b>Verify on a real host</b> which errors a CSV reports for a missing file while it is redirected or pausing.
+    /// </summary>
+    public static VolumeFileStat Stat(string path)
+    {
+        try
+        {
+            // GetAttributes throws FileNotFound/DirectoryNotFound for a missing file and the real error otherwise.
+            _ = File.GetAttributes(path);
+            return new VolumeFileFound();
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new VolumeFileNotFound();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new VolumeFileStatFailed(ex.Message);
+        }
+    }
 
     public static string DiskFileName(string name) => name + DiskExtension;
 

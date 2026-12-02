@@ -58,9 +58,17 @@ public sealed class VolumeRequestHandlerTests : IDisposable
     private PoolCapacity NewCapacity() => new(_disk, Opt.Of(_capacity), new VirtualDiskSizeCache(_hyperV));
 
     /// <summary>An agent: its own in-process locks; shares the CSV folder, Hyper-V, inventory and disk space.</summary>
-    private VolumeRequestHandler NewHandler(VolumeLocks volumeLocks, PoolQuotaLock quotaLock) => new(
+    private VolumeRequestHandler NewHandler(VolumeLocks volumeLocks, PoolQuotaLock quotaLock, Func<string, VolumeFileStat>? stat = null,
+        ListLogger<VolumeRequestHandler>? log = null) => new(
         _rootState, _inventory, _poolFolders, _hyperV, _leases, volumeLocks, new PoolLocks(), quotaLock, new VmLocks(),
-        NewCapacity(), Opt.Of(_capacity), _clusterConfig, _time, new ListLogger<VolumeRequestHandler>());
+        NewCapacity(), Opt.Of(_capacity), _clusterConfig, _time, log ?? new ListLogger<VolumeRequestHandler>())
+    {
+        StatFile = stat ?? VolumeFiles.Stat,
+    };
+
+    /// <summary>A handler (same locks) whose file stat can't tell whether any volume exists: a CSV metadata hiccup.</summary>
+    private VolumeRequestHandler StatFailingHandler(ListLogger<VolumeRequestHandler>? log = null) =>
+        NewHandler(_volumeLocks, new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), _ => new VolumeFileStatFailed("I/O error (test)"), log);
 
     private VolumeReconciler NewReconciler() => new(
         Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _leases, _volumeLocks, _inventory,
@@ -738,6 +746,110 @@ public sealed class VolumeRequestHandlerTests : IDisposable
 
         Assert.Single(_hyperV.Get(_vm.Id).Disks);
         Assert.IsType<LeaseFound>((await LeaseOf("pvc-a")).Value);
+    }
+
+    // ---- V3-001: three-way stat, and "attached to the caller" decided first ----
+
+    [Fact]
+    public async Task Attach_StatFails_IsNotReady_AndNothingIsAttached()
+    {
+        await Inventory();
+        await Create("pvc-a", GiB);
+
+        var attach = await StatFailingHandler().AttachAsync(new AttachVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None);
+
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(attach));
+        Assert.Empty(_hyperV.Attached);
+        Assert.IsType<NoLease>((await LeaseOf("pvc-a")).Value);
+    }
+
+    [Fact]
+    public async Task Attach_AttachedToCaller_FileProbeFailing_IsAlreadyAttached()
+    {
+        await Inventory();
+        await Create("pvc-a", GiB);
+        var first = Assert.IsType<VolumeAttachedResponse>((await Attach("pvc-a")).Value);
+
+        var again = await StatFailingHandler().AttachAsync(new AttachVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None);
+
+        Assert.Equal(first with { AlreadyAttached = true }, Assert.IsType<VolumeAttachedResponse>(again.Value));
+        Assert.Single(_hyperV.Attached);
+    }
+
+    [Fact]
+    public async Task Attach_AttachedToCaller_CorruptLease_IsLeaseConflict_NotVolumeInUse()
+    {
+        await Inventory();
+        await Create("pvc-a", GiB);
+        await Attach("pvc-a");
+        File.WriteAllText(VolumeFiles.LeasePath(_root.Path, new VolumeKey(DefaultPool, "pvc-a")), "{not json");
+
+        Assert.Equal(ErrorCode.LeaseConflict, ErrorCodeOf(await Attach("pvc-a")));
+
+        Assert.Single(_hyperV.Get(_vm.Id).Disks); // still attached, nothing undone
+        Assert.Empty(_hyperV.Removed);
+        Assert.IsType<LeaseCorrupt>((await LeaseOf("pvc-a")).Value); // not taken over while unexpired
+    }
+
+    [Fact]
+    public async Task Attach_AttachedToCaller_AnotherVmsLiveLease_IsLeaseConflict_NotVolumeInUse()
+    {
+        await Inventory();
+        await Create("pvc-a", GiB);
+        await Attach("pvc-a");
+        var other = Guid.NewGuid();
+        await _leases.ReleaseAsync(new VolumeKey(DefaultPool, "pvc-a"), _vm.Id, CancellationToken.None);
+        await GiveLease("pvc-a", other);
+
+        Assert.Equal(ErrorCode.LeaseConflict, ErrorCodeOf(await Attach("pvc-a")));
+
+        Assert.Single(_hyperV.Get(_vm.Id).Disks);
+        Assert.Empty(_hyperV.Removed);
+        Assert.Equal(other, Assert.IsType<LeaseFound>((await LeaseOf("pvc-a")).Value).Lease.OwnerVmId); // never taken
+    }
+
+    [Fact]
+    public async Task Attach_AttachedToCaller_WithoutALease_IsAlreadyAttached_AndTakesTheLease()
+    {
+        await Inventory();
+        await Create("pvc-a", GiB);
+        await Attach("pvc-a");
+        await _leases.ReleaseAsync(new VolumeKey(DefaultPool, "pvc-a"), _vm.Id, CancellationToken.None);
+
+        Assert.True(Assert.IsType<VolumeAttachedResponse>((await Attach("pvc-a")).Value).AlreadyAttached);
+        Assert.Equal(_vm.Id, Assert.IsType<LeaseFound>((await LeaseOf("pvc-a")).Value).Lease.OwnerVmId);
+    }
+
+    [Fact]
+    public async Task Delete_StatFails_IsNotReady_TheFileIsUntouched_AndTheWarningIsThrottled()
+    {
+        // V3-001: File.Exists was false on any error, so a CSV hiccup answered deleted:false; the CSI takes that as
+        // success, Kubernetes deletes the PV and the VHDX is orphaned.
+        await Inventory();
+        await Create("pvc-a", GiB);
+        var log = new ListLogger<VolumeRequestHandler>();
+        var handler = StatFailingHandler(log);
+
+        var first = await handler.DeleteAsync(new DeleteVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None);
+        var again = await handler.DeleteAsync(new DeleteVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None);
+
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(first));
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(again));
+        Assert.True(File.Exists(DiskPath("pvc-a")));
+        Assert.Single(log.Entries, e => e.Message.Contains("Can't tell whether volume", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Resize_And_Create_StatFails_AreNotReady()
+    {
+        await Inventory();
+        await Create("pvc-a", GiB);
+        var handler = StatFailingHandler();
+
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await handler.ResizeAsync(new ResizeVolumeRequest { Name = "pvc-a", SizeBytes = 2 * GiB }, As(_vm), CancellationToken.None)));
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await handler.CreateAsync(new CreateVolumeRequest { Name = "pvc-b", SizeBytes = GiB }, As(_vm), CancellationToken.None)));
+        Assert.Empty(_hyperV.Resized);
+        Assert.Single(_hyperV.Created);
     }
 
     [Fact]

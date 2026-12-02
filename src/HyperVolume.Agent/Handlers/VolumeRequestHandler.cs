@@ -54,6 +54,11 @@ public sealed class VolumeRequestHandler(
 
     private readonly CallerPools _callerPools = new(inventory, vhdRoot, poolFolders);
     private readonly CheckpointInspector _checkpoints = new(hyperV);
+    private readonly VmLogThrottle _statFailureLog = new(timeProvider);
+    private readonly VmLogThrottle _leaseLog = new(timeProvider);
+
+    /// <summary>Stats a volume file (found / confirmed not found / can't tell). Tests replace it to inject failures.</summary>
+    internal Func<string, VolumeFileStat> StatFile { get; init; } = VolumeFiles.Stat;
 
     public async Task<AgentResponse> CreateAsync(CreateVolumeRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
@@ -82,7 +87,13 @@ public sealed class VolumeRequestHandler(
 
         using var quotaHandle = quotaLock.Value as IDisposable;
 
-        if (File.Exists(target.DiskPath))
+        var stat = StatDisk(target, "create");
+        if (stat.Value is VolumeFileStatFailed cantTell)
+        {
+            return CantTell(target, cantTell);
+        }
+
+        if (stat.Value is VolumeFileFound)
         {
             // Idempotent retry, or a name clash. An unreadable existing file is reported, never replaced or deleted.
             switch ((await hyperV.GetVirtualDiskSizeAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value)
@@ -126,17 +137,14 @@ public sealed class VolumeRequestHandler(
 
         using var volumeLock = await volumeLocks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
         using var changeMark = volumeLocks.MarkChangedOnExit(target.Key);
-        if (!File.Exists(target.DiskPath))
-        {
-            return NotFound(target);
-        }
-
         var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
         if (lookup.Value is not HostMachines { Me: var me, All: var machines })
         {
             return ErrorOf(lookup);
         }
 
+        // The checkpoint gates come first, as documented (vmHasCheckpoints also on an idempotent re-attach). Both are
+        // retryable, so neither tells the caller the disk isn't attached to it.
         // A chained volume's .vhdx is a stale parent: attaching it anywhere would lose (or corrupt) the checkpoint's data.
         if (await RefuseIfChainedAsync(target, machines, "attach", cancellationToken).ConfigureAwait(false) is { } chained)
         {
@@ -150,7 +158,21 @@ public sealed class VolumeRequestHandler(
             return new VmHasCheckpoints(me.Name, checkpoints.Count).ToProtocolError();
         }
 
-        var existing = me.Disks.FirstOrDefault(d => VolumeFiles.PathsEqual(d.Path, target.DiskPath));
+        // V3-001: "attached to the caller" is decided next, from the fresh listing, before the file probe and the lease,
+        // so notFound, volumeInUse and noFreeSlot always mean the volume isn't attached to the caller.
+        if (me.Disks.FirstOrDefault(d => VolumeFiles.PathsEqual(d.Path, target.DiskPath)) is { } existing)
+        {
+            return await AlreadyAttachedAsync(target, me, existing, cancellationToken).ConfigureAwait(false);
+        }
+
+        switch (StatDisk(target, "attach").Value)
+        {
+            case VolumeFileNotFound:
+                return NotFound(target);
+            case VolumeFileStatFailed cantTell:
+                return CantTell(target, cantTell);
+        }
+
         var otherHolder = machines.FirstOrDefault(vm => vm.Id != me.Id && vm.Disks.Any(d => VolumeFiles.PathsEqual(d.Path, target.DiskPath)));
         if (otherHolder is { IsOff: false })
         {
@@ -180,12 +202,6 @@ public sealed class VolumeRequestHandler(
                 return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected lease result.");
-        }
-
-        if (existing is not null)
-        {
-            // Already there: the listing above is fresh from Hyper-V, so report from it.
-            return await AttachedAsync(target, me, existing, alreadyAttached: true, cancellationToken).ConfigureAwait(false);
         }
 
         DiskAttachResult result;
@@ -283,9 +299,12 @@ public sealed class VolumeRequestHandler(
         }
 
         using var volumeLock = await volumeLocks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
-        if (!File.Exists(target.DiskPath))
+        switch (StatDisk(target, "resize").Value)
         {
-            return NotFound(target);
+            case VolumeFileNotFound:
+                return NotFound(target);
+            case VolumeFileStatFailed cantTell:
+                return CantTell(target, cantTell);
         }
 
         var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
@@ -380,9 +399,14 @@ public sealed class VolumeRequestHandler(
 
         using var volumeLock = await volumeLocks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
         using var changeMark = volumeLocks.MarkChangedOnExit(target.Key);
-        if (!File.Exists(target.DiskPath))
+        // Only a confirmed "not found" is deleted:false: the CSI takes it as success and Kubernetes forgets the PV, so a
+        // transient stat failure answered that way would orphan the VHDX (V3-001).
+        switch (StatDisk(target, "delete").Value)
         {
-            return new VolumeDeletedResponse { Pool = target.Pool.Name, Name = target.Key.Name, Deleted = false };
+            case VolumeFileNotFound:
+                return new VolumeDeletedResponse { Pool = target.Pool.Name, Name = target.Key.Name, Deleted = false };
+            case VolumeFileStatFailed cantTell:
+                return CantTell(target, cantTell);
         }
 
         var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
@@ -571,6 +595,62 @@ public sealed class VolumeRequestHandler(
                 return Error(ErrorCode.InternalError, "Unexpected VM query result.");
         }
     }
+
+    /// <summary>
+    /// Already attached to the caller (V3-001): success from the fresh listing whatever the file probe would say, with
+    /// the caller's lease ensured where possible. A lease held by another VM, or corrupt and unexpired, is
+    /// <c>leaseConflict</c> (split brain or corruption: never <c>volumeInUse</c>, which would read as "not attached to
+    /// you"). A lease that can't be written now (busy, root unavailable) doesn't fail it: the reconciler renews the lease
+    /// of a disk attached to a running VM.
+    /// </summary>
+    private async Task<AgentResponse> AlreadyAttachedAsync(Target target, VirtualMachine me, AttachedVirtualDisk disk, CancellationToken cancellationToken)
+    {
+        switch ((await leases.TryAcquireAsync(target.Key, me.Id, me.Name, cancellationToken).ConfigureAwait(false)).Value)
+        {
+            case LeaseHeldByOther held:
+                LogLeaseProblem(target, me, $"its lease is held by VM {held.Lease.OwnerVmName} on host {held.Lease.HostName}", "answered leaseConflict");
+                return Error(ErrorCode.LeaseConflict,
+                    $"Volume {target.Key} is attached to VM {me.Name}, but its lease is held by VM {held.Lease.OwnerVmName} on host {held.Lease.HostName} until {held.Lease.ExpiresUtc:o}.");
+            case LeaseCorrupt corrupt:
+                LogLeaseProblem(target, me, $"its lease is unreadable ({corrupt.Reason})", "answered leaseConflict");
+                return Error(ErrorCode.LeaseConflict,
+                    $"Volume {target.Key} is attached to VM {me.Name}, but its lease is unreadable, treated as held until {corrupt.HeldUntilUtc:o}.");
+            case LeaseContended contended:
+                LogLeaseProblem(target, me, $"its lease file is busy ({contended.Reason})", "reported attached; the reconciler renews the lease");
+                break;
+            case LeaseRootUnavailable unavailable:
+                LogLeaseProblem(target, me, $"its lease can't be written ({unavailable.Reason})", "reported attached; the reconciler renews the lease");
+                break;
+        }
+
+        // Already there: the listing above is fresh from Hyper-V, so report from it.
+        return await AttachedAsync(target, me, disk, alreadyAttached: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void LogLeaseProblem(Target target, VirtualMachine me, string problem, string outcome)
+    {
+        if (_leaseLog.ShouldLog(me.Id, out var suppressed))
+        {
+            logger.LogWarning("Volume {Volume} is attached to VM {VmName} ({VmId}), but {Problem}; {Outcome}. {Suppressed} similar warning(s) were not logged.",
+                target.Key, me.Name, me.Id, problem, outcome, suppressed);
+        }
+    }
+
+    /// <summary>Stats the volume's disk file; a stat that fails is logged (throttled per VM: a pod can repeat it).</summary>
+    private VolumeFileStat StatDisk(Target target, string action)
+    {
+        var stat = StatFile(target.DiskPath);
+        if (stat.Value is VolumeFileStatFailed failed && _statFailureLog.ShouldLog(target.VmId, out var suppressed))
+        {
+            logger.LogWarning("Can't tell whether volume {Volume} exists ({Reason}); {Action} answered notReady. {Suppressed} similar warning(s) were not logged.",
+                target.Key, failed.Reason, action, suppressed);
+        }
+
+        return stat;
+    }
+
+    private static ErrorResponse CantTell(Target target, VolumeFileStatFailed failed) =>
+        Error(ErrorCode.NotReady, $"Whether volume {target.Key} exists can't be told right now ({failed.Reason}); retry.");
 
     /// <summary>
     /// After a successful attach: list the VMs again and take the disk's placement from that listing (the same code

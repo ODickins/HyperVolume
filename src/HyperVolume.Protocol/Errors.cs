@@ -101,6 +101,14 @@ public enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("poolKeyUnavailable")]
     PoolKeyUnavailable,
+
+    /// <summary>
+    /// <c>attachVolume</c>: the disk <b>is</b> attached to the caller, but its lease is held by another VM or is corrupt and
+    /// unexpired (split brain or corruption; the agent's reconciler logs it). Not retryable by the agent alone, but not
+    /// final either: the caller must not treat it as "not attached to me".
+    /// </summary>
+    [JsonStringEnumMemberName("leaseConflict")]
+    LeaseConflict,
 }
 
 /// <summary>A message that could not be decoded or processed.</summary>
