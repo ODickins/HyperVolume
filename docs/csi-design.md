@@ -81,7 +81,7 @@ Never: controller `EXPAND_VOLUME`, `LIST_VOLUMES`, `PUBLISH_UNPUBLISH_VOLUME`.
 | GetPluginInfo | — | `csi.hypervolume.io`, product `Version` |
 | Probe | — | process/gRPC health only |
 | NodeGetInfo | `handshake` | waits ≤ 60 s for `inventoryReady`, non-null `storageId` and `maxManagedVolumes`; then node ID = VM ID, topology `csi.hypervolume.io/storage` = `storageId`, `max_volumes_per_node` = `maxManagedVolumes` − headroom (default 1). **Never send ≤ 0** (0 = unlimited): if the result is ≤ 0 and `managedAttachedCount == 0`, fail `Unavailable` + Node event ("no free SCSI slots; add a SCSI controller"); if disks are already attached, report `max(result, 1)` + event, so the plugin can still register and unstage them. |
-| CreateVolume | `createVolume` | §6 naming. Accessibility requirement **absent → create locally**; present and excluding this node's storage ID → `FailedPrecondition`. xfs minimum 300 MiB (round up within `limit_bytes`, else `OutOfRange`); ≤ 64 TiB. Returns `accessible_topology` = storage ID. Idempotent by name + size. |
+| CreateVolume | `createVolume` | §6 naming. Accessibility requirement **absent (or with no segments) → create locally**; present → some segment of `requisite` ∪ `preferred` must have `csi.hypervolume.io/storage` = this node's storage ID, else `FailedPrecondition` (a segment without that key never matches). Size: `required_bytes` (both 0 → 1 GiB; only `limit_bytes` set → min(1 GiB, limit)), raised to the fs minimum (xfs 300 MiB), rounded up to a whole MiB, then ≤ `limit_bytes` and ≤ 64 TiB, else `OutOfRange`. Returns `accessible_topology` = storage ID. Idempotent by name + size. |
 | DeleteVolume | `deleteVolume` | malformed ID → **OK** (can't be ours). Sends `expectedStorageId` (§9): agent refuses a mismatch → `FailedPrecondition` (never OK); confirmed `deleted:false` → OK; `notReady` (agent couldn't tell whether the file exists) → `Unavailable`. Cheap: parse, then one agent call, no handshake. |
 | ValidateVolumeCapabilities | `getVolume` (new, §9) | malformed ID or `notFound` → `NotFound`; else confirm supported caps. |
 | GetCapacity (M3) | `capacity` | `available_capacity` = `allocatableBytes`; `maximum_volume_size` = **0 when `csvFreeBytes − reserveBytes ≤ 0`**, else min(64 TiB, quota remaining). Only for the node's own segment. |
@@ -116,7 +116,7 @@ Malformed volume IDs on node RPCs: NodeStage, NodePublish, NodeExpand, NodeGetVo
 5. Size check vs `virtualSizeBytes`; guest smaller and `alreadyAttached:true` → one `device/rescan`, re-check. Mismatch → `Aborted`; never detach on a size mismatch.
 6. **Busy check before format or mount:** `open(dev, O_RDONLY|O_EXCL)` must succeed (fails with `EBUSY` while any filesystem in any mount namespace has it mounted, or it has holders); `findmnt`/holders used for the diagnostic message only.
 7. Format decision (below), then mount with pinned options.
-- Failure in 4–7: best-effort detach only if the device was **located** and the busy check passed (a lookup failure → `Aborted`, never a detach), using the same teardown as unstage (flush, `device/delete`, `detachVolume`); detach success → a final code is allowed; otherwise `Aborted`/`Unavailable`.
+- Failure in 4–7: best-effort detach only if the device was **located**, the busy check passed and nothing is mounted (a lookup failure → `Aborted`, never a detach), using the same teardown as unstage (flush, `device/delete`, `detachVolume`); detach success → a final code is allowed; otherwise `Aborted`/`Unavailable`. The detach is tried only where the failure is persistent: wrong filesystem or unknown data (→ `FailedPrecondition` after the detach), mkfs or mount failed (→ `Internal`). Read errors, a `blkid`/`wipefs` failure, a size mismatch, a busy device and shutdown return `Aborted` without a detach (`Rules/NodeStageRules.cs`).
 - **Shutdown:** once SIGTERM has been received, don't start mkfs; return `Aborted` (a rollout must not kill mkfs mid-way and leave a never-used volume needing the manual runbook).
 
 **Format only when all hold** (unit-tested against a fake exec layer):
@@ -125,7 +125,7 @@ The busy-check fd (`O_RDONLY|O_EXCL`) stays open through checks 1–4, so nothin
 2. First and last 1 MiB, read through that fd with `O_DIRECT`, are zeros.
 3. `blkid -p -o export` exits exactly 2.
 4. `wipefs -n -J` exits 0 **and** its parsed JSON has `"signatures": []` (it exits 1 with empty output when it can't open the device: never read empty output as "blank").
-Never `-f`/`-F`. Existing filesystem of another type → nothing mounted, busy check passes → best-effort detach → `FailedPrecondition` on detach success, else `Aborted`. Any other `blkid` result → `Aborted`. An interrupted mkfs leaves a never-used volume refusing to format → message + runbook (manual `wipefs` after confirming it never held data).
+Before checks 2–4: `blkid -p` exit 0 with `TYPE` = the requested type → mount it (no format); exit 0 with another `TYPE`, a partition table or anything else → refuse. Data in the edges, or `wipefs` signatures, with `blkid` exit 2 → refuse as unknown data (an interrupted mkfs). Never `-f`/`-F`. Existing filesystem of another type → nothing mounted, busy check passes → best-effort detach → `FailedPrecondition` on detach success, else `Aborted`. Any other `blkid` result → `Aborted`. An interrupted mkfs leaves a never-used volume refusing to format → message + runbook (manual `wipefs` after confirming it never held data).
 
 **NodeUnstage:**
 1. Malformed ID → unmount staging if mounted, OK.
@@ -137,7 +137,8 @@ Never `-f`/`-F`. Existing filesystem of another type → nothing mounted, busy c
    - Not locatable → one **targeted rescan** (`echo "0 0 <lun>" > /sys/class/scsi_host/hostN/scan`) and look again — this recovers a retry after an earlier attempt deleted the guest device and then failed to detach. Still not locatable → `Aborted` (never a blind detach).
    - Busy check (`O_EXCL`) fails → `Aborted` + log (orphaned pod bind mount after a kubelet restart, a mount in another namespace, holders).
    - Else `blockdev --flushbufs`, then re-check the `N:0:0:<lun>` device's major:minor and write `delete` through that sysfs path.
-   If `getVolume` says not attached to this VM, or `notFound`, skip to step 6.
+   If `getVolume` says not attached to this VM, or `notFound`, skip to step 6. Attached to this VM without a VMBus ID or LUN → `Aborted`.
+   A failed unmount → `Internal`; a failed rescan, flush or `device/delete` → `Aborted`.
 6. `detachVolume` (with `expectedStorageId`). `wasAttached:false` → OK. `inCheckpointChain` → error (disk stays attached, kubelet retries).
 
 **Lock files:** files under `<pluginDir>/locks` are never deleted (deleting one while another process waits on it lets both believe they hold the lock).
@@ -204,6 +205,8 @@ Agent code always in the gRPC message (`agent: volumeInUse: …`). Node-RPC erro
 | `poolRefused` / `handshakeRefused` | FailedPrecondition | FailedPrecondition | **Aborted** | FailedPrecondition | FailedPrecondition |
 
 NodeStage column follows §7's final-code rule; any post-attach failure is `Aborted`/`Unavailable` regardless of this table unless a detach succeeded in the same call.
+
+A "—" cell (a result the RPC shouldn't see) maps like "other agent errors". Connection failures include an unreadable key file and an undecodable or unexpected reply. Two columns aren't shown. ValidateVolumeCapabilities (`getVolume`): first row `Unavailable`, timeout `DeadlineExceeded`, `invalidArgument` `InvalidArgument`, `notFound` `NotFound`, `storageIdMismatch` and `poolRefused` `FailedPrecondition`, `unauthorized` `Unauthenticated`, anything else `Internal`. NodeGetInfo (`handshake`): first row `Unavailable`, timeout `DeadlineExceeded`, `unauthorized` `Unauthenticated`, `poolRefused`/`handshakeRefused` `FailedPrecondition`, anything else `Internal`. The table as code: `Rules/ErrorMapping.cs`.
 
 ## 12. Operations
 - **Driver-emitted events** go on the **Node** object (needs a Kubernetes client; `events create/patch` already in the union RBAC): orphans, storage-ID change, checkpoint warnings, self-check failures, SCSI-slot exhaustion. M1 can ship without them.
