@@ -1196,6 +1196,35 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 }
 
+public class AclNameLookupTests
+{
+    [Fact]
+    public void SidNames_AreLookedUpOncePerSid()
+    {
+        // R2-011: SecurityIdentifier.Translate can block on a domain controller; the ACL check runs on every refresh.
+        var calls = 0;
+        var verifier = new WindowsPoolKeyAclVerifier { Translate = sid => { Interlocked.Increment(ref calls); return "CONTOSO\\" + sid; } };
+        const string users = "S-1-5-32-545";
+        const string other = "S-1-5-21-1-2-3-1001";
+
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal("CONTOSO\\S-1-5-32-545", verifier.NameOf(users));
+            verifier.NameOf(other);
+        }
+
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void AnUnmappableSid_FallsBackToTheSidString()
+    {
+        var verifier = new WindowsPoolKeyAclVerifier { Translate = _ => throw new System.Security.Principal.IdentityNotMappedException() };
+
+        Assert.Equal("S-1-5-21-1-2-3-1001", verifier.NameOf("S-1-5-21-1-2-3-1001"));
+    }
+}
+
 public class KeyComparerTests
 {
     [Theory]

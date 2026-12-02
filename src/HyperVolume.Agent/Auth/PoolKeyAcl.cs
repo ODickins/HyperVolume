@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
@@ -40,7 +41,7 @@ public interface IPoolKeyAclVerifier
 /// WRITE_DAC, WRITE_OWNER, GENERIC_WRITE or GENERIC_ALL, is <see cref="PoolKeyAclUnsafe"/>; one granting only read
 /// (or generic read/execute) is <see cref="PoolKeyAclTooOpen"/>. For the folder: a foreign owner, or an Allow entry
 /// (applying to the folder itself) granting create-files, delete-children, delete, WRITE_DAC, WRITE_OWNER or generic
-/// write/all, is <see cref="PoolKeyAclTooOpen"/>.
+/// write/all, is <see cref="PoolKeyAclTooOpen"/>. Account names are only for log/CLI text and are cached per SID.
 /// </summary>
 public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
 {
@@ -60,7 +61,7 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
     private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdministratorsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
 
-    public PoolKeyAclResult Verify(string path) => Check(() => new FileInfo(path).GetAccessControl(), static security =>
+    public PoolKeyAclResult Verify(string path) => Check(() => new FileInfo(path).GetAccessControl(), security =>
     {
         var modify = new List<string>();
         var read = new List<string>();
@@ -86,7 +87,7 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
             : new PoolKeyAclRestricted();
     });
 
-    public PoolKeyAclResult VerifyFolder(string path) => Check(() => new DirectoryInfo(path).GetAccessControl(), static security =>
+    public PoolKeyAclResult VerifyFolder(string path) => Check(() => new DirectoryInfo(path).GetAccessControl(), security =>
     {
         var others = new List<string>();
         if (ForeignOwner(security) is { } owner)
@@ -133,15 +134,26 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
         }
     }
 
-    private static string NameOf(SecurityIdentifier sid)
+    private readonly ConcurrentDictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Looks up the account name of a SID string (tests replace it to count calls).</summary>
+    internal Func<string, string> Translate { get; init; } = static sid => new SecurityIdentifier(sid).Translate(typeof(NTAccount)).Value;
+
+    private string NameOf(SecurityIdentifier sid) => NameOf(sid.Value);
+
+    /// <summary>
+    /// The account name for log and CLI text, looked up once per SID and cached (R2-011): a lookup can block on a
+    /// domain controller, and the check runs on every key-file refresh. Falls back to the SID string.
+    /// </summary>
+    internal string NameOf(string sid) => _names.GetOrAdd(sid, s =>
     {
         try
         {
-            return sid.Translate(typeof(NTAccount)).Value;
+            return Translate(s);
         }
-        catch (IdentityNotMappedException)
+        catch (Exception ex) when (ex is IdentityNotMappedException or SystemException)
         {
-            return sid.Value;
+            return s;
         }
-    }
+    });
 }
