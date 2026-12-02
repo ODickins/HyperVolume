@@ -1220,7 +1220,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         var otherVm = _f.AddVm("node-3", pool);
         foreach (var guess in new[] { nearMiss, old, current[..8] })
         {
-            listener.Accept(new FakeClient(otherVm, AuthTestFixture.WithKey("handshake", guess) + "\n"), stop.Token); // each evicts the one before
+            listener.Accept(new FakeClient(otherVm, AuthTestFixture.WithKey("handshake", guess) + "\n"), stop.Token); // each evicts the one before, or is refused while it is fresh (R5-002)
         }
 
         await stop.CancelAsync();

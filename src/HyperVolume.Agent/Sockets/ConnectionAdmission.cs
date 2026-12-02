@@ -24,17 +24,27 @@ public sealed class AdmittedConnection : IDisposable
     private readonly ConnectionAdmission _owner;
     private readonly CancellationTokenSource _evicted = new();
 
-    internal AdmittedConnection(ConnectionAdmission owner, Guid vmId, long sequence)
+    internal AdmittedConnection(ConnectionAdmission owner, Guid vmId, long sequence, long openedAt)
     {
         _owner = owner;
         VmId = vmId;
         Sequence = sequence;
+        OpenedAt = openedAt;
     }
 
     public Guid VmId { get; }
 
     /// <summary>Admission order (lower = older).</summary>
     internal long Sequence { get; }
+
+    /// <summary>Monotonic timestamp of admission (<see cref="ConnectionAdmission.EvictionGrace"/>).</summary>
+    internal long OpenedAt { get; }
+
+    /// <summary>
+    /// The session has looked at the connection: it read a line (a request or a blank line) or found nothing to read.
+    /// Ends the <see cref="ConnectionAdmission.EvictionGrace"/>. Written under the owner's lock.
+    /// </summary>
+    internal bool Seen { get; set; }
 
     // Guarded by the owner's lock.
     internal long? LastAuthorisedAt { get; set; }
@@ -49,7 +59,23 @@ public sealed class AdmittedConnection : IDisposable
     /// <summary>Set (under the owner's lock) before <see cref="Evicted"/> is cancelled.</summary>
     public bool IsEvicted { get; internal set; }
 
-    public void RequestStarted() => _owner.Update(this, c => c.InFlight++);
+    public void RequestStarted() => _owner.Update(this, c =>
+    {
+        c.InFlight++;
+        c.Seen = true;
+    });
+
+    /// <summary>
+    /// The session found nothing to read, or read a blank line: the connection has had its chance to send its first
+    /// request, so its <see cref="ConnectionAdmission.EvictionGrace"/> ends (R5-002).
+    /// </summary>
+    public void NothingToRead()
+    {
+        if (!Seen)
+        {
+            _owner.Update(this, c => c.Seen = true);
+        }
+    }
 
     public void RequestEnded() => _owner.Update(this, c => c.InFlight--);
 
@@ -73,8 +99,9 @@ public sealed class AdmittedConnection : IDisposable
 /// ping-only connection stops being protected). Budgets: <see cref="MaxConcurrentConnections"/> per host,
 /// <see cref="AgentOptions.MaxConnectionsPerVm"/> per caller VM, of which at most <see cref="MaxUnauthorisedPerVm"/>
 /// not authorised. A full budget <b>evicts</b> rather than refuses: an idle (no request in flight, R4-001) connection
-/// that isn't authorised, never-authorised ones before lapsed ones; the caller VM's own first, and at the host limit
-/// from the VM holding the most such connections; oldest first. If none can be evicted the new connection is refused.
+/// that isn't authorised and is past its <see cref="EvictionGrace"/>, never-authorised ones before lapsed ones; the
+/// caller VM's own first, and at the host limit from the VM holding the most such connections; oldest first. If none
+/// can be evicted the new connection is refused.
 /// Evictions and refusals are each logged at Warning at most once a minute per VM, with a suppressed count. Thread-safe.
 /// </summary>
 public sealed class ConnectionAdmission(AgentOptions options, ConnectionLimits limits, TimeProvider timeProvider, ILogger<ConnectionAdmission> logger)
@@ -82,6 +109,15 @@ public sealed class ConnectionAdmission(AgentOptions options, ConnectionLimits l
     public const int MaxConcurrentConnections = 128;
 
     public const int MaxUnauthorisedPerVm = 4;
+
+    /// <summary>
+    /// R5-002: a new connection isn't evicted until its session has looked at it (read a line, or found nothing to read:
+    /// <see cref="AdmittedConnection.NothingToRead"/>), and at most this long after admission. Otherwise a few quick
+    /// connects evicted the CSI's connection before its first request (already sent) was read. Ending the grace when
+    /// the session finds nothing to read, not only after this time, means a keyless pod can't keep its slots protected
+    /// by reconnecting continuously: a silent connection is protected only until its session first runs.
+    /// </summary>
+    public static readonly TimeSpan EvictionGrace = TimeSpan.FromSeconds(2);
 
     private readonly Dictionary<Guid, List<AdmittedConnection>> _open = [];
     private readonly VmLogThrottle _refusalLog = new(timeProvider);
@@ -143,7 +179,7 @@ public sealed class ConnectionAdmission(AgentOptions options, ConnectionLimits l
         if (_refusalLog.ShouldLog(vmId, out var suppressed))
         {
             logger.LogWarning(
-                "Refused a connection from VM {VmId}: {Reason}, and none of them can be closed to make room (each is authorised or has a request in flight). {Suppressed} similar refusal(s) for this VM were not logged.",
+                "Refused a connection from VM {VmId}: {Reason}, and none of them can be closed to make room (each is authorised, has a request in flight, or has just opened and not been read yet). {Suppressed} similar refusal(s) for this VM were not logged.",
                 vmId, reason, suppressed);
         }
 
@@ -156,6 +192,16 @@ public sealed class ConnectionAdmission(AgentOptions options, ConnectionLimits l
         lock (_lock)
         {
             return _open.GetValueOrDefault(vmId)?.Count ?? 0;
+        }
+    }
+
+    /// <summary>Connections of <paramref name="vmId"/> still in their <see cref="EvictionGrace"/> (tests).</summary>
+    internal int InGraceFor(Guid vmId)
+    {
+        lock (_lock)
+        {
+            var now = timeProvider.GetTimestamp();
+            return _open.GetValueOrDefault(vmId)?.Count(c => InGrace(c, now)) ?? 0;
         }
     }
 
@@ -207,13 +253,16 @@ public sealed class ConnectionAdmission(AgentOptions options, ConnectionLimits l
     private bool IsAuthorised(AdmittedConnection connection, long now) =>
         connection.LastAuthorisedAt is { } at && timeProvider.GetElapsedTime(at, now) < limits.AuthorisationLapse;
 
+    private bool InGrace(AdmittedConnection connection, long now) =>
+        !connection.Seen && timeProvider.GetElapsedTime(connection.OpenedAt, now) < EvictionGrace;
+
     /// <summary>
-    /// The connection to evict among <paramref name="candidates"/>: idle and not authorised; never-authorised before
+    /// The connection to evict among <paramref name="candidates"/>: idle, not authorised and not in its grace; never-authorised before
     /// lapsed; then from the VM holding the most never-authorised (for lapsed ones: the most) connections; then oldest.
     /// </summary>
     private AdmittedConnection? VictimLocked(IEnumerable<AdmittedConnection> candidates, long now) =>
         candidates
-            .Where(c => c.InFlight == 0 && !IsAuthorised(c, now))
+            .Where(c => c.InFlight == 0 && !IsAuthorised(c, now) && !InGrace(c, now))
             .OrderBy(c => c.LastAuthorisedAt is null ? 0 : 1)
             .ThenByDescending(c => c.LastAuthorisedAt is null ? _open[c.VmId].Count(o => o.LastAuthorisedAt is null) : _open[c.VmId].Count)
             .ThenBy(c => c.Sequence)
@@ -226,7 +275,7 @@ public sealed class ConnectionAdmission(AgentOptions options, ConnectionLimits l
             _open[vmId] = vm = [];
         }
 
-        var connection = new AdmittedConnection(this, vmId, ++_sequence);
+        var connection = new AdmittedConnection(this, vmId, ++_sequence, timeProvider.GetTimestamp());
         vm.Add(connection);
         _total++;
         return connection;

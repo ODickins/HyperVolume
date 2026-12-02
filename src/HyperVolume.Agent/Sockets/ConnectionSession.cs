@@ -100,7 +100,13 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
 
                     using var timer = new CancellationTokenSource(wait, timeProvider);
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token);
-                    read = await reader.ReadLineAsync(deadline.Token).ConfigureAwait(false);
+                    var pending = reader.ReadLineAsync(deadline.Token);
+                    if (!pending.IsCompleted)
+                    {
+                        connection?.NothingToRead(); // R5-002: its first request, if sent, would have been there
+                    }
+
+                    read = await pending.ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested)
                 {
@@ -131,6 +137,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         return;
 
                     case LineRead line when IsBlank(line.Bytes.Span):
+                        connection?.NothingToRead();
                         continue;
 
                     case LineRead line:

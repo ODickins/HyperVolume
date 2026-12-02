@@ -21,8 +21,13 @@ public sealed class ConnectionAdmissionTests
     private ConnectionAdmission Admission(int perVm = AgentOptions.DefaultMaxConnectionsPerVm) =>
         new(new AgentOptions { MaxConnectionsPerVm = perVm }, ConnectionLimits.Default, _clock, _log);
 
-    private static AdmittedConnection Admit(ConnectionAdmission admission, Guid vm) =>
-        Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection;
+    /// <summary>Admits a connection whose session has run and is waiting for a request (its eviction grace is over).</summary>
+    private static AdmittedConnection Admit(ConnectionAdmission admission, Guid vm)
+    {
+        var connection = Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection;
+        connection.NothingToRead();
+        return connection;
+    }
 
     private static List<AdmittedConnection> Fill(ConnectionAdmission admission, Guid vm, int count, bool authorised) =>
         [.. Enumerable.Range(0, count).Select(_ =>
@@ -45,7 +50,7 @@ public sealed class ConnectionAdmissionTests
 
         for (var i = 0; i < ConnectionAdmission.MaxConcurrentConnections; i++)
         {
-            Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(a).Value); // its own oldest is evicted each time
+            Admit(admission, a); // its own oldest is evicted each time
         }
 
         Assert.Equal(ConnectionAdmission.MaxUnauthorisedPerVm, admission.OpenFor(a));
@@ -97,13 +102,85 @@ public sealed class ConnectionAdmissionTests
         var csi = Admit(admission, vm);
         csi.RequestStarted();
 
-        var churn = Enumerable.Range(0, 100).Select(_ => admission.TryAdmit(vm).Value).ToList();
+        for (var i = 0; i < 100; i++)
+        {
+            Admit(admission, vm);
+        }
 
         Assert.False(csi.IsEvicted);
-        Assert.All(churn, r => Assert.IsType<ConnectionAdmitted>(r));
         csi.RequestEnded();
         Fill(admission, vm, ConnectionAdmission.MaxUnauthorisedPerVm, authorised: false);
         Assert.True(csi.IsEvicted); // idle and never authorised again: evictable like any other
+    }
+
+    [Fact]
+    public void FreshConnection_IsNotEvicted_ByTheNextFewConnects_BeforeItCanSendItsFirstRequest()
+    {
+        // R5-002: a CSI connection was evictable from admission until its first line was read, so 4 quick connects from a
+        // keyless pod on its VM closed it before its (already sent) handshake was read.
+        var admission = Admission();
+        var vm = Guid.NewGuid();
+        var csi = Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection;
+        var quick = Enumerable.Range(0, ConnectionAdmission.MaxUnauthorisedPerVm - 1)
+            .Select(_ => Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection).ToList();
+
+        Assert.IsType<ConnectionRefused>(admission.TryAdmit(vm).Value); // every candidate is fresh: refuse the newcomer
+        Assert.False(csi.IsEvicted);
+
+        _clock.Advance(ConnectionAdmission.EvictionGrace);                // grace over (a session that never ran)
+        Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value);
+        Assert.True(csi.IsEvicted);                                       // then the oldest goes, as before
+        Assert.All(quick, c => Assert.False(c.IsEvicted));
+    }
+
+    [Fact]
+    public void TheGrace_EndsWhenTheSessionFindsNothingToRead_OrReadsALine()
+    {
+        var admission = Admission();
+        var vm = Guid.NewGuid();
+        var silent = Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection;
+        var pinged = Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection;
+        var fresh = Enumerable.Range(0, 2).Select(_ => Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection).ToList();
+        silent.NothingToRead();
+        pinged.RequestStarted();
+        pinged.RequestEnded();
+
+        Admit(admission, vm);
+        Admit(admission, vm);
+
+        Assert.True(silent.IsEvicted);
+        Assert.True(pinged.IsEvicted);
+        Assert.All(fresh, c => Assert.False(c.IsEvicted));
+    }
+
+    [Fact]
+    public void AKeylessPodConnectingContinuously_CantKeepTheNodesCsiOut()
+    {
+        // R5-002 turned around: if fresh connections were protected for a fixed time whatever they did, a pod reconnecting
+        // in a loop would keep all 4 of its slots fresh and every CSI connect would be refused. The grace ends once the
+        // session has run and found nothing to read, so the pod's silent connections are evictable almost at once.
+        var admission = Admission();
+        var vm = Guid.NewGuid();
+        AdmittedConnection? csi = null;
+        for (var i = 0; i < 1000; i++)
+        {
+            if (admission.TryAdmit(vm).Value is ConnectionAdmitted { Connection: var pod })
+            {
+                pod.NothingToRead(); // its session ran: nothing sent
+            }
+
+            if (i % 100 == 50 && csi is null)
+            {
+                csi = Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection; // the clock never moves
+            }
+        }
+
+        Assert.NotNull(csi);
+        Assert.False(csi.IsEvicted);                    // and, still unread, it survives 950 further connects
+        csi.RequestStarted();                           // its handshake is read ...
+        Assert.True(csi.MarkAuthorised());              // ... and authorised: out of the keyless budget
+        csi.RequestEnded();
+        Assert.Contains(_log.Entries, e => e.Message.Contains("Closed an idle connection", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -299,7 +376,12 @@ public sealed class ConnectionEvictionTests : IDisposable
         var (listener, admission) = _f.Listener();
         using var stop = new CancellationTokenSource();
         var idle = Enumerable.Range(0, AgentOptions.DefaultMaxConnectionsPerVm).Select(_ => new FakeClient(vm, "")).ToList();
-        idle.ForEach(c => listener.Accept(c, stop.Token));
+        foreach (var c in idle)
+        {
+            listener.Accept(c, stop.Token);
+            Assert.True(SpinWait.SpinUntil(() => admission.InGraceFor(vm) == 0, Wait)); // its session ran: nothing to read
+        }
+
         Assert.Equal(ConnectionAdmission.MaxUnauthorisedPerVm, admission.OpenFor(vm));
         var survivors = idle.TakeLast(ConnectionAdmission.MaxUnauthorisedPerVm).ToList();
 
@@ -343,6 +425,7 @@ public sealed class ConnectionEvictionTests : IDisposable
         }
 
         Flood(3 * AgentOptions.DefaultMaxConnectionsPerVm);
+        Assert.True(SpinWait.SpinUntil(() => admission.InGraceFor(vm) == 0, Wait)); // the flood's sessions have run (R5-002 grace)
         var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
         listener.Accept(csi, stop.Token);
         Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
@@ -381,6 +464,64 @@ public sealed class ConnectionEvictionTests : IDisposable
         await stop.CancelAsync();
         await listener.WhenAllServed().WaitAsync(Wait);
         Assert.Equal(0, admission.OpenTotal);
+    }
+
+    [Fact]
+    public async Task ACsiConnectionNotReadYet_IsNotEvicted_ByFourQuickKeylessConnects_AndItsHandshakeIsServed()
+    {
+        // R5-002: the accept loop admitted 4 more connections before the CSI's session had read its handshake; the CSI's
+        // connection, the oldest never-authorised one, was evicted and its request never answered.
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        var (listener, admission) = _f.Listener();
+        using var stop = new CancellationTokenSource();
+        var slot = Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(vm).Value).Connection; // its session hasn't run yet
+        var quick = Enumerable.Range(0, ConnectionAdmission.MaxUnauthorisedPerVm).Select(_ => new FakeClient(vm, "")).ToList();
+        quick.ForEach(c => listener.Accept(c, stop.Token));
+        Assert.False(slot.IsEvicted);
+
+        var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
+        var run = _f.Session().RunAsync(csi.OpenStream(), new CallerContext(vm), slot, stop.Token);
+
+        Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
+        await stop.CancelAsync();
+        await run.WaitAsync(Wait);
+        await listener.WhenAllServed().WaitAsync(Wait);
+    }
+
+    [Fact]
+    public async Task AKeylessPodReconnectingInALoop_CantKeepTheNodesCsiOut()
+    {
+        // R5-002 turned around: a fixed grace for every new connection would let a pod reconnecting in a loop keep its 4
+        // slots permanently fresh, so every CSI connect was refused. A silent connection's grace ends when its session runs.
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        var (listener, admission) = _f.Listener();
+        using var stop = new CancellationTokenSource();
+        using var churning = new CancellationTokenSource();
+        var churn = Task.Run(() =>
+        {
+            for (var i = 0; !churning.IsCancellationRequested && i < 100_000; i++)
+            {
+                listener.Accept(new FakeClient(vm, ""), stop.Token);
+            }
+        });
+        Assert.True(SpinWait.SpinUntil(() => admission.OpenFor(vm) == ConnectionAdmission.MaxUnauthorisedPerVm, Wait)); // the pod holds its slots
+
+        var served = false;
+        for (var attempt = 0; attempt < 200 && !served; attempt++) // the manual clock never moves: no grace ever expires
+        {
+            var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
+            listener.Accept(csi, stop.Token);
+            served = await Task.WhenAny(csi.FirstLine, csi.Closed).WaitAsync(Wait) == csi.FirstLine;
+            await Task.Delay(5);
+        }
+
+        await churning.CancelAsync();
+        await churn.WaitAsync(Wait);
+        Assert.True(served, "every CSI connect was refused");
+        await stop.CancelAsync();
+        await listener.WhenAllServed().WaitAsync(Wait);
     }
 
     [Fact]
@@ -507,6 +648,8 @@ public sealed class ConnectionEvictionTests : IDisposable
                 idle.Add(client);
                 listener.Accept(client, stop.Token);
             }
+
+            Assert.True(SpinWait.SpinUntil(() => admission.InGraceFor(attacker) == 0, Wait));
         }
 
         Assert.Equal(ConnectionAdmission.MaxConcurrentConnections, admission.OpenTotal);
