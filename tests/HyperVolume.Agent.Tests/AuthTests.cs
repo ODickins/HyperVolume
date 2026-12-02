@@ -45,12 +45,12 @@ public sealed class PoolKeyFileTests : IDisposable
     }
 
     [Fact]
-    public void NoKeyFile_IsCreated_WhileTheRootIsUnavailable()
+    public async Task NoKeyFile_IsCreated_WhileTheRootIsUnavailable()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("team-a"));
         _f.RootState.Available = false;
 
-        Assert.Equal(ErrorCode.VhdRootUnavailable, Assert.IsType<ErrorResponse>(_f.Authoriser.Authorise(new AuthKey("x"), vm).Value).Code);
+        Assert.Equal(ErrorCode.VhdRootUnavailable, Assert.IsType<ErrorResponse>((await _f.Authoriser.AuthoriseAsync(new AuthKey("x"), vm, CancellationToken.None)).Value).Code);
         Assert.False(Directory.Exists(_f.PoolPath(AuthTestFixture.Pool("team-a"))));
     }
 
@@ -132,7 +132,7 @@ public sealed class PoolKeyFileTests : IDisposable
     }
 
     [Fact]
-    public void ExistingKeyFile_HasItsAclCheckedOnFirstLoad_AndAgainWhenItChanges_LoggedOncePerVersion()
+    public async Task ExistingKeyFile_HasItsAclCheckedOnFirstLoad_AndAgainWhenItChanges_LoggedOncePerVersion()
     {
         // AUTH-006: a key file the agent didn't create (or whose ACL changed later) was never checked.
         var poolPath = _f.PoolPath(AuthTestFixture.Pool("team-a"));
@@ -140,26 +140,70 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
         _f.Acl.Result = new PoolKeyAclTooOpen(["BUILTIN\\Users"]);
 
-        Assert.IsType<PoolKeyFound>(_f.Keys.Get(poolPath, "team-a").Value);
-        Assert.IsType<PoolKeyFound>(_f.Keys.Get(poolPath, "team-a").Value);
+        Assert.IsType<PoolKeyFound>((await _f.Keys.GetAsync(poolPath, "team-a", CancellationToken.None)).Value);
+        Assert.IsType<PoolKeyFound>((await _f.Keys.GetAsync(poolPath, "team-a", CancellationToken.None)).Value);
         Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("BUILTIN\\Users", StringComparison.Ordinal));
 
         PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero);
         File.SetLastWriteTimeUtc(PoolKeyFiles.PathFor(poolPath), DateTime.UtcNow.AddSeconds(5));
-        Assert.IsType<PoolKeyFound>(_f.Keys.Get(poolPath, "team-a").Value);
+        Assert.IsType<PoolKeyFound>((await _f.Keys.GetAsync(poolPath, "team-a", CancellationToken.None)).Value);
 
         Assert.Equal(2, _f.KeyLog.Entries.Count(e => e.Level == LogLevel.Error));
     }
 
     [Fact]
-    public void NewKeyFile_IsCheckedOnce_NotAgainOnItsFirstRequest()
+    public async Task NewKeyFile_IsCheckedOnce_NotAgainOnItsFirstRequest()
     {
         var pool = AuthTestFixture.Pool("team-a");
         var ready = Assert.IsType<PoolFolderReady>(_f.Folders.Ensure(pool).Value);
 
-        Assert.IsType<PoolKeyFound>(_f.Keys.Get(ready.Path, pool.Name).Value);
+        Assert.IsType<PoolKeyFound>((await _f.Keys.GetAsync(ready.Path, pool.Name, CancellationToken.None)).Value);
 
         Assert.Single(_f.Acl.Checked);
+    }
+
+    [Fact]
+    public async Task ConcurrentRequests_ShareOneKeyFileLoad()
+    {
+        // AUTH-011: N concurrent requests while the file is being (re)loaded must not mean N reads, each sleeping on a thread.
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        Directory.CreateDirectory(poolPath);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
+        var gate = new TaskCompletionSource();
+        var reads = 0;
+        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog)
+        {
+            Reader = async (path, ct) =>
+            {
+                Interlocked.Increment(ref reads);
+                await gate.Task;
+                return await PoolKeyFiles.ReadAsync(path, ct);
+            },
+        };
+
+        var requests = Enumerable.Range(0, 50).Select(_ => store.GetAsync(poolPath, "_default", CancellationToken.None)).ToList();
+        Assert.All(requests, r => Assert.False(r.IsCompleted));
+        gate.SetResult();
+        var results = await Task.WhenAll(requests);
+
+        Assert.Equal(1, reads);
+        Assert.All(results, r => Assert.IsType<PoolKeyFound>(r.Value));
+        Assert.IsType<PoolKeyFound>((await store.GetAsync(poolPath, "_default", CancellationToken.None)).Value);
+        Assert.Equal(1, reads); // cached now
+    }
+
+    [Fact]
+    public async Task BusyKeyFile_IsReportedBusy_ByTheAsyncRead()
+    {
+        // Needs share-mode enforcement (Windows, the CSV); Linux emulates FileShare.None with advisory locks.
+        var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
+        _f.KeyFor(AuthTestFixture.DefaultPool);
+        using (new FileStream(PoolKeyFiles.PathFor(poolPath), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.IsType<PoolKeyBusy>((await PoolKeyFiles.ReadAsync(poolPath, CancellationToken.None)).Value);
+        }
+
+        Assert.IsType<PoolKeyFound>((await PoolKeyFiles.ReadAsync(poolPath, CancellationToken.None)).Value);
     }
 
     [Fact]

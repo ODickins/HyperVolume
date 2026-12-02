@@ -31,7 +31,7 @@ public sealed class RequestAuthoriser(
     private readonly HashSet<(Guid VmId, string Pool, DateTimeOffset Expires)> _previousKeyLogged = [];
     private readonly Lock _lock = new();
 
-    public AuthorisationResult Authorise(AuthKey? presented, Guid callerVmId)
+    public async Task<AuthorisationResult> AuthoriseAsync(AuthKey? presented, Guid callerVmId, CancellationToken cancellationToken)
     {
         var vm = inventory.Current?.Vms.GetValueOrDefault(callerVmId);
         PoolInfo pool;
@@ -65,7 +65,7 @@ public sealed class RequestAuthoriser(
                 return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
         }
 
-        if (keys.Get(poolPath, pool.Name).Value is not PoolKeyFound { Key: var key })
+        if ((await keys.GetAsync(poolPath, pool.Name, cancellationToken).ConfigureAwait(false)).Value is not PoolKeyFound { Key: var key })
         {
             return Error(ErrorCode.PoolKeyUnavailable,
                 "This VM's pool key can't be read on the Hyper-V host right now; retry. If it persists, an administrator must check the agent log.");

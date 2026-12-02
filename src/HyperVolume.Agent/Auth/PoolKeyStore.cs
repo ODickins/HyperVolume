@@ -15,9 +15,17 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _reportedUnreadable = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Lazy<Task<PoolKeyResult>>> _loading = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The pool's keys, creating the file if it doesn't exist yet. <paramref name="poolPath"/> must exist.</summary>
-    public PoolKeyResult Get(string poolPath, string pool)
+    /// <summary>Reads a key file (tests replace it to observe or gate loads).</summary>
+    internal Func<string, CancellationToken, Task<PoolKeyResult>> Reader { get; init; } = PoolKeyFiles.ReadAsync;
+
+    /// <summary>
+    /// The pool's keys, creating the file if it doesn't exist yet. <paramref name="poolPath"/> must exist. A load is
+    /// asynchronous (a busy file is retried with <c>Task.Delay</c>, never a blocked thread) and single-flight per path:
+    /// concurrent requests for the same pool share one read.
+    /// </summary>
+    public async Task<PoolKeyResult> GetAsync(string poolPath, string pool, CancellationToken cancellationToken)
     {
         var path = PoolKeyFiles.PathFor(poolPath);
         var info = new FileInfo(path);
@@ -32,7 +40,27 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
             return cached.Result;
         }
 
-        var result = PoolKeyFiles.Read(poolPath);
+        var load = _loading.GetOrAdd(path, _ => new Lazy<Task<PoolKeyResult>>(() => LoadAsync(poolPath, path, info, pool)));
+        return await load.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>One shared load: not tied to any one request's cancellation; leaves the in-flight table when done.</summary>
+    private async Task<PoolKeyResult> LoadAsync(string poolPath, string path, FileInfo info, string pool)
+    {
+        try
+        {
+            var result = await Reader(poolPath, CancellationToken.None).ConfigureAwait(false);
+            Remember(path, info, pool, result);
+            return result;
+        }
+        finally
+        {
+            _loading.TryRemove(path, out _);
+        }
+    }
+
+    private void Remember(string path, FileInfo info, string pool, PoolKeyResult result)
+    {
         switch (result.Value)
         {
             case PoolKeyFound:
@@ -50,8 +78,6 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
                 logger.LogDebug("Key file of pool {Pool} is busy: {Reason}", pool, busy.Reason);
                 break;
         }
-
-        return result;
     }
 
     /// <summary>

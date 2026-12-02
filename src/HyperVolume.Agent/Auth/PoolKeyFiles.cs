@@ -67,37 +67,15 @@ public static class PoolKeyFiles
     /// <summary>A new key: a random (v4) UUID, lowercase with dashes.</summary>
     public static string NewKey() => Guid.NewGuid().ToString("D");
 
+    /// <summary>Reads the key file, retrying while it is busy or empty (blocking back-off: CLI and create/rotate only).</summary>
     public static PoolKeyResult Read(string poolPath)
     {
-        var path = PathFor(poolPath);
         PoolKeyResult last = new PoolKeyMissing();
         for (var attempt = 1; attempt <= Attempts; attempt++)
         {
-            try
+            if (ReadOnce(poolPath, out last))
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                if (stream.Length == 0)
-                {
-                    // Being created right now by another agent, or left empty by a crash: retry, then report it.
-                    last = new PoolKeyUnreadable($"'{path}' is empty");
-                }
-                else
-                {
-                    return Parse(ReadAll(stream), path);
-                }
-            }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-            {
-                return new PoolKeyMissing();
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                return new PoolKeyUnreadable($"cannot read '{path}': {ex.Message}");
-            }
-            catch (IOException ex)
-            {
-                // A sharing violation: another host is writing it.
-                last = new PoolKeyBusy($"'{path}' is open elsewhere ({ex.Message})");
+                return last;
             }
 
             if (attempt < Attempts)
@@ -107,6 +85,64 @@ public static class PoolKeyFiles
         }
 
         return last;
+    }
+
+    /// <summary>
+    /// <see cref="Read"/> for the request path: the back-off between attempts is a <see cref="Task.Delay(TimeSpan, CancellationToken)"/>,
+    /// so a busy file never blocks a thread-pool thread.
+    /// </summary>
+    public static async Task<PoolKeyResult> ReadAsync(string poolPath, CancellationToken cancellationToken)
+    {
+        PoolKeyResult last = new PoolKeyMissing();
+        for (var attempt = 1; attempt <= Attempts; attempt++)
+        {
+            if (ReadOnce(poolPath, out last))
+            {
+                return last;
+            }
+
+            if (attempt < Attempts)
+            {
+                await Task.Delay(BackoffDelay(attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return last;
+    }
+
+    /// <summary>One attempt. True when <paramref name="result"/> is final; false when it is worth retrying (busy or empty).</summary>
+    private static bool ReadOnce(string poolPath, out PoolKeyResult result)
+    {
+        var path = PathFor(poolPath);
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length == 0)
+            {
+                // Left empty by an older in-place write, or by a human: retry, then report it.
+                result = new PoolKeyUnreadable($"'{path}' is empty");
+                return false;
+            }
+
+            result = Parse(ReadAll(stream), path);
+            return true;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            result = new PoolKeyMissing();
+            return true;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            result = new PoolKeyUnreadable($"cannot read '{path}': {ex.Message}");
+            return true;
+        }
+        catch (IOException ex)
+        {
+            // A sharing violation: another host has it open exclusively.
+            result = new PoolKeyBusy($"'{path}' is open elsewhere ({ex.Message})");
+            return false;
+        }
     }
 
     /// <summary>
@@ -407,5 +443,7 @@ public static class PoolKeyFiles
         return reader.ReadToEnd();
     }
 
-    private static void Backoff(int attempt) => Thread.Sleep(Random.Shared.Next(20, 80) * attempt);
+    private static TimeSpan BackoffDelay(int attempt) => TimeSpan.FromMilliseconds(Random.Shared.Next(20, 80) * attempt);
+
+    private static void Backoff(int attempt) => Thread.Sleep(BackoffDelay(attempt));
 }

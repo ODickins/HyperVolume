@@ -31,7 +31,7 @@ public sealed class RequestDispatcher(
             }
 
             var key = (request.Value as IAuthenticatedRequest)?.AuthKey;
-            switch (authoriser.Authorise(key, caller.VmId).Value)
+            switch ((await authoriser.AuthoriseAsync(key, caller.VmId, cancellationToken).ConfigureAwait(false)).Value)
             {
                 case Authorised authorised:
                     caller = caller with { AuthorisedPool = authorised.Pool.Name };
