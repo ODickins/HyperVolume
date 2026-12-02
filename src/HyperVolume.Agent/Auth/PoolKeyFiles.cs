@@ -23,8 +23,11 @@ public sealed record PoolKey(string AuthKey, DateTimeOffset AuthKeyCreatedUtc, s
         $"PoolKey {{ AuthKeyCreatedUtc = {AuthKeyCreatedUtc:o}, PreviousAuthKeyExpiresUtc = {PreviousAuthKeyExpiresUtc:o}, keys redacted }}";
 }
 
-/// <summary>The pool's key file was read (or written). <see cref="Created"/>: this call created it.</summary>
-public sealed record PoolKeyFound(PoolKey Key, bool Created = false);
+/// <summary>
+/// The pool's key file was read (or written). <see cref="Created"/>: this call created it. <see cref="Acl"/>: the ACL
+/// verdict taken through the same handle the key was read from (R3-003), or null when the read wasn't asked to check it.
+/// </summary>
+public sealed record PoolKeyFound(PoolKey Key, bool Created = false, PoolKeyAclResult? Acl = null);
 
 /// <summary>No <c>_pool.json</c> in the pool folder (or no pool folder).</summary>
 public sealed record PoolKeyMissing;
@@ -79,13 +82,17 @@ public static class PoolKeyFiles
     /// <summary>A new key: a random (v4) UUID, lowercase with dashes.</summary>
     public static string NewKey() => Guid.NewGuid().ToString("D");
 
-    /// <summary>Reads the key file, retrying while it is busy or empty (blocking back-off: CLI and create/rotate only).</summary>
-    public static PoolKeyResult Read(string poolPath)
+    /// <summary>
+    /// Reads the key file, retrying while it is busy or empty (blocking back-off: CLI and create/rotate only). With
+    /// <paramref name="verifyAcl"/>, the ACL is checked through the handle the key was read from and returned in
+    /// <see cref="PoolKeyFound.Acl"/>.
+    /// </summary>
+    public static PoolKeyResult Read(string poolPath, Func<FileStream, PoolKeyAclResult>? verifyAcl = null)
     {
         PoolKeyResult last = new PoolKeyMissing();
         for (var attempt = 1; attempt <= Attempts; attempt++)
         {
-            if (ReadOnce(poolPath, out last))
+            if (ReadOnce(poolPath, verifyAcl, out last))
             {
                 return last;
             }
@@ -103,12 +110,17 @@ public static class PoolKeyFiles
     /// <see cref="Read"/> for the request path: the back-off between attempts is a <see cref="Task.Delay(TimeSpan, CancellationToken)"/>,
     /// so a busy file never blocks a thread-pool thread.
     /// </summary>
-    public static async Task<PoolKeyResult> ReadAsync(string poolPath, CancellationToken cancellationToken)
+    public static Task<PoolKeyResult> ReadAsync(string poolPath, CancellationToken cancellationToken) =>
+        ReadAsync(poolPath, verifyAcl: null, cancellationToken);
+
+    /// <inheritdoc cref="ReadAsync(string, CancellationToken)"/>
+    /// <param name="verifyAcl">Checks the ACL through the handle the key is read from (see <see cref="Read"/>).</param>
+    public static async Task<PoolKeyResult> ReadAsync(string poolPath, Func<FileStream, PoolKeyAclResult>? verifyAcl, CancellationToken cancellationToken)
     {
         PoolKeyResult last = new PoolKeyMissing();
         for (var attempt = 1; attempt <= Attempts; attempt++)
         {
-            if (ReadOnce(poolPath, out last))
+            if (ReadOnce(poolPath, verifyAcl, out last))
             {
                 return last;
             }
@@ -123,7 +135,7 @@ public static class PoolKeyFiles
     }
 
     /// <summary>One attempt. True when <paramref name="result"/> is final; false when it is worth retrying (busy or empty).</summary>
-    private static bool ReadOnce(string poolPath, out PoolKeyResult result)
+    private static bool ReadOnce(string poolPath, Func<FileStream, PoolKeyAclResult>? verifyAcl, out PoolKeyResult result)
     {
         var path = PathFor(poolPath);
         try
@@ -137,6 +149,12 @@ public static class PoolKeyFiles
             }
 
             result = Parse(ReadAll(stream), path);
+            if (verifyAcl is not null && result.Value is PoolKeyFound found)
+            {
+                // R3-003: the verdict comes from this handle, so it is about exactly the file the key was read from.
+                result = found with { Acl = verifyAcl(stream) };
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

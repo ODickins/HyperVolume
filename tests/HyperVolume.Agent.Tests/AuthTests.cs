@@ -906,6 +906,52 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
+    public async Task PlantedKeyFile_SwappedBackBeforeTheAclCheck_IsStillNotTrusted()
+    {
+        // R3-003: the key was read through one open and the ACL checked through later path opens. Someone who can create
+        // and delete files in the pool folder could plant their file for the read and restore the real one (owned by
+        // Administrators) before the check, and the planted key was trusted and cached. The ACL now comes from the
+        // reading handle.
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var genuine = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        var poolPath = _f.PoolPath(AuthTestFixture.Pool("cluster-a"));
+        var path = PoolKeyFiles.PathFor(poolPath);
+        var aside = path + ".aside";
+        var planted = PoolKeyFiles.NewKey();
+        _f.Acl.FolderResult = new PoolKeyAclTooOpen(["BUILTIN\\Users"]);
+        _f.Acl.ByContent = content => content.Contains(planted, StringComparison.Ordinal)
+            ? new PoolKeyAclUnsafe(["CONTOSO\\mallory (owner)"])  // the attacker owns the file they wrote
+            : new PoolKeyAclRestricted();
+        _f.Acl.DuringFolderCheck = _ =>
+        {
+            if (File.Exists(aside))
+            {
+                File.Move(aside, path, overwrite: true);       // restore the real file between the read and the file check
+            }
+        };
+
+        var lastWrite = File.GetLastWriteTimeUtc(path);
+        File.Move(path, aside);
+        File.WriteAllText(path, PoolKeyFiles.Serialise(new PoolKey(planted, _f.Clock.GetUtcNow(), null, null)));
+        File.SetLastWriteTimeUtc(path, lastWrite);
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+
+        var reply = await _f.SendAsync(AuthTestFixture.WithKey("capacity", planted), vm);
+
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>(reply.Value).Code);
+        Assert.False(File.Exists(aside));
+        Assert.Contains(path, _f.Acl.CheckedByHandle);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.IsNotType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", planted), vm)).Value);
+            _f.Clock.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", genuine), vm)).Value);
+    }
+
+    [Fact]
     public async Task PoolFolderOthersCanWriteTo_IsLoggedAtError_ButRequestsAreStillServed()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));

@@ -550,6 +550,25 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
         Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(verifier.Verify(path).Value).Principals);
     }
 
+    [Fact]
+    public void KeyFile_CheckedThroughTheReadingHandle_GivesTheSameVerdictAsByPath()
+    {
+        // R3-003: the agent takes the verdict from the handle it read the key through (GetAccessControl on the FileStream).
+        var pool = _temp.Combine("pool");
+        new RestrictedPoolFolderCreator().Create(pool);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        var path = PoolKeyFiles.PathFor(pool);
+        var verifier = new WindowsPoolKeyAclVerifier();
+
+        Assert.IsType<PoolKeyAclRestricted>(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(pool, verifier.Verify).Value).Acl?.Value);
+
+        var security = new FileInfo(path).GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.WriteData, AccessControlType.Allow));
+        new FileInfo(path).SetAccessControl(security);
+
+        Assert.IsType<PoolKeyAclUnsafe>(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(pool, verifier.Verify).Value).Acl?.Value);
+    }
+
     [Theory]
     [InlineData(FileSystemRights.WriteData)]
     [InlineData(FileSystemRights.AppendData)]

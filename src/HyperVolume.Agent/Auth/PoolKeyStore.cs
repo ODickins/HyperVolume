@@ -58,8 +58,11 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     private readonly ConcurrentDictionary<string, (string Verdict, (DateTime, long) Version)> _aclReported = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SharedLoad> _loading = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Reads a key file (tests replace it to observe or gate loads).</summary>
-    internal Func<string, CancellationToken, Task<PoolKeyResult>> Reader { get; init; } = PoolKeyFiles.ReadAsync;
+    /// <summary>
+    /// Reads a key file, checking its ACL through the same handle (R3-003). Tests replace it to observe or gate loads; a
+    /// reader that doesn't check the ACL leaves <see cref="Vet"/> to check it by path.
+    /// </summary>
+    internal Func<string, CancellationToken, Task<PoolKeyResult>> Reader { get; init; } = (poolPath, ct) => PoolKeyFiles.ReadAsync(poolPath, acl.Verify, ct);
 
     /// <summary>How long a request waits for the shared load (tests shorten it).</summary>
     internal TimeSpan LoadTimeout { get; init; } = DefaultLoadTimeout;
@@ -195,8 +198,13 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
 
                 break;
             case PoolKeyFound:
-                // Another agent created it meanwhile.
-                result = Vet(path, new FileInfo(path), pool, result);
+                // Another agent created it meanwhile: read it again with the ACL taken from the reading handle (R3-003).
+                result = PoolKeyFiles.Read(poolPath, acl.Verify);
+                if (result.Value is PoolKeyFound)
+                {
+                    result = Vet(path, new FileInfo(path), pool, result);
+                }
+
                 break;
             case PoolKeyUnreadable unreadable:
                 ReportUnreadable(path, DateTime.MinValue, pool, unreadable);
@@ -238,13 +246,17 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
 
     /// <summary>
     /// Checks the key file's and the pool folder's ACLs (R2-004), on every (re)load of the file, so an ACL-only change is
-    /// seen within <see cref="RefreshInterval"/>. A key file that others can modify, re-permission or own, or whose ACL
+    /// seen within <see cref="RefreshInterval"/>. The key file's verdict is the one taken through the handle the key was
+    /// read from (<see cref="PoolKeyFound.Acl"/>, R3-003): someone who can replace files in the folder can't get a
+    /// planted key trusted by restoring the real file before the check. Only a key this agent just created (whose value
+    /// didn't come from the file) is checked by path. A key file that others can modify, re-permission or own, or whose ACL
     /// can't be read, is not trusted: <see cref="PoolKeyUntrusted"/> (fail closed). Read-only exposure of the file, and a
     /// folder others can create or delete files in, are logged at Error but don't refuse requests. Each problem is logged
     /// when it first appears, when it changes, and for each new version of the file; not on every refresh.
     /// </summary>
     private PoolKeyResult Vet(string path, FileInfo info, string pool, PoolKeyResult found)
     {
+        var fileAcl = found.Value is PoolKeyFound { Acl: { } fromHandle } ? fromHandle : acl.Verify(path);
         var version = (info.LastWriteTimeUtc, info.Length);
         var folder = Path.GetDirectoryName(path)!;
         switch (acl.VerifyFolder(folder).Value)
@@ -263,7 +275,7 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
                 break;
         }
 
-        switch (acl.Verify(path).Value)
+        switch (fileAcl.Value)
         {
             case PoolKeyAclUnsafe @unsafe:
                 ReportAcl(path, version, $"unsafe:{string.Join(",", @unsafe.Principals)}", () => logger.LogError(

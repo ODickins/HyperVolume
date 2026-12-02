@@ -30,6 +30,13 @@ public interface IPoolKeyAclVerifier
     /// <summary>The key file: <see cref="PoolKeyAclUnsafe"/> for write/owner exposure, <see cref="PoolKeyAclTooOpen"/> for read-only exposure.</summary>
     PoolKeyAclResult Verify(string path);
 
+    /// <summary>
+    /// <see cref="Verify(string)"/> for the key file open as <paramref name="file"/>: the very handle its key is read
+    /// through (R3-003), so a file swapped in or out by path between the read and the check can't be mistaken for the
+    /// one that was read.
+    /// </summary>
+    PoolKeyAclResult Verify(FileStream file);
+
     /// <summary>The pool folder: <see cref="PoolKeyAclTooOpen"/> when others can create or delete files in it (replace the key file).</summary>
     PoolKeyAclResult VerifyFolder(string path);
 }
@@ -61,7 +68,12 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
     private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdministratorsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
 
-    public PoolKeyAclResult Verify(string path) => Check(() => new FileInfo(path).GetAccessControl(), security =>
+    public PoolKeyAclResult Verify(string path) => Check(() => new FileInfo(path).GetAccessControl(), ClassifyFile);
+
+    /// <summary>Reads the security descriptor through the open handle (it needs READ_CONTROL, which a read handle has).</summary>
+    public PoolKeyAclResult Verify(FileStream file) => Check(file.GetAccessControl, ClassifyFile);
+
+    private PoolKeyAclResult ClassifyFile(FileSecurity security)
     {
         var modify = new List<string>();
         var read = new List<string>();
@@ -85,7 +97,7 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
         return modify.Count > 0 ? new PoolKeyAclUnsafe([.. modify.Concat(read).Distinct(StringComparer.Ordinal)])
             : read.Count > 0 ? new PoolKeyAclTooOpen([.. read.Distinct(StringComparer.Ordinal)])
             : new PoolKeyAclRestricted();
-    });
+    }
 
     public PoolKeyAclResult VerifyFolder(string path) => Check(() => new DirectoryInfo(path).GetAccessControl(), security =>
     {

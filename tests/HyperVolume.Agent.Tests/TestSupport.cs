@@ -476,6 +476,18 @@ public sealed class FakeAclVerifier : IPoolKeyAclVerifier
 
     public List<string> FoldersChecked { get; } = [];
 
+    /// <summary>Key files checked through an open handle (a subset of <see cref="Checked"/>).</summary>
+    public List<string> CheckedByHandle { get; } = [];
+
+    /// <summary>
+    /// When set, a key file's verdict depends on the file actually inspected: its content (read through the handle, or
+    /// by path) decides, instead of <see cref="Result"/>. Models "the attacker's file has the attacker's ACL".
+    /// </summary>
+    public Func<string, PoolKeyAclResult>? ByContent { get; set; }
+
+    /// <summary>Runs inside every folder check (e.g. to swap files between the read and the file check).</summary>
+    public Action<string>? DuringFolderCheck { get; set; }
+
     public PoolKeyAclResult Verify(string path)
     {
         lock (Checked)
@@ -483,7 +495,25 @@ public sealed class FakeAclVerifier : IPoolKeyAclVerifier
             Checked.Add(path);
         }
 
-        return Result;
+        return ByContent is { } byContent ? byContent(File.ReadAllText(path)) : Result;
+    }
+
+    public PoolKeyAclResult Verify(FileStream file)
+    {
+        lock (Checked)
+        {
+            Checked.Add(file.Name);
+            CheckedByHandle.Add(file.Name);
+        }
+
+        if (ByContent is not { } byContent)
+        {
+            return Result;
+        }
+
+        file.Position = 0;
+        using var reader = new StreamReader(file, leaveOpen: true);
+        return byContent(reader.ReadToEnd());
     }
 
     public PoolKeyAclResult VerifyFolder(string path)
@@ -493,6 +523,7 @@ public sealed class FakeAclVerifier : IPoolKeyAclVerifier
             FoldersChecked.Add(path);
         }
 
+        DuringFolderCheck?.Invoke(path);
         return FolderResult;
     }
 }
