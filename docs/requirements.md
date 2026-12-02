@@ -1,0 +1,102 @@
+# Development requirements
+
+What you need to build, test and deploy HyperVolume, with install commands for Windows (PowerShell, `winget`) and Linux. Versions are the ones the project is built and tested with. Newer patch versions are fine unless noted.
+
+Everything we write is C#. Go, Helm and the other CLIs below are **tools only**: they're used to run community test suites and to package or deploy. No Go code lives in this repository.
+
+## Summary
+| Tool | Version | Needed for | Windows | Linux |
+|---|---|---|---|---|
+| .NET SDK | **11.0.100** (pinned in `global.json`, `rollForward: latestFeature`) | building everything | required | required |
+| PowerShell | 7.x | `build.ps1` | built in (`pwsh` recommended) | required for `build.ps1` |
+| Git | any recent | source control | required | required |
+| GitHub CLI (`gh`) | any recent | PRs and releases | optional | optional |
+| WiX Toolset SDK | 7.0.1 (`global.json` `msbuild-sdks`) | the agent MSI | restored automatically by the build; no install | n/a (MSI builds on Windows only) |
+| Docker (with buildx) | 29.x engine, buildx 0.39 | CSI container image (Stage 9 onwards) | Docker Desktop, Linux containers mode (WSL 2) | Docker Engine |
+| Helm | **v4.3.2** | Helm chart (Stage 11 onwards) | required to deploy | required to deploy |
+| kubectl | match your cluster's minor version | deploying and testing on a cluster | required to deploy | required to deploy |
+| kubeconform | v0.8.0 | validating rendered manifests (CI, Stage 11) | optional | optional |
+| Go | 1.27.x | only to build `csi-sanity` and the Kubernetes `e2e.test` runner | optional | needed to run sanity locally |
+| csi-sanity | **v5.6.0** (`kubernetes-csi/csi-test`) | CSI conformance tests (Stage 8) | not runnable on Windows (use WSL 2 or CI) | optional locally; runs in CI |
+| grpcurl | v1.9.4 | poking the CSI socket by hand while debugging | optional | optional |
+
+## Windows (PowerShell)
+Run in an elevated PowerShell where noted. `winget` package IDs are given where they exist. If an ID isn't found on your machine, use the fallback link.
+
+```powershell
+# Required to build
+winget install --id Microsoft.DotNet.SDK.11 -e        # .NET 11 SDK
+# Fallback if the winget ID isn't available:
+#   Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
+#   ./dotnet-install.ps1 -Channel 11.0
+winget install --id Microsoft.PowerShell -e           # PowerShell 7 (pwsh)
+winget install --id Git.Git -e
+winget install --id GitHub.cli -e                      # optional
+
+# Container image (Stage 9 onwards)
+winget install --id Docker.DockerDesktop -e
+#   Then: enable WSL 2 and use Linux containers (Docker Desktop settings).
+
+# Deploying to a cluster (Stage 9 / 11 onwards)
+winget install --id Helm.Helm -e                       # v4.x
+winget install --id Kubernetes.kubectl -e
+
+# Optional tools
+winget install --id GoLang.Go -e                       # only to build csi-sanity / e2e.test
+#   kubeconform: download kubeconform-windows-amd64.zip from
+#     https://github.com/yannh/kubeconform/releases/tag/v0.8.0 and put kubeconform.exe on PATH
+#   grpcurl: download grpcurl_1.9.4_windows_x86_64.zip from
+#     https://github.com/fullstorydev/grpcurl/releases/tag/v1.9.4 and put grpcurl.exe on PATH
+```
+
+Check:
+```powershell
+dotnet --list-sdks        # must include 11.0.100 or a later 11.0.1xx
+pwsh --version
+docker version
+helm version --short
+kubectl version --client
+```
+
+`csi-sanity` needs Linux (loop devices, mounts, root), so run it in WSL 2 or leave it to CI.
+
+## Linux (bash, no root needed except Docker)
+This is how the development machine was set up. Everything goes under `~/.local`.
+
+```bash
+# .NET 11 SDK
+curl -sSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+bash dotnet-install.sh --channel 11.0 --install-dir ~/.dotnet
+export DOTNET_ROOT=~/.dotnet PATH=~/.dotnet:$PATH
+
+# Go 1.27.4 (checksum from https://go.dev/dl/)
+curl -sSLO https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+tar -C ~/.local -xzf go1.27.4.linux-amd64.tar.gz       # -> ~/.local/go
+export PATH=~/.local/go/bin:~/.local/bin:$PATH
+
+# Helm v4.3.2
+curl -sSLO https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz
+tar -xzf helm-v4.3.2-linux-amd64.tar.gz linux-amd64/helm && mv linux-amd64/helm ~/.local/bin/
+
+# kubeconform v0.8.0
+curl -sSLO https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+tar -xzf kubeconform-linux-amd64.tar.gz kubeconform && mv kubeconform ~/.local/bin/
+
+# grpcurl v1.9.4
+curl -sSLO https://github.com/fullstorydev/grpcurl/releases/download/v1.9.4/grpcurl_1.9.4_linux_x86_64.tar.gz
+tar -xzf grpcurl_1.9.4_linux_x86_64.tar.gz grpcurl && mv grpcurl ~/.local/bin/
+
+# csi-sanity v5.6.0 (built with Go into ~/.local/bin)
+GOPATH=~/.local/gopath GOBIN=~/.local/bin go install github.com/kubernetes-csi/csi-test/v5/cmd/csi-sanity@v5.6.0
+
+# PowerShell 7 for build.ps1 (snap or packages.microsoft.com)
+sudo snap install powershell --classic
+
+# kubectl: https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/
+```
+
+Verify every download against the checksum the project publishes (Go: go.dev/dl JSON; Helm: `.sha256sum`; grpcurl: `checksums.txt`; kubeconform: `CHECKSUMS`).
+
+## Runtime requirements (not development tools)
+- **Hyper-V hosts (agent):** Windows Server with the Hyper-V role; the VHDX root on a Cluster Shared Volume (or a local folder on a standalone host); host clocks in sync (domain time or NTP). The MSI installs the service and registers the Hyper-V socket service GUID.
+- **Kubernetes node VMs (CSI):** Linux VMs on those hosts, with at least one SCSI controller and checkpoints disabled (`Set-VM -CheckpointType Disabled`). Supported distributions: kubeadm and k3s. The minimum Kubernetes and kernel versions are pinned in Stage 2/9 of `docs/csi-implementation-plan.md`. The CSI image carries its own `xfsprogs`, `e2fsprogs` and `util-linux`.

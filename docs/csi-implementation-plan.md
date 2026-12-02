@@ -16,6 +16,8 @@ Each stage is one branch and one pull request into `development`, with its own e
 - Run the real-host tests on Hyper-V (Stages 9, 11 and the agent "verify on a real host" list).
 - Create the GHCR package and repository secrets (Stage 12).
 
+Tools and versions: [`requirements.md`](requirements.md).
+
 ---
 
 ## Stage 0 — Finish the agent branch (now)
@@ -124,8 +126,8 @@ Each stage is one branch and one pull request into `development`, with its own e
 ## Stage 8 — csi-sanity in CI
 **Goal:** the driver passes the community conformance suite automatically.
 
-- `test/sanity/`: a small Go module using `github.com/kubernetes-csi/csi-test/v5/pkg/sanity` with a custom `IDGenerator` producing `<storageId>/<name>`.
-- Harness: start the fake agent, the driver in node mode with a fake locator that maps each attach to a fresh `losetup` device, then run sanity.
+- Run the prebuilt **`csi-sanity` command-line tool** (`kubernetes-csi/csi-test` v5.6.0; a test tool, not project code; the repository stays C#-only). The driver's malformed-ID handling (§5) makes sanity's default ID generator work, so no custom Go harness is needed.
+- Harness (a PowerShell or bash script under `test/sanity/`): start the fake agent, the driver in node mode with a fake locator that maps each attach to a fresh `losetup` device, then run `csi-sanity --csi.endpoint=<socket> --csi.stagingdir=… --csi.mountdir=…`.
 - `.github/workflows/ci.yml`: build and test the solution on Ubuntu; run sanity as root; upload results.
 
 **Exit:** CI green on every PR from here on.
