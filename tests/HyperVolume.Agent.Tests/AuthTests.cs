@@ -95,6 +95,7 @@ public sealed class PoolKeyFileTests : IDisposable
     {
         // R3-008: FileInfo.Exists is false on any error, so a CSV hiccup dropped the cached key and logged the file as
         // missing (telling the admin to run 'auth init'), which also suppressed the message for a real loss later.
+        // (How long the key is kept: PoolKeyCacheTests.PersistentStatFailure_StopsUsingTheLastKey_….)
         var pool = AuthTestFixture.Pool("cluster-a");
         var vm = _f.AddVm("node-1", pool);
         var key = _f.KeyFor(pool);
@@ -106,19 +107,17 @@ public sealed class PoolKeyFileTests : IDisposable
         failing = true;
         for (var i = 0; i < 5; i++)
         {
-            _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+            _f.Clock.Advance(PoolKeyStore.FreshWindow);
             Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
         }
 
         Assert.DoesNotContain(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
-        var warnings = _f.KeyLog.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
-        Assert.Equal(3, warnings.Count); // at 30 s, 90 s and 150 s: at most once a minute
-        Assert.Contains("Using the key file as last read", warnings[0].Message, StringComparison.Ordinal);
-        Assert.Contains("1 similar", warnings[1].Message, StringComparison.Ordinal);
+        var warning = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Warning); // when it started, not per request
+        Assert.Contains("Using the key last read", warning.Message, StringComparison.Ordinal);
         Assert.True(File.Exists(PoolKeyFiles.PathFor(_f.PoolPath(pool))));
 
         failing = false;
-        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        _f.Clock.Advance(PoolKeyStore.FreshWindow);
         Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
         Assert.DoesNotContain(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
     }
@@ -163,27 +162,12 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
 
         File.WriteAllText(path, content); // restored from a backup
+        _f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
         Assert.Single(_f.KeyLog.Entries, e => e.Message.Contains("is present again", StringComparison.Ordinal));
 
         await LoseIt();
         Assert.Equal(2, _f.KeyLog.Entries.Count(e => e.Level == LogLevel.Error && e.Message.Contains("is missing", StringComparison.Ordinal)));
-    }
-
-    [Fact]
-    public async Task MissingKeyFile_InAFolderWithOnlyReservedOrTempFiles_IsCreated()
-    {
-        var pool = AuthTestFixture.DefaultPool;
-        var vm = _f.AddVm("node-1", pool);
-        var poolPath = _f.PoolPath(pool);
-        Directory.CreateDirectory(poolPath);
-        File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.LockFileName), "");
-        File.WriteAllText(Path.Combine(poolPath, "_quota.lock"), "");
-        File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"), "{");
-
-        await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
-
-        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value);
     }
 
     [Fact]
@@ -290,6 +274,7 @@ public sealed class PoolKeyFileTests : IDisposable
 
         PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero);
         File.SetLastWriteTimeUtc(PoolKeyFiles.PathFor(poolPath), DateTime.UtcNow.AddSeconds(5));
+        _f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
         Assert.IsType<PoolKeyFound>((await _f.Keys.GetAsync(poolPath, "team-a", CancellationToken.None)).Value);
 
         Assert.Equal(2, _f.KeyLog.Entries.Count(e => e.Level == LogLevel.Error));
@@ -833,6 +818,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         var vm = _f.AddVm("a-node", pool);
         var old = _f.KeyFor(pool);
         var current = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(60)).Value).Key.AuthKey;
+        _f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
 
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value);
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value);
@@ -873,6 +859,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         var replacement = new PoolKey(PoolKeyFiles.NewKey(), _f.Clock.GetUtcNow(), null, null);
         File.WriteAllText(path, PoolKeyFiles.Serialise(replacement));
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(5));
+        _f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
 
         Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Reason);
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", replacement.AuthKey), vm)).Value);
@@ -1133,117 +1120,6 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
-    public async Task RateLimitedVm_IsCheckedAgainstTheCachedKey_WithoutRereadingTheFile()
-    {
-        // R2-006: while a VM is rate-limited its failing requests are answered from the cached key (at most
-        // RefreshInterval old), with no file I/O on the request; R3-004 adds at most one background refresh per
-        // BackgroundRefreshInterval per file.
-        var pool = AuthTestFixture.DefaultPool;
-        var vm = _f.AddVm("node-1", pool);
-        var key = _f.KeyFor(pool);
-        var reads = 0;
-        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog) { Reader = (path, ct) => { Interlocked.Increment(ref reads); return PoolKeyFiles.ReadAsync(path, ct); } };
-        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, _f.Folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
-        var poolPath = _f.PoolPath(pool);
-        for (var i = 0; i < 6; i++)
-        {
-            await authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None);
-        }
-
-        Assert.True(_f.Tracker.IsRateLimited(vm));
-        Assert.Equal(1, reads);
-
-        // A key the cache accepts is verified against the file: a stale cache never accepts a key the file no longer has.
-        ReplaceKeyFile(poolPath, TimeSpan.FromSeconds(5));
-        Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
-        Assert.Equal(2, reads);
-
-        // A flood of failures: answered from the cache; the background refresh finds the file unchanged (a stat only).
-        for (var i = 0; i < 100; i++)
-        {
-            Assert.Equal(UnauthorizedReason.RateLimited, Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None)).Value).Reason);
-        }
-
-        await (store.InFlight(poolPath) ?? Task.CompletedTask);
-        Assert.Equal(2, reads);
-    }
-
-    [Fact]
-    public async Task RateLimitedVm_FailuresRefreshTheKeyFileInTheBackground_AtMostOncePerInterval()
-    {
-        // R3-004: so a flood of failures costs at most one load per BackgroundRefreshInterval, however the file changes.
-        var pool = AuthTestFixture.DefaultPool;
-        var vm = _f.AddVm("node-1", pool);
-        _f.KeyFor(pool);
-        var reads = 0;
-        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog) { Reader = (path, ct) => { Interlocked.Increment(ref reads); return PoolKeyFiles.ReadAsync(path, ct); } };
-        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, _f.Folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
-        var poolPath = _f.PoolPath(pool);
-        for (var i = 0; i < 6; i++)
-        {
-            await authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None);
-        }
-
-        async Task Flood(int seconds)
-        {
-            ReplaceKeyFile(poolPath, TimeSpan.FromSeconds(seconds));
-            for (var i = 0; i < 50; i++)
-            {
-                var reply = Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None)).Value);
-                Assert.Equal(UnauthorizedReason.RateLimited, reply.Reason);
-                Assert.Null(reply.Cause);
-            }
-
-            await (store.InFlight(poolPath) ?? Task.CompletedTask);
-        }
-
-        await Flood(10);
-        Assert.Equal(2, reads);
-        await Flood(20);
-        Assert.Equal(2, reads);                               // same interval: no second refresh
-        _f.Clock.Advance(PoolKeyStore.BackgroundRefreshInterval);
-        await Flood(30);
-        Assert.Equal(3, reads);
-    }
-
-    [Fact]
-    public async Task RateLimitedVm_RightAfterARotation_ItsNewKeyIsNeverCalledInvalid_AndIsAcceptedOnTheNextRequest()
-    {
-        // R3-004: the cached copy predates the rotation, so it rejected the CSI pod's correct new key, as
-        // rateLimited with cause invalidKey (surfaced as "invalid key"), for up to 30 s even with a grace period.
-        var pool = AuthTestFixture.Pool("cluster-a");
-        var vm = _f.AddVm("node-1", pool);
-        var old = _f.KeyFor(pool);
-        var poolPath = _f.PoolPath(pool);
-        for (var i = 0; i < 6; i++)
-        {
-            await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm);  // a keyless co-tenant
-        }
-
-        Assert.True(_f.Tracker.IsRateLimited(vm));
-        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(60)).Value);
-        File.SetLastWriteTimeUtc(PoolKeyFiles.PathFor(poolPath), DateTime.UtcNow.AddSeconds(5));
-        var fresh = TestKeys.KeyIn(poolPath);
-
-        // The cached copy (before the rotation) doesn't know the new key: throttled, but never called invalid.
-        var first = Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", fresh), vm));
-        Assert.Equal(UnauthorizedReason.RateLimited, first.Reason);
-        Assert.Null(first.Cause);
-
-        await (_f.Keys.InFlight(poolPath) ?? Task.CompletedTask);
-        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", fresh), vm)).Value);
-        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value); // in grace
-    }
-
-    /// <summary>Gives the pool a new key file with a last-write time a stat will notice.</summary>
-    private void ReplaceKeyFile(string poolPath, TimeSpan lastWriteOffset)
-    {
-        var path = PoolKeyFiles.PathFor(poolPath);
-        File.WriteAllText(path, PoolKeyFiles.Serialise(new PoolKey(PoolKeyFiles.NewKey(), _f.Clock.GetUtcNow(), null, null)));
-        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.Add(lastWriteOffset));
-    }
-
-    [Fact]
     public async Task RateLimitedVm_WithTheRightKey_IsAccepted()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
@@ -1265,6 +1141,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         var vm = _f.AddVm("node-1", pool);
         var old = _f.KeyFor(pool);
         PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.Zero);
+        _f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
         for (var i = 0; i < 6; i++)
         {
             await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm);
@@ -1425,6 +1302,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         var vm = _f.AddVm("node-1", pool);
         var old = _f.KeyFor(pool);
         var current = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(60)).Value).Key.AuthKey;
+        _f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
         var nearMiss = current[..^1] + (current[^1] == '0' ? '1' : '0');
 
         await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm);                       // previous key (Information)

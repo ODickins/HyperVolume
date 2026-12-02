@@ -13,9 +13,8 @@ public sealed record Authorised(PoolInfo Pool);
 /// must carry <b>that</b> pool's key. In order:
 /// caller's pool from the inventory (<c>notReady</c> if unknown; a refused VM gets the existing refusal) →
 /// VHDX root available (<c>vhdRootUnavailable</c>, never <c>unauthorized</c>; in memory) → no key: <c>missingKey</c>
-/// before any file I/O → pool folder ensured and pool key file loaded, together and off the caller's thread (<c>poolKeyUnavailable</c>; for a rate-limited VM a key
-/// the recent cached copy rejects gets <c>rateLimited</c> without a cause and a throttled background refresh, with no
-/// I/O on the request) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
+/// before any file I/O → pool folder ensured and pool key file loaded, together and off the caller's thread
+/// (<c>poolKeyUnavailable</c>; see <see cref="PoolKeyStore"/>: a recent load answers without any I/O) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
 /// <c>rateLimited</c> while the VM is throttled). The right key is accepted even while the VM is throttled: the limit
 /// applies to failing requests only. A key from one pool never authorises anything in another. Never logs a key.
 /// </summary>
@@ -67,22 +66,6 @@ public sealed class RequestAuthoriser(
             return Fail(UnauthorizedReason.MissingKey, callerVmId, vm.VmName, pool.Name);
         }
 
-        var now = timeProvider.GetUtcNow();
-        if (failures.IsRateLimited(callerVmId) && poolFolders.PathFor(pool) is { } knownPath
-            && keys.TryGetFresh(knownPath) is { Value: PoolKeyFound { Key: var cachedKey } }
-            && !Accepts(cachedKey, presented.Value, now))
-        {
-            // R2-006: a rate-limited VM's failing request is answered from the cached key (at most RefreshInterval old),
-            // without touching the file, so its failures cost no I/O. A key the cache accepts is still verified against
-            // the file below, so a stale cache never accepts a key the file no longer does.
-            // R3-004: the cache may predate a rotation, so its "no" may be wrong for a correct new key. The reply is
-            // rateLimited without a cause (true: the VM is throttled; it says nothing about the key it can't vouch for),
-            // and the file is refreshed in the background (single-flight, throttled) so the next request sees it.
-            keys.RefreshInBackground(knownPath, pool.Name);
-            failures.RecordFailure(callerVmId, vm.VmName, pool.Name, UnauthorizedReason.InvalidKey);
-            return Unauthorized(UnauthorizedReason.RateLimited, RateLimitedMessage);
-        }
-
         // R3-006: the pool folder check (and its creation, with the key, on first use) runs inside the key file's shared
         // load: off this thread, single-flight per pool and under the load timeout. No file-system call happens here.
         if (poolFolders.PathFor(pool) is not { } poolPath)
@@ -102,6 +85,7 @@ public sealed class RequestAuthoriser(
                 return PoolKeyUnavailable();
         }
 
+        var now = timeProvider.GetUtcNow();
         if (KeyComparer.Matches(presented.Value, key.AuthKey))
         {
             return new Authorised(pool);
@@ -115,9 +99,6 @@ public sealed class RequestAuthoriser(
 
         return Fail(UnauthorizedReason.InvalidKey, callerVmId, vm.VmName, pool.Name);
     }
-
-    private static bool Accepts(PoolKey key, string presented, DateTimeOffset now) =>
-        KeyComparer.Matches(presented, key.AuthKey) || (key.PreviousInGrace(now) && KeyComparer.Matches(presented, key.PreviousAuthKey));
 
     private UnauthorizedResponse Fail(UnauthorizedReason reason, Guid vmId, string vmName, string pool)
     {
