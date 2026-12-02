@@ -42,7 +42,7 @@ public sealed class RequestDispatcher(
                     // changed since, and a handler would read it again.
                     return request.Value is HandshakeRequest
                         ? handshake.Refused(refused, caller)
-                        : new ErrorResponse { Code = ErrorCode.PoolRefused, Message = refused.Message };
+                        : new ErrorResponse { Code = ErrorCode.PoolRefused, Message = HandshakeHandler.RefusalMessage };
                 case ErrorResponse error:
                     return error;
                 case UnauthorizedResponse unauthorized:

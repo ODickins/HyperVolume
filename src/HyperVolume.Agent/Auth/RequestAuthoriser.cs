@@ -28,6 +28,8 @@ public sealed class RequestAuthoriser(
 {
     public const string SecretName = "hypervolume-auth";
 
+    public const string StorageUnavailableMessage = "The Hyper-V host's storage for HyperVolume is unavailable right now; retry.";
+
     private readonly HashSet<(Guid VmId, string Pool, DateTimeOffset Expires)> _previousKeyLogged = [];
     private readonly Lock _lock = new();
 
@@ -48,9 +50,11 @@ public sealed class RequestAuthoriser(
                 return Error(ErrorCode.InternalError, "Unexpected pool assignment.");
         }
 
-        if (vhdRoot.RequireAvailable().Value is VhdRootUnavailable unavailable)
+        // Answered before the key is checked, so the messages here are generic (no root path, no pool or folder detail);
+        // the codes stay, because they are retryable and the CSI needs them.
+        if (vhdRoot.RequireAvailable().Value is VhdRootUnavailable)
         {
-            return unavailable.ToProtocolError().ToResponse();
+            return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
         }
 
         string poolPath;
@@ -59,8 +63,8 @@ public sealed class RequestAuthoriser(
             case PoolFolderReady ready:
                 poolPath = ready.Path;
                 break;
-            case PoolFolderUnavailable folderUnavailable:
-                return Error(ErrorCode.VhdRootUnavailable, folderUnavailable.Reason);
+            case PoolFolderUnavailable:
+                return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
         }

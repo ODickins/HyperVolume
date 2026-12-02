@@ -404,6 +404,44 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
+    public async Task KeylessCaller_LearnsOnlyTheRefusalReason_NoHostPoolOrRootDetail()
+    {
+        // AUTH-013 (decision): replies sent before a successful key check carry no host name and no pool/tag/root detail.
+        var refused = Guid.NewGuid();
+        _f.AddVm(refused, "stray", new PoolRefused(PoolRefusalReason.ConflictingTags, "VM stray has conflicting tags 'hypervolume:pool=secret-a' and 'hypervolume:pool=secret-b'"));
+
+        var handshake = await _f.SendAsync(AuthTestFixture.WithKey("handshake", null), refused);
+        var create = await _f.SendAsync(AuthTestFixture.WithKey("createVolume", "wrong", ",\"name\":\"pvc-a\",\"sizeBytes\":1073741824"), refused);
+
+        using var doc = JsonDocument.Parse(ProtocolCodec.Encode(handshake));
+        Assert.Equal(["type", "protocolVersion", "agentVersion", "callerVmId", "reason", "message"], doc.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("conflictingTags", doc.RootElement.GetProperty("reason").GetString());
+        Assert.Equal(HandshakeHandler.RefusalMessage, doc.RootElement.GetProperty("message").GetString());
+        var error = Assert.IsType<ErrorResponse>(create.Value);
+        Assert.Equal(ErrorCode.PoolRefused, error.Code);
+        Assert.Equal(HandshakeHandler.RefusalMessage, error.Message);
+        foreach (var text in new[] { System.Text.Encoding.UTF8.GetString(ProtocolCodec.Encode(handshake)), error.Message })
+        {
+            Assert.DoesNotContain("secret-", text, StringComparison.Ordinal);
+            Assert.DoesNotContain(Environment.MachineName, text, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task KeylessCaller_WhileStorageIsDown_GetsARetryableCode_ButNoRootPath()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        _f.RootState.Available = false;
+
+        var error = Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", null), vm)).Value);
+
+        Assert.Equal(ErrorCode.VhdRootUnavailable, error.Code);
+        Assert.Equal(RequestAuthoriser.StorageUnavailableMessage, error.Message);
+        Assert.DoesNotContain(_f.Root, error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("cluster-a", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task PreviousKey_IsAcceptedDuringGrace_LoggedOnce_AndRejectedAfter()
     {
         var pool = AuthTestFixture.Pool("cluster-a");

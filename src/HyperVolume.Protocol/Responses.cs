@@ -158,7 +158,11 @@ public enum PoolRefusalReason
     VmNotAllowed,
 }
 
-/// <summary>Reply to <see cref="HandshakeRequest"/> when the calling VM has no usable pool. Every other request will be denied.</summary>
+/// <summary>
+/// Reply to <see cref="HandshakeRequest"/> when the calling VM has no usable pool. Every other request will be denied.
+/// Sent before any key check (a refused VM has no pool, so no key), so it carries no host name and a generic message:
+/// the details are in the agent log.
+/// </summary>
 public sealed record HandshakeRefusedResponse
 {
     public const string TypeName = "handshakeRefused";
@@ -170,8 +174,6 @@ public sealed record HandshakeRefusedResponse
     public int ProtocolVersion { get; init; } = ProtocolInfo.Version;
 
     public required string AgentVersion { get; init; }
-
-    public required string HostName { get; init; }
 
     public required Guid CallerVmId { get; init; }
 

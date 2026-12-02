@@ -24,7 +24,6 @@ public class ProtocolCodecTests
     private static HandshakeRefusedResponse SampleRefusal(PoolRefusalReason reason) => new()
     {
         AgentVersion = "0.1.0",
-        HostName = "HV01",
         CallerVmId = VmId,
         Reason = reason,
         Message = "why",
@@ -195,7 +194,7 @@ public class ProtocolCodecTests
         var json = Utf8(ProtocolCodec.Encode(new AgentResponse(SampleRefusal(PoolRefusalReason.ConflictingTags))));
 
         Assert.Equal(
-            """{"type":"handshakeRefused","protocolVersion":1,"agentVersion":"0.1.0","hostName":"HV01","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","reason":"conflictingTags","message":"why"}""",
+            """{"type":"handshakeRefused","protocolVersion":1,"agentVersion":"0.1.0","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","reason":"conflictingTags","message":"why"}""",
             json);
     }
 
@@ -222,7 +221,7 @@ public class ProtocolCodecTests
     [Fact]
     public void HandshakeRefused_UnknownReason_IsInvalidMessage()
     {
-        var result = ProtocolCodec.DecodeResponse("""{"type":"handshakeRefused","protocolVersion":1,"agentVersion":"x","hostName":"h","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","reason":"bored","message":"m"}"""u8);
+        var result = ProtocolCodec.DecodeResponse("""{"type":"handshakeRefused","protocolVersion":1,"agentVersion":"x","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","reason":"bored","message":"m"}"""u8);
 
         Assert.Equal(ErrorCode.InvalidMessage, Assert.IsType<ProtocolError>(result.Value).Code);
     }

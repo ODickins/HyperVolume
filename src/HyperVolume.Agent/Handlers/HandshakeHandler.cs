@@ -91,7 +91,11 @@ public sealed class HandshakeHandler(
         }
     }
 
-    /// <summary>The refusal for a VM without a pool. Reads nothing: built only from <paramref name="refused"/>.</summary>
+    /// <summary>
+    /// The refusal for a VM without a pool. Reads nothing: built only from <paramref name="refused"/>. It is answered
+    /// before any key check, so it says no more than necessary: the reason code, but no host name and no pool or tag
+    /// details (<see cref="RefusalMessage"/>); the reconciler logs the details for the administrator.
+    /// </summary>
     public HandshakeRefusedResponse Refused(PoolRefused refused, CallerContext caller)
     {
         ArgumentNullException.ThrowIfNull(refused);
@@ -99,12 +103,15 @@ public sealed class HandshakeHandler(
         return new HandshakeRefusedResponse
         {
             AgentVersion = AgentInfo.Version,
-            HostName = host.HostName,
             CallerVmId = caller.VmId,
             Reason = refused.Reason,
-            Message = refused.Message,
+            Message = RefusalMessage,
         };
     }
+
+    /// <summary>What a refused VM is told (handshake or any other request): nothing about pools, tags or the host.</summary>
+    public const string RefusalMessage =
+        "This VM is not assigned to a HyperVolume pool, so its requests are refused (see 'reason'). An administrator can find the details in the agent log on its Hyper-V host.";
 
     private HandshakeResponse Response(CallerContext caller, bool inventoryReady, PoolDetails? pool, IReadOnlyList<AttachedDisk> disks) => new()
     {
