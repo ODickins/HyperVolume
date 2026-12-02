@@ -260,9 +260,11 @@ public sealed class LeaseStore(
         }
     }
 
-    private FileState ReadState(FileStream stream, VolumeKey volume)
+    private FileState ReadState(FileStream stream, VolumeKey volume) => ReadState(stream, volume, options.CurrentValue.Ttl);
+
+    private static FileState ReadState(FileStream stream, VolumeKey volume, TimeSpan ttl)
     {
-        var heldUntil = new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero) + options.CurrentValue.Ttl;
+        var heldUntil = new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero) + ttl;
         if (stream.Length is 0 or > MaxLeaseFileBytes)
         {
             return new CorruptFile($"lease file is {stream.Length} bytes", heldUntil);
@@ -289,6 +291,52 @@ public sealed class LeaseStore(
             _ when lease.Generation < 1 => new CorruptFile($"lease file has generation {lease.Generation}", heldUntil),
             _ => new ValidFile(lease),
         };
+    }
+
+    /// <summary>
+    /// Reads a lease file for an observer (the <c>volume show</c> command), never for a decision: opened read-only and
+    /// sharing read, write and delete, held only for the read, so a running agent's exclusive open (which retries a
+    /// sharing violation with jitter) never ends up <see cref="LeaseContended"/> because of it. Same validity rules as
+    /// the store (<paramref name="ttl"/> decides how long a corrupt lease counts as held). A file locked by the agent
+    /// through every retry → <see cref="LeaseContended"/>. <b>Verify on a real host</b> that the agent's retries cover the
+    /// window on a CSV.
+    /// </summary>
+    public static LeaseReadResult Inspect(string path, VolumeKey volume, TimeSpan ttl)
+    {
+        var lastProblem = "";
+        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, new FileStreamOptions
+                {
+                    Mode = FileMode.Open,
+                    Access = FileAccess.Read,
+                    Share = FileShare.ReadWrite | FileShare.Delete,
+                });
+                return ReadState(stream, volume, ttl).Value switch
+                {
+                    ValidFile valid => new LeaseFound(valid.Lease),
+                    CorruptFile corrupt => new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc),
+                    _ => new NoLease(),
+                };
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return new NoLease();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                lastProblem = ex.Message;
+            }
+
+            if (attempt < MaxAttempts)
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(Random.Shared.Next(25, 75) * attempt));
+            }
+        }
+
+        return new LeaseContended($"lease file stayed locked after {MaxAttempts} attempts: {lastProblem}");
     }
 
     private static void Overwrite(FileStream stream, Lease lease)

@@ -230,6 +230,17 @@ HyperVolume.Agent.exe storage regenerate-id --confirm  # only for a copy of a ro
 > [!WARNING]
 > If you copy a VHDX root (restore it from backup, replicate it, clone the CSV) and mount the copy alongside the original, both have the same storage ID. Run `storage regenerate-id --confirm` on the copy before using it. Never run two live roots with the same ID. Regenerating changes the topology of every volume on that root: PersistentVolumes created under the old ID won't schedule any more.
 
+## Inspecting a volume
+
+Why is a volume stuck, and who holds it? On any host (elevated):
+
+```powershell
+HyperVolume.Agent.exe volume show --name pvc-0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a            # default pool
+HyperVolume.Agent.exe volume show --pool prod-k3s --name pvc-0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a
+```
+
+It prints the volume's size, its lease (which VM on which host, and when it expires), which VMs on this host have it attached, whether a checkpoint has chained it, and what to do: power off or detach on the right host, wait for the lease to expire, or merge a checkpoint. It never changes anything.
+
 ## Backups and checkpoints
 
 Hyper-V checkpoints and HyperVolume don't mix. A checkpoint (including the temporary *recovery* checkpoint that host-level backup software such as Hornetsecurity VM Backup or Veeam takes) puts a differencing disk, `<name>_<GUID>.avhdx`, in front of every disk of the VM. From then on the VM writes to the `.avhdx`, and the volume's `.vhdx` is a read-only, out-of-date parent. Moving that `.vhdx` to another node, resizing it or deleting it would lose or corrupt data.

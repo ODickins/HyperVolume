@@ -1,4 +1,5 @@
 using System.Globalization;
+using HyperVolume.Agent.Cli;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
@@ -47,9 +48,6 @@ public static class AuthCommand
     public const string ConfirmFlag = "--confirm";
     public const string GraceFlag = "--grace-minutes";
     public const string ForceFlag = "--force";
-
-    /// <summary>What <c>_default</c> (and <c>default</c>) normalise to: refused, see <see cref="Run"/>.</summary>
-    private const string DefaultPoolAlias = "default";
 
     public const int DefaultGraceMinutes = 60;
     public const int MaxGraceMinutes = 7 * 24 * 60;
@@ -104,23 +102,9 @@ public static class AuthCommand
             return RunList(root, context);
         }
 
-        string pool;
-        switch (options.Pool is null ? new ValidPoolName(PoolNames.DefaultFolder) : PoolNames.Normalise(options.Pool).Value)
+        if (CommandLine.ResolvePool(options.Pool, PoolFlag, error) is not { } pool)
         {
-            case ValidPoolName valid when options.Pool is not null && (options.Pool.Trim().StartsWith('_') || valid.Name == DefaultPoolAlias):
-                // '_default' is the default pool's folder, but as a pool name it normalises to the ordinary pool 'default':
-                // never let either spelling silently address a different pool than the admin meant.
-                error.WriteLine($"Refused: '{options.Pool}' would address the ordinary pool '{valid.Name}', not the default pool.");
-                error.WriteLine($"The default pool ({PoolNames.DefaultFolder}) is selected by omitting {PoolFlag}. Pool names can't start with '_' or be 'default'.");
-                return ExitUsage;
-            case ValidPoolName valid:
-                pool = valid.Name;
-                break;
-            case InvalidPoolName invalid:
-                error.WriteLine($"'{options.Pool}' is not a valid pool name: {invalid.Reason}.");
-                return ExitUsage;
-            default:
-                return ExitFailure;
+            return ExitUsage;
         }
 
         var poolPath = VolumeFiles.PoolPath(root, pool);
@@ -387,36 +371,7 @@ public static class AuthCommand
     }
 
     /// <summary>The configured root, if it exists and has a readable marker; otherwise prints why and returns null.</summary>
-    private static string? RequireRoot(AuthCommandContext context)
-    {
-        string root;
-        switch (SettingsLoader.Load(context.SettingsPath).Value)
-        {
-            case SettingsLoaded { Settings.Agent.VhdRootOrNull: { } configured }:
-                root = configured;
-                break;
-            case SettingsLoaded loaded:
-                context.Error.WriteLine($"No VHDX root is configured in '{loaded.Path}'. Run 'HyperVolume.Agent.exe configure --vhd-root <path>' first.");
-                return null;
-            case SettingsInvalid invalid:
-                context.Error.WriteLine($"Settings file '{invalid.Path}' is invalid: {string.Join(" ", invalid.Errors)}");
-                return null;
-            default:
-                return null;
-        }
-
-        switch (StorageIds.Read(root).Value)
-        {
-            case StorageIdReady or StorageIdMissing:
-                return root;
-            case MarkerUnreadable unreadable:
-                context.Error.WriteLine($"The VHDX root '{root}' is unavailable: its marker is unreadable ({unreadable.Reason}).");
-                return null;
-            default:
-                context.Error.WriteLine($"The VHDX root '{root}' is unavailable: '{VhdRootMarker.PathFor(root)}' does not exist (offline or not configured).");
-                return null;
-        }
-    }
+    private static string? RequireRoot(AuthCommandContext context) => CommandLine.RequireRoot(context.SettingsPath, context.Error);
 
     private static Options? Parse(IReadOnlyList<string> args)
     {
