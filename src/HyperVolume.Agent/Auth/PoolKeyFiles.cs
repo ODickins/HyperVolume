@@ -41,7 +41,13 @@ public sealed record PoolKeyBusy(string Reason);
 /// </summary>
 public sealed record PoolKeyWriteFailed(string Reason);
 
-public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyWriteFailed);
+/// <summary>
+/// The key file was read but isn't trusted: others can modify or own it, or its ACL can't be checked (see
+/// <c>PoolKeyStore</c>). Requests get <c>poolKeyUnavailable</c>. Only the agent's store returns this.
+/// </summary>
+public sealed record PoolKeyUntrusted(string Reason);
+
+public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyWriteFailed, PoolKeyUntrusted);
 
 /// <summary>
 /// Rotation refused: the previous key is still accepted until <see cref="PreviousExpiresUtc"/>. Rotating again would

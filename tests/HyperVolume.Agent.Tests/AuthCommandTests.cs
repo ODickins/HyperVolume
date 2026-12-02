@@ -235,6 +235,21 @@ public sealed class AuthCommandTests : IDisposable
 
         Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
         Assert.Contains("ACL TOO OPEN: BUILTIN\\Users", run.Output, StringComparison.Ordinal);
+        Assert.Contains("folder ACL ok", run.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void List_ReportsAnUnsafeKeyFile_AndATooOpenPoolFolder()
+    {
+        // R2-004: a key file others can modify is not trusted; a folder others can create files in is reported.
+        Auth("init");
+        _acl.Result = new PoolKeyAclUnsafe(["S-1-5-21-1-2-3-1001 (owner)"]);
+        _acl.FolderResult = new PoolKeyAclTooOpen(["NT AUTHORITY\\Authenticated Users"]);
+
+        var run = Auth("list");
+
+        Assert.Contains("ACL UNSAFE, key not trusted (requests refused): S-1-5-21-1-2-3-1001 (owner)", run.Output, StringComparison.Ordinal);
+        Assert.Contains("FOLDER ACL TOO OPEN (others can create or delete files): NT AUTHORITY\\Authenticated Users", run.Output, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -433,6 +448,40 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
         security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), rights, AccessControlType.Allow));
         new FileInfo(path).SetAccessControl(security);
 
-        Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(new WindowsPoolKeyAclVerifier().Verify(path).Value).Principals);
+        Assert.Single(Assert.IsType<PoolKeyAclUnsafe>(new WindowsPoolKeyAclVerifier().Verify(path).Value).Principals);
+    }
+
+    [Fact]
+    public void RestrictedPoolFolder_IsOk_AndOneOthersCanCreateFilesIn_IsReported()
+    {
+        // R2-004: a principal with create-files + delete-children on the folder can replace _pool.json without any right on it.
+        var pool = _temp.Combine("pool");
+        new RestrictedPoolFolderCreator().Create(pool);
+        var verifier = new WindowsPoolKeyAclVerifier();
+
+        Assert.IsType<PoolKeyAclRestricted>(verifier.VerifyFolder(pool).Value);
+
+        var security = new DirectoryInfo(pool).GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+            FileSystemRights.CreateFiles | FileSystemRights.DeleteSubdirectoriesAndFiles, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(pool).SetAccessControl(security);
+
+        Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(verifier.VerifyFolder(pool).Value).Principals);
+    }
+
+    [Fact]
+    public void PoolFolder_InheritOnlyReadForOthers_IsNotAFolderProblem_ButTheKeyFileReportsIt()
+    {
+        var pool = _temp.Combine("pool");
+        new RestrictedPoolFolderCreator().Create(pool);
+        var security = new DirectoryInfo(pool).GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+            FileSystemRights.Read, InheritanceFlags.ObjectInherit, PropagationFlags.InheritOnly, AccessControlType.Allow));
+        new DirectoryInfo(pool).SetAccessControl(security);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        var verifier = new WindowsPoolKeyAclVerifier();
+
+        Assert.IsType<PoolKeyAclRestricted>(verifier.VerifyFolder(pool).Value);
+        Assert.IsType<PoolKeyAclTooOpen>(verifier.Verify(PoolKeyFiles.PathFor(pool)).Value);
     }
 }

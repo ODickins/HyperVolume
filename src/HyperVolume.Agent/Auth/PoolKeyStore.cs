@@ -7,9 +7,10 @@ namespace HyperVolume.Agent.Auth;
 /// another host is picked up on the next request without a restart; and re-read at least every
 /// <see cref="RefreshInterval"/> anyway, because every rotated file has the same length and a restore or copy can keep
 /// the old last-write time. A missing file is created (exclusively); an
-/// unreadable one is reported (Error, once per version of the file) and never overwritten. Each new version of the file
-/// (on creation, at first load, after a change) has its ACL checked; a too-open one is logged at Error. Callers must have checked
-/// that the VHDX root is available: this never decides that on its own. Never logs a key.
+/// unreadable one is reported (Error, once per version of the file) and never overwritten. Every (re)load checks the
+/// file's and the pool folder's ACLs: a key file others can modify or own is not trusted (fail closed, see
+/// <see cref="Vet"/>). Callers must have checked that the VHDX root is available: this never decides that on its own.
+/// Never logs a key.
 /// </summary>
 public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvider, ILogger<PoolKeyStore> logger)
 {
@@ -53,6 +54,7 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _reportedUnreadable = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (string Verdict, (DateTime, long) Version)> _aclReported = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SharedLoad> _loading = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Reads a key file (tests replace it to observe or gate loads).</summary>
@@ -117,25 +119,18 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
         }
 
         var result = await Reader(poolPath, CancellationToken.None).ConfigureAwait(false);
-        Remember(path, info, pool, result);
-        return result;
+        return Remember(path, info, pool, result);
     }
 
-    private void Remember(string path, FileInfo info, string pool, PoolKeyResult result)
+    /// <summary>Caches a read result; a key is vetted (ACL) on every read, so the cache holds what requests may use.</summary>
+    private PoolKeyResult Remember(string path, FileInfo info, string pool, PoolKeyResult result)
     {
         switch (result.Value)
         {
-            case PoolKeyFound { Key: var key }:
+            case PoolKeyFound:
                 _reportedUnreadable.TryRemove(path, out _);
-                var unchanged = _cache.TryGetValue(path, out var previous) && previous.Result.Value is PoolKeyFound { Key: var before }
-                    && before == key && previous.LastWriteUtc == info.LastWriteTimeUtc && previous.Length == info.Length;
+                result = Vet(path, info, pool, result);
                 _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result, timeProvider.GetTimestamp());
-                if (!unchanged)
-                {
-                    // A new version of the file (first load, or changed): its ACL may have been changed with it.
-                    CheckAcl(path, pool);
-                }
-
                 break;
             case PoolKeyUnreadable unreadable:
                 // Cached too: a broken file isn't re-read (with retries) on every request, only when it changes (or refreshes).
@@ -146,31 +141,38 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
                 logger.LogDebug("Key file of pool {Pool} is busy: {Reason}", pool, busy.Reason);
                 break;
         }
+
+        return result;
     }
 
     /// <summary>
     /// Creates the pool's key file if it is missing (exclusive create; a racing agent's file wins). Called whenever a
-    /// pool folder is created or first used. Never replaces an existing file.
+    /// pool folder is created, and by a request's load when the file is missing. Never replaces an existing file.
+    /// Returns what requests may use: a key whose file fails the ACL check is <see cref="PoolKeyUntrusted"/>.
     /// </summary>
     public PoolKeyResult Ensure(string poolPath, string pool)
     {
         var result = PoolKeyFiles.Create(poolPath, timeProvider.GetUtcNow());
+        var path = PoolKeyFiles.PathFor(poolPath);
         switch (result.Value)
         {
             case PoolKeyFound { Created: true }:
-                var path = PoolKeyFiles.PathFor(poolPath);
                 logger.LogInformation("Created the key file {Path} for pool {Pool}", path, pool);
-                CheckAcl(path, pool);
-                // Cache this version, so the first request doesn't load (and check) it again.
                 var info = new FileInfo(path);
+                result = Vet(path, info, pool, result);
+                // Cache this version, so the first request doesn't load (and check) it again.
                 if (info.Exists)
                 {
                     _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result, timeProvider.GetTimestamp());
                 }
 
                 break;
+            case PoolKeyFound:
+                // Another agent created it meanwhile.
+                result = Vet(path, new FileInfo(path), pool, result);
+                break;
             case PoolKeyUnreadable unreadable:
-                ReportUnreadable(PoolKeyFiles.PathFor(poolPath), DateTime.MinValue, pool, unreadable);
+                ReportUnreadable(path, DateTime.MinValue, pool, unreadable);
                 break;
             case PoolKeyWriteFailed writeFailed:
                 logger.LogError(
@@ -182,18 +184,72 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
         return result;
     }
 
-    private void CheckAcl(string path, string pool)
+    /// <summary>
+    /// Checks the key file's and the pool folder's ACLs (R2-004), on every (re)load of the file, so an ACL-only change is
+    /// seen within <see cref="RefreshInterval"/>. A key file that others can modify, re-permission or own, or whose ACL
+    /// can't be read, is not trusted: <see cref="PoolKeyUntrusted"/> (fail closed). Read-only exposure of the file, and a
+    /// folder others can create or delete files in, are logged at Error but don't refuse requests. Each problem is logged
+    /// when it first appears, when it changes, and for each new version of the file; not on every refresh.
+    /// </summary>
+    private PoolKeyResult Vet(string path, FileInfo info, string pool, PoolKeyResult found)
     {
-        switch (acl.Verify(path).Value)
+        var version = (info.LastWriteTimeUtc, info.Length);
+        var folder = Path.GetDirectoryName(path)!;
+        switch (acl.VerifyFolder(folder).Value)
         {
             case PoolKeyAclTooOpen open:
-                logger.LogError(
-                    "The key file {Path} of pool {Pool} is accessible by {Principals}; only SYSTEM and Administrators should be able to read, change or own it. Fix the ACLs of the pool folder and the file, then rotate the key ('HyperVolume.Agent.exe auth rotate-key').",
-                    path, pool, string.Join(", ", open.Principals));
+                ReportAcl(folder, version, $"open:{string.Join(",", open.Principals)}", () => logger.LogError(
+                    "The pool folder {PoolFolder} of pool {Pool} lets {Principals} create, delete or re-permission files in it: they could replace the key file. Restrict the folder to SYSTEM and Administrators (owner included), then rotate the key ('HyperVolume.Agent.exe auth rotate-key').",
+                    folder, pool, string.Join(", ", open.Principals)));
                 break;
             case PoolKeyAclUnknown unknown:
-                logger.LogWarning("Could not check the ACL of the key file {Path} of pool {Pool}: {Reason}", path, pool, unknown.Reason);
+                ReportAcl(folder, version, $"unknown:{unknown.Reason}", () => logger.LogWarning(
+                    "Could not check the ACL of the pool folder {PoolFolder} of pool {Pool}: {Reason}", folder, pool, unknown.Reason));
                 break;
+            default:
+                ReportAclCleared(folder, pool);
+                break;
+        }
+
+        switch (acl.Verify(path).Value)
+        {
+            case PoolKeyAclUnsafe @unsafe:
+                ReportAcl(path, version, $"unsafe:{string.Join(",", @unsafe.Principals)}", () => logger.LogError(
+                    "The key file {Path} of pool {Pool} can be changed, replaced, re-permissioned or is owned by {Principals}: someone could have planted a key they know. The agent doesn't trust it: that pool's requests get poolKeyUnavailable. Restrict the pool folder and the file to SYSTEM and Administrators (owner included), then rotate the key ('HyperVolume.Agent.exe auth rotate-key').",
+                    path, pool, string.Join(", ", @unsafe.Principals)));
+                return new PoolKeyUntrusted($"the key file can be modified or is owned by {string.Join(", ", @unsafe.Principals)}");
+            case PoolKeyAclUnknown unknown:
+                ReportAcl(path, version, $"unknown:{unknown.Reason}", () => logger.LogError(
+                    "Could not check the ACL of the key file {Path} of pool {Pool}: {Reason}. The agent doesn't trust a key file it can't check: that pool's requests get poolKeyUnavailable.",
+                    path, pool, unknown.Reason));
+                return new PoolKeyUntrusted($"the key file's ACL can't be read: {unknown.Reason}");
+            case PoolKeyAclTooOpen open:
+                ReportAcl(path, version, $"open:{string.Join(",", open.Principals)}", () => logger.LogError(
+                    "The key file {Path} of pool {Pool} is readable by {Principals}; only SYSTEM and Administrators should be able to read, change or own it. Fix the ACLs of the pool folder and the file, then rotate the key ('HyperVolume.Agent.exe auth rotate-key').",
+                    path, pool, string.Join(", ", open.Principals)));
+                return found;
+            default:
+                ReportAclCleared(path, pool);
+                return found;
+        }
+    }
+
+    private void ReportAcl(string path, (DateTime, long) version, string verdict, Action log)
+    {
+        if (_aclReported.TryGetValue(path, out var reported) && reported.Verdict == verdict && reported.Version == version)
+        {
+            return;
+        }
+
+        _aclReported[path] = (verdict, version);
+        log();
+    }
+
+    private void ReportAclCleared(string path, string pool)
+    {
+        if (_aclReported.TryRemove(path, out _))
+        {
+            logger.LogInformation("The ACL of {Path} (pool {Pool}) is restricted to SYSTEM and Administrators again", path, pool);
         }
     }
 

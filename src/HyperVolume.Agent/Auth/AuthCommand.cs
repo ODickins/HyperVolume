@@ -266,7 +266,7 @@ public static class AuthCommand
                 PoolKeyWriteFailed writeFailed => $"write failed: {writeFailed.Reason}",
                 _ => "unknown",
             };
-            context.Output.WriteLine($"{pool,-24} {status}");
+            context.Output.WriteLine($"{pool,-24} {status}; {DescribeFolderAcl(poolPath, context)}");
         }
 
         return ExitSuccess;
@@ -282,22 +282,36 @@ public static class AuthCommand
     private static string DescribeAcl(string path, AuthCommandContext context) => context.Acl.Verify(path).Value switch
     {
         PoolKeyAclRestricted => "ACL ok",
+        PoolKeyAclUnsafe @unsafe => $"ACL UNSAFE, key not trusted (requests refused): {string.Join(", ", @unsafe.Principals)}",
         PoolKeyAclTooOpen open => $"ACL TOO OPEN: {string.Join(", ", open.Principals)}",
-        PoolKeyAclUnknown unknown => $"ACL unknown: {unknown.Reason}",
+        PoolKeyAclUnknown unknown => $"ACL unknown, key not trusted (requests refused): {unknown.Reason}",
         _ => "ACL unknown",
+    };
+
+    private static string DescribeFolderAcl(string poolPath, AuthCommandContext context) => context.Acl.VerifyFolder(poolPath).Value switch
+    {
+        PoolKeyAclRestricted => "folder ACL ok",
+        PoolKeyAclTooOpen open => $"FOLDER ACL TOO OPEN (others can create or delete files): {string.Join(", ", open.Principals)}",
+        PoolKeyAclUnknown unknown => $"folder ACL unknown: {unknown.Reason}",
+        _ => "folder ACL unknown",
     };
 
     private static void CheckAcl(string path, string pool, AuthCommandContext context)
     {
         switch (context.Acl.Verify(path).Value)
         {
+            case PoolKeyAclUnsafe @unsafe:
+                context.Log.Error("The key file {Path} of pool {Pool} can be changed, replaced, re-permissioned or is owned by {Principals}; the agent won't trust it.",
+                    path, pool, string.Join(", ", @unsafe.Principals));
+                context.Error.WriteLine($"ERROR: {path} can be modified or is owned by {string.Join(", ", @unsafe.Principals)}; the agent refuses this pool's requests until it is fixed. Restrict the pool folder and the file to SYSTEM and Administrators (owner included), then rotate the key.");
+                break;
             case PoolKeyAclTooOpen open:
                 context.Log.Error("The key file {Path} of pool {Pool} is accessible by {Principals}; only SYSTEM and Administrators should be able to read, change or own it.",
                     path, pool, string.Join(", ", open.Principals));
                 context.Error.WriteLine($"WARNING: {path} is accessible by {string.Join(", ", open.Principals)}. Restrict the pool folder and the file to SYSTEM and Administrators, then rotate the key.");
                 break;
             case PoolKeyAclUnknown unknown:
-                context.Error.WriteLine($"Could not check the ACL of {path}: {unknown.Reason}");
+                context.Error.WriteLine($"Could not check the ACL of {path}: {unknown.Reason}. The agent refuses this pool's requests until it can.");
                 break;
         }
     }

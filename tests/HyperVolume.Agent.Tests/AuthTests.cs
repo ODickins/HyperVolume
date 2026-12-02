@@ -137,7 +137,7 @@ public sealed class PoolKeyFileTests : IDisposable
     [Fact]
     public async Task ExistingKeyFile_HasItsAclCheckedOnFirstLoad_AndAgainWhenItChanges_LoggedOncePerVersion()
     {
-        // AUTH-006: a key file the agent didn't create (or whose ACL changed later) was never checked.
+        // AUTH-006: a key file the agent didn't create was never checked. (ACL-only changes: see AclOnlyChange_….)
         var poolPath = _f.PoolPath(AuthTestFixture.Pool("team-a"));
         Directory.CreateDirectory(poolPath);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
@@ -658,18 +658,99 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
-    public async Task PeriodicRefresh_OfAnUnchangedFile_DoesNotRecheckItsAcl()
+    public async Task PeriodicRefresh_RechecksTheAcl_ButAProblemIsLoggedOnlyOnce()
     {
+        // R2-004: the ACL is checked on every refresh (an ACL-only change touches neither content nor last-write time).
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
         var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        _f.Acl.Result = new PoolKeyAclTooOpen(["BUILTIN\\Users"]);
 
         for (var i = 0; i < 3; i++)
+        {
+            _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+            Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+        }
+
+        Assert.Equal(4, _f.Acl.Checked.Count);   // created, then three refreshes
+        Assert.Equal(4, _f.Acl.FoldersChecked.Count);
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+    }
+
+    [Theory]
+    [InlineData("S-1-5-21-1-2-3-1001 (owner)")]
+    [InlineData("BUILTIN\\Users")]
+    public async Task KeyFileOthersCanModifyOrOwn_IsNotTrusted_EvenWithTheRightKey(string principal)
+    {
+        // R2-004: a planted or tampered key file used to be logged and then trusted.
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        _f.Acl.Result = new PoolKeyAclUnsafe([principal]);
+        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+
+        for (var i = 0; i < 3; i++)
+        {
+            var error = Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, error.Code);
+            _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        }
+
+        var logged = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains(principal, logged.Message, StringComparison.Ordinal);
+        Assert.Contains("cluster-a", logged.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(key[..8], string.Join("\n", _f.AllLogMessages), StringComparison.OrdinalIgnoreCase);
+        Assert.False(_f.Tracker.IsRateLimited(vm));
+    }
+
+    [Fact]
+    public async Task KeyFileWhoseAclCantBeRead_IsNotTrusted()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        _f.Acl.Result = new PoolKeyAclUnknown("access denied (test)");
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value).Code);
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task AclOnlyChange_IsSeenOnTheNextRefresh_AndFailsClosed_UntilRestricted()
+    {
+        // R2-004: only the ACL changes (content and last-write time don't); it was never re-checked.
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        var path = PoolKeyFiles.PathFor(_f.PoolPath(AuthTestFixture.DefaultPool));
+        var lastWrite = File.GetLastWriteTimeUtc(path);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+
+        _f.Acl.Result = new PoolKeyAclUnsafe(["BUILTIN\\Users"]);
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value).Code);
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal(lastWrite, File.GetLastWriteTimeUtc(path));
+
+        _f.Acl.Result = new PoolKeyAclRestricted();
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("restricted to SYSTEM and Administrators again", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PoolFolderOthersCanWriteTo_IsLoggedAtError_ButRequestsAreStillServed()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        _f.Acl.FolderResult = new PoolKeyAclTooOpen(["NT AUTHORITY\\Authenticated Users"]);
+        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+
+        for (var i = 0; i < 2; i++)
         {
             Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
             _f.Clock.Advance(PoolKeyStore.RefreshInterval);
         }
 
-        Assert.Single(_f.Acl.Checked);
+        var logged = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains("Authenticated Users", logged.Message, StringComparison.Ordinal);
+        Assert.Contains(_f.PoolPath(AuthTestFixture.Pool("cluster-a")), _f.Acl.FoldersChecked);
     }
 
     [Fact]

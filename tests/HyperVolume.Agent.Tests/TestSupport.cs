@@ -472,10 +472,28 @@ public sealed class FakeAclVerifier : IPoolKeyAclVerifier
 
     public List<string> Checked { get; } = [];
 
+    public PoolKeyAclResult FolderResult { get; set; } = new PoolKeyAclRestricted();
+
+    public List<string> FoldersChecked { get; } = [];
+
     public PoolKeyAclResult Verify(string path)
     {
-        Checked.Add(path);
+        lock (Checked)
+        {
+            Checked.Add(path);
+        }
+
         return Result;
+    }
+
+    public PoolKeyAclResult VerifyFolder(string path)
+    {
+        lock (FoldersChecked)
+        {
+            FoldersChecked.Add(path);
+        }
+
+        return FolderResult;
     }
 }
 
