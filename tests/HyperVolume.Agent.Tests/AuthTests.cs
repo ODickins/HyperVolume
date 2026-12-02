@@ -533,6 +533,47 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
+    public async Task MalformedMessages_AreLoggedAtMostOncePerMinutePerVm_WithASuppressedCount()
+    {
+        // AUTH-005: a pod looping on garbage must not flood the log (and rotate the auth audit trail out of it).
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var other = Guid.NewGuid();
+
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.Equal(ErrorCode.InvalidJson, Assert.IsType<ErrorResponse>((await _f.SendAsync("not json", vm)).Value).Code);
+        }
+
+        await _f.SendAsync("""{"type":"deleteEverything"}""", other);
+        Assert.Equal(2, _f.DispatcherLog.Entries.Count(e => e.Level == LogLevel.Warning));
+
+        _f.Clock.Advance(TimeSpan.FromMinutes(1));
+        await _f.SendAsync("not json", vm);
+
+        var warnings = _f.DispatcherLog.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+        Assert.Equal(3, warnings.Count);
+        Assert.Contains("99 similar", warnings[2].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MalformedMessage_LogNeverQuotesTheParsersDetail_SoNoKeyCharacterLeaks()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+
+        // An invalid escape inside the key: the parser's message quotes the offending character and its position.
+        var reply = Assert.IsType<ErrorResponse>((await _f.SendAsync("{\"type\":\"capacity\",\"authKey\":\"" + key[..9] + "\\q" + key[9..] + "\"}", vm)).Value);
+        await _f.SendAsync("{\"type\":\"createVolume\",\"authKey\":\"" + key + "\",\"name\":7}", Guid.NewGuid());
+
+        Assert.Equal(ErrorCode.InvalidJson, reply.Code);
+        var logged = Assert.Single(_f.DispatcherLog.Entries, e => e.Message.Contains("InvalidJson", StringComparison.Ordinal)).Message;
+        Assert.DoesNotContain("'q'", logged, StringComparison.Ordinal);
+        Assert.DoesNotContain("BytePosition", logged, StringComparison.Ordinal);
+        Assert.All(_f.DispatcherLog.Entries, e => Assert.DoesNotContain(key[..8], e.Message, StringComparison.Ordinal));
+        Assert.All(_f.DispatcherLog.Entries, e => Assert.DoesNotContain("$.name", e.Message, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void KeysAreRedacted_WhenRequestsOrKeyRecordsAreFormatted()
     {
         var secret = PoolKeyFiles.NewKey();

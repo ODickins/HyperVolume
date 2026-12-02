@@ -6,7 +6,11 @@ using HyperVolume.Transport;
 namespace HyperVolume.Agent.Sockets;
 
 /// <param name="MaxRateLimitedResponses">After this many <c>rateLimited</c> replies on one connection, it is closed.</param>
-public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes, int MaxRateLimitedResponses = 3)
+/// <param name="MaxProtocolErrors">
+/// After this many replies to messages that couldn't be decoded (<c>invalidJson</c>, <c>missingType</c>,
+/// <c>unknownType</c>, <c>invalidMessage</c>) on one connection, it is closed.
+/// </param>
+public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes, int MaxRateLimitedResponses = 3, int MaxProtocolErrors = 10)
 {
     public static ConnectionLimits Default { get; } = new(TimeSpan.FromSeconds(30), ProtocolInfo.MaxMessageBytes);
 }
@@ -19,6 +23,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         logger.LogDebug("Connection from VM {VmId} opened", caller.VmId);
         var reader = new NdjsonLineReader(stream, limits.MaxMessageBytes);
         var rateLimited = 0;
+        var protocolErrors = 0;
         try
         {
             while (true)
@@ -63,6 +68,13 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                             && ++rateLimited >= limits.MaxRateLimitedResponses)
                         {
                             logger.LogDebug("Closing connection from rate-limited VM {VmId}", caller.VmId);
+                            return;
+                        }
+
+                        if (response.Value is ErrorResponse { Code: ErrorCode.InvalidJson or ErrorCode.MissingType or ErrorCode.UnknownType or ErrorCode.InvalidMessage }
+                            && ++protocolErrors >= limits.MaxProtocolErrors)
+                        {
+                            logger.LogDebug("Closing connection from VM {VmId} after {Count} malformed messages", caller.VmId, protocolErrors);
                             return;
                         }
 

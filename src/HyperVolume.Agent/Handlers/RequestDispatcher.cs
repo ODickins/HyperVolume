@@ -11,7 +11,8 @@ namespace HyperVolume.Agent.Handlers;
 /// </summary>
 public sealed class RequestDispatcher(
     RequestAuthoriser authoriser,
-    HandshakeHandler handshake, VolumeRequestHandler volumes, PoolRequestHandler pools, ILogger<RequestDispatcher> logger)
+    HandshakeHandler handshake, VolumeRequestHandler volumes, PoolRequestHandler pools, ProtocolErrorLog protocolErrors,
+    ILogger<RequestDispatcher> logger)
 {
     public Task<AgentResponse> DispatchAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
         ProtocolCodec.DecodeRequest(line) switch
@@ -74,9 +75,20 @@ public sealed class RequestDispatcher(
         }
     }
 
+    /// <summary>
+    /// A message that couldn't be decoded. The reply (to the sender only) keeps the parser's detail; the log gets only the
+    /// code, never the parser's message (it can quote characters of the message, an <c>authKey</c> included), and at most
+    /// once per minute per VM.
+    /// </summary>
     private ErrorResponse Reject(ProtocolError error, CallerContext caller)
     {
-        logger.LogWarning("Rejected message from VM {VmId}: {Code}: {Message}", caller.VmId, error.Code, error.Message);
+        if (protocolErrors.ShouldLog(caller.VmId, out var suppressed))
+        {
+            logger.LogWarning(
+                "Rejected a malformed message from VM {VmId}: {Code}. {Suppressed} similar message(s) from this VM were not logged.",
+                caller.VmId, error.Code, suppressed);
+        }
+
         return error.ToResponse();
     }
 }

@@ -186,6 +186,17 @@ public sealed class ConnectionSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task ConnectionIsClosed_AfterTenMalformedMessages()
+    {
+        var input = string.Concat(Enumerable.Repeat("not json\n{\"type\":\"nope\"}\n", 5)) + Handshake + "\n";
+
+        var responses = await Converse(input);
+
+        Assert.Equal(10, responses.Count);
+        Assert.All(responses, r => Assert.Equal("error", r.GetProperty("type").GetString()));
+    }
+
+    [Fact]
     public async Task OversizedMessage_GetsErrorThenClose()
     {
         var session = CreateSession(limits: new ConnectionLimits(TimeSpan.FromSeconds(30), MaxMessageBytes: 64));

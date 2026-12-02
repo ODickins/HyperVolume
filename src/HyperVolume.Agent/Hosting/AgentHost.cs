@@ -148,6 +148,7 @@ public static class AgentHost
         services.AddSingleton<VolumeRequestHandler>();
         services.AddSingleton<CheckpointInspector>();
         services.AddSingleton<PoolRequestHandler>();
+        services.AddSingleton<ProtocolErrorLog>();
         services.AddSingleton<RequestDispatcher>();
         services.AddSingleton(ConnectionLimits.Default);
         services.AddSingleton<ConnectionSession>();
