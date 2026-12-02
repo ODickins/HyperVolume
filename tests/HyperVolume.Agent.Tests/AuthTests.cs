@@ -76,6 +76,100 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.Single(_f.KeyLog.Entries, e => e.Message.StartsWith("Created the key file", StringComparison.Ordinal)); // the original only
     }
 
+    /// <summary>An authoriser over its own key store whose stat fails while <paramref name="failing"/> says so.</summary>
+    private (RequestAuthoriser Authoriser, PoolKeyStore Store) WithFlakyStat(Func<bool> failing)
+    {
+        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog)
+        {
+            Stat = path => failing() ? new KeyFileStatFailed("The specified network name is no longer available (test)") : DefaultStat(path),
+        };
+        var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>());
+        return (new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog), store);
+    }
+
+    private static KeyFileStat DefaultStat(string path) =>
+        File.Exists(path) ? new KeyFileFound(File.GetLastWriteTimeUtc(path), new FileInfo(path).Length) : new KeyFileNotFound();
+
+    [Fact]
+    public async Task TransientStatFailure_KeepsTheCachedKey_AndIsNeverReportedAsMissing()
+    {
+        // R3-008: FileInfo.Exists is false on any error, so a CSV hiccup dropped the cached key and logged the file as
+        // missing (telling the admin to run 'auth init'), which also suppressed the message for a real loss later.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var key = _f.KeyFor(pool);
+        File.WriteAllText(Path.Combine(_f.PoolPath(pool), "pvc-a.vhdx"), "");
+        var failing = false;
+        var (authoriser, _) = WithFlakyStat(() => failing);
+        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
+
+        failing = true;
+        for (var i = 0; i < 5; i++)
+        {
+            _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+            Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
+        }
+
+        Assert.DoesNotContain(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+        var warnings = _f.KeyLog.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+        Assert.Equal(3, warnings.Count); // at 30 s, 90 s and 150 s: at most once a minute
+        Assert.Contains("Using the key file as last read", warnings[0].Message, StringComparison.Ordinal);
+        Assert.Contains("1 similar", warnings[1].Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(PoolKeyFiles.PathFor(_f.PoolPath(pool))));
+
+        failing = false;
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
+        Assert.DoesNotContain(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task StatFailure_WithNothingCached_IsPoolKeyUnavailable_AndCreatesNoKey()
+    {
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        Directory.CreateDirectory(_f.PoolPath(pool)); // empty: a confirmed-missing key would be created here
+        var (authoriser, _) = WithFlakyStat(() => true);
+
+        var result = await authoriser.AuthoriseAsync(new AuthKey("some-key"), vm, CancellationToken.None);
+
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>(result.Value).Code);
+        Assert.False(File.Exists(PoolKeyFiles.PathFor(_f.PoolPath(pool))));
+        Assert.DoesNotContain(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains("requests get poolKeyUnavailable", Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Warning).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AKeyFileLostAgain_AfterItCameBack_IsReportedAgain()
+    {
+        // R3-008: the "missing" Error was throttled for good: once the file was back, a later real loss went unreported.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var key = _f.KeyFor(pool);
+        var poolPath = _f.PoolPath(pool);
+        var path = PoolKeyFiles.PathFor(poolPath);
+        File.WriteAllText(Path.Combine(poolPath, "pvc-a.vhdx"), "");
+        var content = File.ReadAllText(path);
+
+        async Task LoseIt()
+        {
+            File.Delete(path);
+            _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value).Code);
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value).Code);
+        }
+
+        await LoseIt();
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+
+        File.WriteAllText(path, content); // restored from a backup
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+        Assert.Single(_f.KeyLog.Entries, e => e.Message.Contains("is present again", StringComparison.Ordinal));
+
+        await LoseIt();
+        Assert.Equal(2, _f.KeyLog.Entries.Count(e => e.Level == LogLevel.Error && e.Message.Contains("is missing", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task MissingKeyFile_InAFolderWithOnlyReservedOrTempFiles_IsCreated()
     {

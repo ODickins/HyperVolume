@@ -2,6 +2,17 @@ using System.Collections.Concurrent;
 
 namespace HyperVolume.Agent.Auth;
 
+/// <summary>The key file exists: its version (last-write time and length).</summary>
+internal sealed record KeyFileFound(DateTime LastWriteUtc, long Length);
+
+/// <summary>The file system confirmed there is no key file (or no pool folder).</summary>
+internal sealed record KeyFileNotFound;
+
+/// <summary>The stat itself failed (I/O error, access denied, storage hiccup): whether the file exists is unknown.</summary>
+internal sealed record KeyFileStatFailed(string Reason);
+
+internal union KeyFileStat(KeyFileFound, KeyFileNotFound, KeyFileStatFailed);
+
 /// <summary>
 /// The agent's view of each pool's <c>_pool.json</c>: cached by path + last-write time + length, so a key rotated on
 /// another host is picked up on the next request without a restart; and re-read at least every
@@ -19,6 +30,9 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
 
     /// <summary>How long a request waits for a shared key-file load before it gets <see cref="PoolKeyBusy"/> (hung storage).</summary>
     public static readonly TimeSpan DefaultLoadTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>A failing stat of a key file is logged at Warning at most this often per file.</summary>
+    public static readonly TimeSpan StatFailureLogInterval = TimeSpan.FromMinutes(1);
 
     /// <summary>A key file is refreshed in the background (<see cref="RefreshInBackground"/>) at most this often.</summary>
     public static readonly TimeSpan BackgroundRefreshInterval = TimeSpan.FromSeconds(5);
@@ -61,6 +75,32 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     private readonly ConcurrentDictionary<string, (string Verdict, (DateTime, long) Version)> _aclReported = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SharedLoad> _loading = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, long> _backgroundRefreshed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (long LastLogged, int Suppressed)> _statFailures = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Stats a key file, telling "not found" from "the stat failed" (R3-008: <see cref="FileInfo.Exists"/> is false for
+    /// both). Tests replace it to inject failures.
+    /// </summary>
+    internal Func<string, KeyFileStat> Stat { get; init; } = StatFile;
+
+    private static KeyFileStat StatFile(string path)
+    {
+        try
+        {
+            // GetAttributes throws FileNotFound/DirectoryNotFound for a missing file and the real error otherwise.
+            _ = File.GetAttributes(path);
+            var info = new FileInfo(path);
+            return new KeyFileFound(info.LastWriteTimeUtc, info.Length);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new KeyFileNotFound();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new KeyFileStatFailed(ex.Message);
+        }
+    }
 
     /// <summary>
     /// Reads a key file, checking its ACL through the same handle (R3-003). Tests replace it to observe or gate loads; a
@@ -178,41 +218,100 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
 
     /// <summary>
     /// The shared load: stat, then the cached result if the file is unchanged and fresh, else a read (or create, if
-    /// missing).
+    /// confirmed missing). A stat that fails (rather than finding nothing) keeps the cached result (R3-008).
     /// </summary>
     private async Task<PoolKeyResult> RefreshAsync(string poolPath, string path, string pool)
     {
-        var info = new FileInfo(path);
-        if (!info.Exists)
+        KeyFileFound file;
+        switch (Stat(path).Value)
         {
-            _cache.TryRemove(path, out _);
-            return Ensure(poolPath, pool);
+            case KeyFileStatFailed failed:
+                return StatFailed(path, pool, failed);
+            case KeyFileNotFound:
+                _cache.TryRemove(path, out _);
+                return Ensure(poolPath, pool);
+            case KeyFileFound found:
+                file = found;
+                break;
+            default:
+                return new PoolKeyBusy("unexpected key file state");
         }
 
-        if (_cache.TryGetValue(path, out var cached) && cached.LastWriteUtc == info.LastWriteTimeUtc && cached.Length == info.Length
+        SeenAgain(path, pool);
+        if (_cache.TryGetValue(path, out var cached) && cached.LastWriteUtc == file.LastWriteUtc && cached.Length == file.Length
             && timeProvider.GetElapsedTime(cached.LoadedAt) < RefreshInterval)
         {
             return cached.Result;
         }
 
         var result = await Reader(poolPath, CancellationToken.None).ConfigureAwait(false);
-        return Remember(path, info, pool, result);
+        return Remember(path, (file.LastWriteUtc, file.Length), pool, result);
+    }
+
+    /// <summary>
+    /// The stat failed: whether the file exists is unknown, so nothing is dropped, created or reported missing. The
+    /// cached result (whatever it was, an untrusted verdict included) stays in use; with none, the request gets a
+    /// retryable <see cref="PoolKeyBusy"/>. A Warning at most every <see cref="StatFailureLogInterval"/> per file.
+    /// </summary>
+    private PoolKeyResult StatFailed(string path, string pool, KeyFileStatFailed failed)
+    {
+        var now = timeProvider.GetTimestamp();
+        var log = false;
+        var suppressed = 0;
+        _statFailures.AddOrUpdate(path,
+            _ =>
+            {
+                log = true;
+                return (now, 0);
+            },
+            (_, state) =>
+            {
+                if (timeProvider.GetElapsedTime(state.LastLogged, now) >= StatFailureLogInterval)
+                {
+                    log = true;
+                    suppressed = state.Suppressed;
+                    return (now, 0);
+                }
+
+                log = false;
+                return (state.LastLogged, state.Suppressed + 1);
+            });
+
+        var cached = _cache.TryGetValue(path, out var entry) ? entry.Result : (PoolKeyResult?)null;
+        if (log)
+        {
+            logger.LogWarning(
+                "Could not check the key file {Path} of pool {Pool}: {Reason}. {Action}. {Suppressed} similar failure(s) were not logged.",
+                path, pool, failed.Reason, cached is null ? "That pool's requests get poolKeyUnavailable until it can be checked" : "Using the key file as last read", suppressed);
+        }
+
+        return cached ?? new PoolKeyBusy($"cannot check '{path}': {failed.Reason}");
+    }
+
+    /// <summary>The key file exists: a later loss must be reported again (R3-008), and stat failures have cleared.</summary>
+    private void SeenAgain(string path, string pool)
+    {
+        _statFailures.TryRemove(path, out _);
+        if (_reportedMissing.TryRemove(path, out _))
+        {
+            logger.LogInformation("The key file {Path} of pool {Pool} is present again", path, pool);
+        }
     }
 
     /// <summary>Caches a read result; a key is vetted (ACL) on every read, so the cache holds what requests may use.</summary>
-    private PoolKeyResult Remember(string path, FileInfo info, string pool, PoolKeyResult result)
+    private PoolKeyResult Remember(string path, (DateTime LastWriteUtc, long Length) version, string pool, PoolKeyResult result)
     {
         switch (result.Value)
         {
             case PoolKeyFound:
                 _reportedUnreadable.TryRemove(path, out _);
-                result = Vet(path, info, pool, result);
-                _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result, timeProvider.GetTimestamp());
+                result = Vet(path, version, pool, result);
+                _cache[path] = new CacheEntry(version.LastWriteUtc, version.Length, result, timeProvider.GetTimestamp());
                 break;
             case PoolKeyUnreadable unreadable:
                 // Cached too: a broken file isn't re-read (with retries) on every request, only when it changes (or refreshes).
-                _cache[path] = new CacheEntry(info.LastWriteTimeUtc, info.Length, result, timeProvider.GetTimestamp());
-                ReportUnreadable(path, info.LastWriteTimeUtc, pool, unreadable);
+                _cache[path] = new CacheEntry(version.LastWriteUtc, version.Length, result, timeProvider.GetTimestamp());
+                ReportUnreadable(path, version.LastWriteUtc, pool, unreadable);
                 break;
             case PoolKeyBusy busy:
                 logger.LogDebug("Key file of pool {Pool} is busy: {Reason}", pool, busy.Reason);
@@ -232,7 +331,14 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     public PoolKeyResult Ensure(string poolPath, string pool)
     {
         var path = PoolKeyFiles.PathFor(poolPath);
-        if (!File.Exists(path) && InUse(poolPath) is { } evidence)
+        var stat = Stat(path).Value;
+        if (stat is KeyFileStatFailed failed)
+        {
+            // R3-008: unknown is not missing: never report it missing, and never create a key blind.
+            return StatFailed(path, pool, failed);
+        }
+
+        if (stat is KeyFileNotFound && InUse(poolPath) is { } evidence)
         {
             // R2-005: a pool in use whose key file is gone (deleted, lost in a restore) must not silently get a new key:
             // that would lock out every node of the cluster with no hint why. A human runs 'auth init' and updates the Secret.
@@ -253,7 +359,7 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
             case PoolKeyFound { Created: true }:
                 logger.LogInformation("Created the key file {Path} for pool {Pool}", path, pool);
                 var info = new FileInfo(path);
-                result = Vet(path, info, pool, result);
+                result = Vet(path, (info.LastWriteTimeUtc, info.Length), pool, result);
                 // Cache this version, so the first request doesn't load (and check) it again.
                 if (info.Exists)
                 {
@@ -266,7 +372,8 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
                 result = PoolKeyFiles.Read(poolPath, acl.Verify);
                 if (result.Value is PoolKeyFound)
                 {
-                    result = Vet(path, new FileInfo(path), pool, result);
+                    var current = new FileInfo(path);
+                    result = Vet(path, (current.LastWriteTimeUtc, current.Length), pool, result);
                 }
 
                 break;
@@ -318,10 +425,9 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     /// folder others can create or delete files in, are logged at Error but don't refuse requests. Each problem is logged
     /// when it first appears, when it changes, and for each new version of the file; not on every refresh.
     /// </summary>
-    private PoolKeyResult Vet(string path, FileInfo info, string pool, PoolKeyResult found)
+    private PoolKeyResult Vet(string path, (DateTime, long) version, string pool, PoolKeyResult found)
     {
         var fileAcl = found.Value is PoolKeyFound { Acl: { } fromHandle } ? fromHandle : acl.Verify(path);
-        var version = (info.LastWriteTimeUtc, info.Length);
         var folder = Path.GetDirectoryName(path)!;
         switch (acl.VerifyFolder(folder).Value)
         {
