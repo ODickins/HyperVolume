@@ -299,6 +299,53 @@ public sealed class PoolKeyFileTests : IDisposable
     }
 
     [Fact]
+    public async Task AHungPoolFolderCheck_BlocksNoRequestThread_AndOneLoadAtMost()
+    {
+        // R3-006: the folder existence check ran synchronously on the request thread before the shared key load, so a
+        // hung CSV tied up one thread per request (wrong keys included). It now runs inside that load.
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        using var gate = new ManualResetEventSlim();
+        var checks = 0;
+        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog) { LoadTimeout = TimeSpan.FromMilliseconds(200) };
+        var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>())
+        {
+            DirectoryExists = path =>
+            {
+                Interlocked.Increment(ref checks);
+                gate.Wait(TimeSpan.FromSeconds(1)); // a hung stat (bounded so a regression can't hang the run)
+                return Directory.Exists(path);
+            },
+        };
+        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Tracker, _f.Clock, _f.AuthoriserLog);
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var requests = Enumerable.Range(0, 10).Select(_ => authoriser.AuthoriseAsync(new AuthKey("wrong"), vm, CancellationToken.None)).ToList();
+        Assert.True(started.Elapsed < TimeSpan.FromMilliseconds(500), $"the requests blocked their caller for {started.Elapsed}");
+
+        var results = await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.All(results, r => Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>(r.Value).Code));
+        Assert.Equal(1, Volatile.Read(ref checks));
+        Assert.False(_f.Tracker.IsRateLimited(vm));
+
+        gate.Set();
+        await (store.InFlight(_f.PoolPath(AuthTestFixture.DefaultPool)) ?? Task.CompletedTask);
+        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
+    }
+
+    [Fact]
+    public async Task APoolFolderThatCantBeCreated_IsVhdRootUnavailable_FromTheSharedLoad()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        File.Delete(Storage.VhdRootMarker.PathFor(_f.Root)); // the monitor's view is stale: the folder isn't created
+
+        var result = await _f.Authoriser.AuthoriseAsync(new AuthKey("some-key"), vm, CancellationToken.None);
+
+        Assert.Equal(ErrorCode.VhdRootUnavailable, Assert.IsType<ErrorResponse>(result.Value).Code);
+        Assert.False(Directory.Exists(_f.PoolPath(AuthTestFixture.Pool("cluster-a"))));
+    }
+
+    [Fact]
     public async Task AHungKeyFileLoad_GivesTheRequestPoolKeyUnavailable()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);

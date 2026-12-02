@@ -72,6 +72,9 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
     /// <summary>Path of the pool's folder, or null when no VHDX root is configured. Doesn't check or create anything.</summary>
     public string? PathFor(PoolInfo pool) => vhdRoot.Path is { } root ? VolumeFiles.PoolPath(root, pool.Name) : null;
 
+    /// <summary>The folder existence check (tests replace it to observe or block it, as hung storage would).</summary>
+    internal Func<string, bool> DirectoryExists { get; init; } = Directory.Exists;
+
     public PoolFolderResult Ensure(PoolInfo pool)
     {
         ArgumentNullException.ThrowIfNull(pool);
@@ -83,7 +86,7 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
         var path = VolumeFiles.PoolPath(ready.Path, pool.Name);
         try
         {
-            if (Directory.Exists(path))
+            if (DirectoryExists(path))
             {
                 // A pool folder without a key file (created by an older agent, or by hand) is handled by the first
                 // request's key load (PoolKeyStore.GetAsync), off the request thread: nothing more to do here.

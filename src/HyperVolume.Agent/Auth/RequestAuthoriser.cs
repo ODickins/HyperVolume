@@ -13,7 +13,7 @@ public sealed record Authorised(PoolInfo Pool);
 /// must carry <b>that</b> pool's key. In order:
 /// caller's pool from the inventory (<c>notReady</c> if unknown; a refused VM gets the existing refusal) →
 /// VHDX root available (<c>vhdRootUnavailable</c>, never <c>unauthorized</c>; in memory) → no key: <c>missingKey</c>
-/// before any file I/O → pool folder ensured → pool key file (<c>poolKeyUnavailable</c>; for a rate-limited VM a key
+/// before any file I/O → pool folder ensured and pool key file loaded, together and off the caller's thread (<c>poolKeyUnavailable</c>; for a rate-limited VM a key
 /// the recent cached copy rejects gets <c>rateLimited</c> without a cause and a throttled background refresh, with no
 /// I/O on the request) → constant-time comparison (<c>unauthorized</c> <c>missingKey</c> / <c>invalidKey</c>, or
 /// <c>rateLimited</c> while the VM is throttled). The right key is accepted even while the VM is throttled: the limit
@@ -83,21 +83,23 @@ public sealed class RequestAuthoriser(
             return Unauthorized(UnauthorizedReason.RateLimited, RateLimitedMessage);
         }
 
-        string poolPath;
-        switch (poolFolders.Ensure(pool).Value)
+        // R3-006: the pool folder check (and its creation, with the key, on first use) runs inside the key file's shared
+        // load: off this thread, single-flight per pool and under the load timeout. No file-system call happens here.
+        if (poolFolders.PathFor(pool) is not { } poolPath)
         {
-            case PoolFolderReady ready:
-                poolPath = ready.Path;
-                break;
-            case PoolFolderUnavailable:
-                return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
-            default:
-                return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
+            return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
         }
 
-        if ((await keys.GetAsync(poolPath, pool.Name, cancellationToken).ConfigureAwait(false)).Value is not PoolKeyFound { Key: var key })
+        PoolKey key;
+        switch ((await keys.GetAsync(poolPath, pool.Name, () => poolFolders.Ensure(pool), cancellationToken).ConfigureAwait(false)).Value)
         {
-            return PoolKeyUnavailable();
+            case PoolKeyFound found:
+                key = found.Key;
+                break;
+            case PoolKeyFolderUnavailable:
+                return Error(ErrorCode.VhdRootUnavailable, StorageUnavailableMessage);
+            default:
+                return PoolKeyUnavailable();
         }
 
         if (KeyComparer.Matches(presented.Value, key.AuthKey))

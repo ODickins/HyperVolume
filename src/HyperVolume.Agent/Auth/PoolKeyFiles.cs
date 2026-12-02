@@ -50,7 +50,14 @@ public sealed record PoolKeyWriteFailed(string Reason);
 /// </summary>
 public sealed record PoolKeyUntrusted(string Reason);
 
-public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyWriteFailed, PoolKeyUntrusted);
+/// <summary>
+/// The pool folder isn't there and can't be created right now (VHDX root unavailable, marker missing, an I/O error), so
+/// there is no key file to read. Only the agent's request-path load returns this (R3-006); requests get the retryable
+/// <c>vhdRootUnavailable</c>, as when the root itself is unavailable.
+/// </summary>
+public sealed record PoolKeyFolderUnavailable(string Reason);
+
+public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyWriteFailed, PoolKeyUntrusted, PoolKeyFolderUnavailable);
 
 /// <summary>
 /// Rotation refused: the previous key is still accepted until <see cref="PreviousExpiresUtc"/>. Rotating again would

@@ -79,9 +79,17 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     /// it, so a hung CSV ties up one thread per pool, not one per request) and stops waiting when its own
     /// <paramref name="cancellationToken"/> is cancelled. The shared load itself is not tied to any request's cancellation.
     /// </summary>
-    public async Task<PoolKeyResult> GetAsync(string poolPath, string pool, CancellationToken cancellationToken)
+    public Task<PoolKeyResult> GetAsync(string poolPath, string pool, CancellationToken cancellationToken) =>
+        GetAsync(poolPath, pool, ensureFolder: null, cancellationToken);
+
+    /// <inheritdoc cref="GetAsync(string, string, CancellationToken)"/>
+    /// <param name="ensureFolder">
+    /// Run first inside the shared load (so off the caller's thread, single-flight and under the same timeout, R3-006):
+    /// checks or creates the pool folder. If it isn't ready the result is <see cref="PoolKeyFolderUnavailable"/>.
+    /// </param>
+    public async Task<PoolKeyResult> GetAsync(string poolPath, string pool, Func<Pools.PoolFolderResult>? ensureFolder, CancellationToken cancellationToken)
     {
-        var load = StartOrJoin(poolPath, pool);
+        var load = StartOrJoin(poolPath, pool, ensureFolder);
         try
         {
             return await load.Task.WaitAsync(LoadTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
@@ -137,8 +145,11 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     /// <summary>The load in flight for the pool's key file, if any (tests).</summary>
     internal Task? InFlight(string poolPath) => _loading.TryGetValue(PoolKeyFiles.PathFor(poolPath), out var load) ? load.Task : null;
 
-    /// <summary>The shared load for the pool's key file: the one in flight, or a new one started on the thread pool.</summary>
-    private SharedLoad StartOrJoin(string poolPath, string pool)
+    /// <summary>
+    /// The shared load for the pool's key file: the one in flight (whoever started it decided whether it checks the
+    /// folder first), or a new one started on the thread pool.
+    /// </summary>
+    private SharedLoad StartOrJoin(string poolPath, string pool, Func<Pools.PoolFolderResult>? ensureFolder = null)
     {
         var path = PoolKeyFiles.PathFor(poolPath);
         var candidate = new SharedLoad();
@@ -146,7 +157,11 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
         if (ReferenceEquals(load, candidate))
         {
             // Registered first: start it. It leaves the in-flight table just before its result is published.
-            candidate.Start(() => RefreshAsync(poolPath, path, pool), () => _loading.TryRemove(new KeyValuePair<string, SharedLoad>(path, candidate)));
+            candidate.Start(
+                async () => ensureFolder?.Invoke().Value is Pools.PoolFolderUnavailable unavailable
+                    ? new PoolKeyFolderUnavailable(unavailable.Reason)
+                    : await RefreshAsync(poolPath, path, pool).ConfigureAwait(false),
+                () => _loading.TryRemove(new KeyValuePair<string, SharedLoad>(path, candidate)));
         }
 
         return load;
