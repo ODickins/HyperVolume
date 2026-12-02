@@ -486,3 +486,6 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 
+
+# The real sysfs capture (tools/capture-sysfs.sh) is a test fixture.
+!tests/HyperVolume.Csi.Tests/Fixtures/sysfs-captured/*.tar.gz
