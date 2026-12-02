@@ -80,7 +80,7 @@ public sealed class CheckpointTests : IDisposable
         return path;
     }
 
-    private static CallerContext As(VirtualMachine vm) => new(vm.Id);
+    private CallerContext As(VirtualMachine vm) => TestCallers.Authorised(_inventory, vm.Id);
 
     private static ErrorResponse ErrorOf(AgentResponse response) => Assert.IsType<ErrorResponse>(response.Value);
 

@@ -36,9 +36,11 @@ public sealed class RequestDispatcher(
                     caller = caller with { AuthorisedPool = authorised.Pool.Name };
                     break;
                 case PoolRefused refused:
-                    // No pool: the existing refusal (handshakeRefused for a handshake, poolRefused otherwise).
-                    return request.Value is HandshakeRequest refusedHandshake
-                        ? handshake.Handle(refusedHandshake, caller)
+                    // No pool: the existing refusal (handshakeRefused for a handshake, poolRefused otherwise), built from
+                    // the authoriser's own result. Never hand a handler an unauthorised context: the inventory may have
+                    // changed since, and a handler would read it again.
+                    return request.Value is HandshakeRequest
+                        ? handshake.Refused(refused, caller)
                         : new ErrorResponse { Code = ErrorCode.PoolRefused, Message = refused.Message };
                 case ErrorResponse error:
                     return error;

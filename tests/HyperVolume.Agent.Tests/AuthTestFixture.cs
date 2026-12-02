@@ -33,16 +33,17 @@ public sealed class AuthTestFixture : IDisposable
         Keys = new PoolKeyStore(Acl, Clock, KeyLog);
         Folders = new PoolFolders(RootState, new PlainPoolFolderCreator(), Keys, new ListLogger<PoolFolders>());
         Tracker = new AuthFailureTracker(Clock, TrackerLog);
-        Authoriser = new RequestAuthoriser(Inventory, RootState, Folders, Keys, Tracker, Clock, AuthoriserLog);
+        Reads = new ScriptedInventory(Inventory);
+        Authoriser = new RequestAuthoriser(Reads, RootState, Folders, Keys, Tracker, Clock, AuthoriserLog);
 
         var hyperV = new FakeHyperVHost();
         var leases = new LeaseStore(RootState, Opt.Of(new LeasesOptions()), new HostIdentity(), Clock, new ListLogger<LeaseStore>());
         var sizes = new VirtualDiskSizeCache(hyperV);
         var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), sizes);
-        var handshake = new HandshakeHandler(RootState, Inventory, Folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
-        var volumes = new VolumeRequestHandler(RootState, Inventory, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(),
+        var handshake = new HandshakeHandler(RootState, Reads, Folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
+        var volumes = new VolumeRequestHandler(RootState, Reads, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(),
             capacity, Opt.Of(new CapacityOptions()), TestCluster.Configured, Clock, new ListLogger<VolumeRequestHandler>());
-        var pools = new PoolRequestHandler(new CallerPools(Inventory, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), Clock, new ListLogger<PoolRequestHandler>());
+        var pools = new PoolRequestHandler(new CallerPools(Reads, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), Clock, new ListLogger<PoolRequestHandler>());
         Dispatcher = new RequestDispatcher(Authoriser, handshake, volumes, pools, DispatcherLog);
     }
 
@@ -55,6 +56,9 @@ public sealed class AuthTestFixture : IDisposable
     public FakeAclVerifier Acl { get; } = new();
 
     public VolumeInventory Inventory { get; } = new();
+
+    /// <summary>What the authoriser and handlers read: <see cref="Inventory"/>, unless a test scripts the next reads.</summary>
+    public ScriptedInventory Reads { get; }
 
     public ListLogger<PoolKeyStore> KeyLog { get; } = new();
 
@@ -121,4 +125,12 @@ public sealed class AuthTestFixture : IDisposable
             : $$"""{"type":"{{type}}","authKey":{{JsonSerializer.Serialize(key)}}{{extra}}}""";
 
     public void Dispose() => _temp.Dispose();
+}
+
+/// <summary>Serves queued snapshots first (one per read), then the real inventory: a reconcile landing between two reads.</summary>
+public sealed class ScriptedInventory(IVolumeInventory inner) : IVolumeInventory
+{
+    public Queue<VolumeInventorySnapshot?> NextReads { get; } = new();
+
+    public VolumeInventorySnapshot? Current => NextReads.TryDequeue(out var next) ? next : inner.Current;
 }

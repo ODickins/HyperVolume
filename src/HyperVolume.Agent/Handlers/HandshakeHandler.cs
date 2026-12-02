@@ -20,9 +20,18 @@ public sealed class HandshakeHandler(
     IClusterConfigState clusterConfig,
     IHostSyncState hostSync)
 {
+    /// <summary>
+    /// The handshake for an authorised caller (<see cref="CallerContext.AuthorisedPool"/> set by the dispatcher). Fails
+    /// closed: an unauthorised context gets an error and no host, pool or disk details.
+    /// </summary>
     public AgentResponse Handle(HandshakeRequest request, CallerContext caller)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (caller.AuthorisedPool is null)
+        {
+            return new ErrorResponse { Code = ErrorCode.InternalError, Message = "The request was not authorised." };
+        }
+
         var snapshot = inventory.Current;
         var vm = snapshot?.Vms.GetValueOrDefault(caller.VmId);
         if (snapshot is null || vm is null)
@@ -34,14 +43,7 @@ public sealed class HandshakeHandler(
         switch (vm.Assignment.Value)
         {
             case PoolRefused refused:
-                return new HandshakeRefusedResponse
-                {
-                    AgentVersion = AgentInfo.Version,
-                    HostName = host.HostName,
-                    CallerVmId = caller.VmId,
-                    Reason = refused.Reason,
-                    Message = refused.Message,
-                };
+                return Refused(refused, caller);
 
             case PoolAssigned { Pool: var changed } when !caller.IsAuthorisedFor(changed.Name):
                 return new ErrorResponse { Code = ErrorCode.NotReady, Message = "This VM's pool assignment changed during the request; retry." };
@@ -87,6 +89,21 @@ public sealed class HandshakeHandler(
             default:
                 return Response(caller, inventoryReady: false, pool: null, []);
         }
+    }
+
+    /// <summary>The refusal for a VM without a pool. Reads nothing: built only from <paramref name="refused"/>.</summary>
+    public HandshakeRefusedResponse Refused(PoolRefused refused, CallerContext caller)
+    {
+        ArgumentNullException.ThrowIfNull(refused);
+        ArgumentNullException.ThrowIfNull(caller);
+        return new HandshakeRefusedResponse
+        {
+            AgentVersion = AgentInfo.Version,
+            HostName = host.HostName,
+            CallerVmId = caller.VmId,
+            Reason = refused.Reason,
+            Message = refused.Message,
+        };
     }
 
     private HandshakeResponse Response(CallerContext caller, bool inventoryReady, PoolDetails? pool, IReadOnlyList<AttachedDisk> disks) => new()

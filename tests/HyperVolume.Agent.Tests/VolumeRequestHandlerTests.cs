@@ -73,7 +73,7 @@ public sealed class VolumeRequestHandlerTests : IDisposable
         await reconciler.RunCycleAsync(CancellationToken.None);
     }
 
-    private static CallerContext As(VirtualMachine vm) => new(vm.Id);
+    private CallerContext As(VirtualMachine vm) => TestCallers.Authorised(_inventory, vm.Id);
 
     private string DiskPath(string name, string pool = DefaultPool) => VolumeFiles.DiskPath(_root.Path, new VolumeKey(pool, name));
 

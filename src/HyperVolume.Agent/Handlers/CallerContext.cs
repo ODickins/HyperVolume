@@ -8,6 +8,9 @@ namespace HyperVolume.Agent.Handlers;
 /// </summary>
 public sealed record CallerContext(Guid VmId, string? AuthorisedPool = null)
 {
-    /// <summary>False when the request was authorised for a different pool than <paramref name="pool"/>.</summary>
-    public bool IsAuthorisedFor(string pool) => AuthorisedPool is null || string.Equals(AuthorisedPool, pool, StringComparison.Ordinal);
+    /// <summary>
+    /// True only when the request was authorised for exactly <paramref name="pool"/>. Fails closed: a context that was
+    /// never authorised (<see cref="AuthorisedPool"/> null) is authorised for nothing.
+    /// </summary>
+    public bool IsAuthorisedFor(string pool) => AuthorisedPool is not null && string.Equals(AuthorisedPool, pool, StringComparison.Ordinal);
 }

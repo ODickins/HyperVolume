@@ -493,7 +493,7 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
-    public async Task PoolChangedAfterAuthorisation_IsNotReady()
+    public void PoolChangedAfterAuthorisation_IsNotReady()
     {
         var a = AuthTestFixture.Pool("cluster-a");
         var vm = _f.AddVm("node-1", a);
@@ -503,7 +503,40 @@ public sealed class RequestAuthorisationTests : IDisposable
 
         Assert.Equal(ErrorCode.NotReady, Assert.IsType<ErrorResponse>(result.Value).Code);
         Assert.IsType<CallerPool>(pools.Resolve(new CallerContext(vm, AuthorisedPool: "cluster-a")).Value);
-        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public void UnauthorisedContext_IsAuthorisedForNothing_AndHandlersFailClosed()
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var unauthorised = new CallerContext(vm);
+        var handshake = new HandshakeHandler(_f.RootState, _f.Inventory, _f.Folders, new Hosting.HostIdentity(), TestCluster.Configured, new FakeHostSync());
+
+        Assert.False(unauthorised.IsAuthorisedFor("cluster-a"));
+        Assert.False(unauthorised.IsAuthorisedFor(""));
+        Assert.IsType<ErrorResponse>(new CallerPools(_f.Inventory, _f.RootState, _f.Folders).Resolve(unauthorised).Value);
+        Assert.IsType<ErrorResponse>(handshake.Handle(new HandshakeRequest(), unauthorised).Value);
+        Assert.IsType<ErrorResponse>(handshake.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid())).Value);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("wrong")]
+    public async Task Handshake_FromARefusedVm_WhoseAssignmentLandsBetweenReads_GetsNoPoolDetails(string? key)
+    {
+        // AUTH-001: the authoriser sees the refusal, a reconcile then assigns the VM before the handler reads again.
+        var id = Guid.NewGuid();
+        _f.AddVm(id, "node-1", new PoolRefused(PoolRefusalReason.NoPool, "no pool (test)"));
+        var refused = _f.Inventory.Current;
+        _f.AddVm(id, "node-1", new PoolAssigned(AuthTestFixture.Pool("secret-pool"), PoolSource.Tag));
+        _f.KeyFor(AuthTestFixture.Pool("secret-pool"));
+        _f.Reads.NextReads.Enqueue(refused);
+
+        var response = await _f.SendAsync(AuthTestFixture.WithKey("handshake", key), id);
+
+        Assert.IsNotType<HandshakeResponse>(response.Value);
+        Assert.IsType<HandshakeRefusedResponse>(response.Value);
+        Assert.DoesNotContain("secret-pool", System.Text.Encoding.UTF8.GetString(ProtocolCodec.Encode(response)), StringComparison.Ordinal);
     }
 }
 

@@ -161,7 +161,7 @@ public sealed class StorageIdTests : IDisposable
         var handler = new HandshakeHandler(rootState, new VolumeInventory(), new PoolFolders(rootState, new PlainPoolFolderCreator(), TestKeys.Store(), new ListLogger<PoolFolders>()),
             new HostIdentity(), config, new FakeHostSync());
 
-        var response = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid())).Value);
+        var response = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid(), TestCallers.NoPool)).Value);
 
         Assert.False(response.InventoryReady);
         Assert.Equal(marker.StorageId, response.StorageId);
@@ -169,7 +169,7 @@ public sealed class StorageIdTests : IDisposable
 
         rootState.Available = false;
         config.Current = ClusterConfigStatus.None;
-        var offline = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid())).Value);
+        var offline = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid(), TestCallers.NoPool)).Value);
 
         Assert.Null(offline.StorageId);
         Assert.Equal(ClusterConfigSource.None, offline.ClusterConfig!.Source);
@@ -186,7 +186,7 @@ public sealed class StorageIdTests : IDisposable
         var handler = new HandshakeHandler(rootState, new VolumeInventory(), new PoolFolders(rootState, new PlainPoolFolderCreator(), TestKeys.Store(), new ListLogger<PoolFolders>()),
             new HostIdentity(), new FakeClusterConfig(), sync);
 
-        var response = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid())).Value);
+        var response = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid(), TestCallers.NoPool)).Value);
 
         Assert.Equal([HandshakeWarningCode.ConfigOutOfSync, HandshakeWarningCode.StorageIdMismatch], response.Warnings.Select(w => w.Code));
         Assert.Contains("HV02 applied beef", response.Warnings[0].Message, StringComparison.Ordinal);

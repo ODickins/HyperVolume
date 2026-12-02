@@ -635,9 +635,9 @@ public sealed class VolumeReconcilerTests : IDisposable
         var me = _hyperV.AddVm("node-1", VmState.Running, DiskFor(mine, 4));
         _hyperV.AddVm("node-2", VmState.Running, DiskFor(theirs, 1));
 
-        var before = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(me.Id)).Value);
+        var before = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, me.Id)).Value);
         await Cycle();
-        var after = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(me.Id)).Value);
+        var after = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, me.Id)).Value);
 
         Assert.False(before.InventoryReady);
         Assert.Null(before.Pool);
@@ -667,7 +667,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         _hyperV.OtherDevices[me.Id] = [(0, 0), (0, 1)]; // OS disk and a DVD drive
         await Cycle();
 
-        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(me.Id)).Value);
+        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, me.Id)).Value);
 
         Assert.Equal(2, response.ScsiControllerCount);
         Assert.Equal(128 - 3, response.ScsiFreeSlots);
@@ -680,7 +680,7 @@ public sealed class VolumeReconcilerTests : IDisposable
     {
         var me = _hyperV.AddVm("node-1", VmState.Running);
 
-        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(me.Id)).Value);
+        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, me.Id)).Value);
 
         Assert.Null(response.ScsiControllerCount);
         Assert.Null(response.MaxManagedVolumes);
@@ -714,7 +714,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         Assert.Null(attachment.ControllerVmbusId);
         Assert.Equal((0, 2), (attachment.ControllerNumber, attachment.ControllerLocation));
 
-        var disk = Assert.Single(Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(me.Id)).Value).AttachedDisks);
+        var disk = Assert.Single(Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, me.Id)).Value).AttachedDisks);
         Assert.Null(disk.ControllerVmbusId);
         Assert.Equal(2, disk.ControllerLocation);
     }
@@ -729,7 +729,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         var plain = _hyperV.AddVm("other", VmState.Running);
         await Cycle();
 
-        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(vm.Id)).Value);
+        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, vm.Id)).Value);
         var pool = response.Pool!;
         Assert.Equal("prod-k3s", pool.Name);
         Assert.Equal(_root.Combine("prod-k3s"), pool.Path);
@@ -739,7 +739,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         Assert.Equal(0, pool.UsedFileGB);
         Assert.Equal("prod-k3s", Assert.Single(response.AttachedDisks).Pool);
 
-        var defaultResponse = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(plain.Id)).Value);
+        var defaultResponse = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, plain.Id)).Value);
         Assert.Equal(DefaultPool, defaultResponse.Pool!.Name);
         Assert.True(defaultResponse.Pool.IsDefault);
         Assert.Null(defaultResponse.Pool.QuotaGB);
@@ -754,16 +754,16 @@ public sealed class VolumeReconcilerTests : IDisposable
         Directory.Delete(_root.Combine("team-b"), recursive: true); // only its _pool.json: now see that the handshake recreates it
 
         _rootState.Available = false;
-        Handshake.Handle(new HandshakeRequest(), new CallerContext(vm.Id));
+        Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, vm.Id));
         Assert.False(Directory.Exists(_root.Combine("team-b")));
 
         _rootState.Available = true;
         File.Delete(VhdRootMarker.PathFor(_root.Path));
-        Handshake.Handle(new HandshakeRequest(), new CallerContext(vm.Id));
+        Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, vm.Id));
         Assert.False(Directory.Exists(_root.Combine("team-b")), "a missing marker means the root may not be the real CSV");
 
         File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
-        Handshake.Handle(new HandshakeRequest(), new CallerContext(vm.Id));
+        Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, vm.Id));
         Assert.True(Directory.Exists(_root.Combine("team-b")));
     }
 
@@ -775,7 +775,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         var vm = _hyperV.AddVm("node-1", VmState.Running, notes);
         await Cycle();
 
-        var refused = Assert.IsType<HandshakeRefusedResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(vm.Id)).Value);
+        var refused = Assert.IsType<HandshakeRefusedResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, vm.Id)).Value);
 
         Assert.Equal(reason, refused.Reason);
         Assert.Equal(vm.Id, refused.CallerVmId);
@@ -788,7 +788,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         _hyperV.AddVm("node-1", VmState.Running);
         await Cycle();
 
-        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid())).Value);
+        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, Guid.NewGuid())).Value);
 
         Assert.False(response.InventoryReady);
         Assert.Null(response.Pool);

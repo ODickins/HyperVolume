@@ -2,8 +2,10 @@ using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Handlers;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Reconciliation;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Protocol;
 using Microsoft.Extensions.Logging;
@@ -469,4 +471,17 @@ public static class TestKeys
     /// <summary>The key in a pool folder's <c>_pool.json</c> (which must exist and be valid).</summary>
     public static string KeyIn(string poolPath) =>
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key.AuthKey;
+}
+
+public static class TestCallers
+{
+    /// <summary>Stands in for a VM whose pool the inventory doesn't know (unknown or refused).</summary>
+    public const string NoPool = "(no pool)";
+
+    /// <summary>
+    /// The context <see cref="RequestDispatcher"/> builds once a request is authorised: the VM's pool from the current
+    /// inventory. Handlers fail closed on a context that was never authorised, so tests that call them directly use this.
+    /// </summary>
+    public static CallerContext Authorised(IVolumeInventory inventory, Guid vmId) =>
+        new(vmId, inventory.Current?.Vms.GetValueOrDefault(vmId)?.Assignment.Value is PoolAssigned assigned ? assigned.Pool.Name : NoPool);
 }
