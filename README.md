@@ -172,6 +172,8 @@ HyperVolume.Agent.exe auth init --pool prod-k3s       # creates the pool folder 
 HyperVolume.Agent.exe auth show-key --pool prod-k3s   # prints the key and how to create the Secret (logged: pool, host, user; never the key)
 ```
 
+`show-key` refuses to print a key the agent wouldn't trust (its key file can be changed or is owned by someone other than SYSTEM/Administrators, or its ACL can't be read): it says why and how to fix it (fix the ACL, then rotate with `--grace-minutes 0`). `--force` prints it anyway, with a warning; don't put such a key into the Secret.
+
 Then, in that Kubernetes cluster, create the Secret **without putting the key on a command line** (it would end up in shell history and the process list): save it to a file only you can read, create the Secret from the file, delete the file.
 
 ```bash

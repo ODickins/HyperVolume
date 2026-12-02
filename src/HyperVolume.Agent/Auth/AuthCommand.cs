@@ -127,7 +127,7 @@ public static class AuthCommand
         return options.Verb switch
         {
             Init => RunInit(pool, poolPath, context),
-            ShowKey => RunShowKey(pool, poolPath, context),
+            ShowKey => RunShowKey(pool, poolPath, options.Force, context),
             _ => RunRotate(pool, poolPath, TimeSpan.FromMinutes(options.GraceMinutes), options.Force, context),
         };
     }
@@ -177,13 +177,44 @@ public static class AuthCommand
         }
     }
 
-    private static int RunShowKey(string pool, string poolPath, AuthCommandContext context)
+    private static int RunShowKey(string pool, string poolPath, bool force, AuthCommandContext context)
     {
-        switch (PoolKeyFiles.Read(poolPath).Value)
+        // R3-007: the same trust check as the agent, on the same handle the key is read through (see PoolKeyStore.Vet).
+        switch (PoolKeyFiles.Read(poolPath, context.Acl.Verify).Value)
         {
-            case PoolKeyFound { Key: var key }:
+            case PoolKeyFound { Key: var key, Acl: var acl }:
+                var untrusted = acl?.Value switch
+                {
+                    PoolKeyAclUnsafe @unsafe => $"can be modified or is owned by {string.Join(", ", @unsafe.Principals)}",
+                    PoolKeyAclUnknown unknown => $"has an ACL that can't be checked ({unknown.Reason})",
+                    null => "has an ACL that wasn't checked",
+                    _ => null,
+                };
+                if (untrusted is not null && !force)
+                {
+                    context.Error.WriteLine($"Refused: pool {pool}'s key file {untrusted}. The agent doesn't trust this key (someone could have planted it) and refuses the pool's requests, so putting it into the Secret wouldn't help.");
+                    context.Error.WriteLine(UntrustedKeyAdvice(pool));
+                    context.Error.WriteLine($"To print it anyway, add {ForceFlag}.");
+                    return ExitUsage;
+                }
+
                 // R2-009: disclosing a key leaves a trace (pool, host, user; never the key).
-                context.Log.Information("Key of pool {Pool} shown by 'auth show-key' on {Host} by {User}", pool, context.HostName, context.User);
+                if (untrusted is not null)
+                {
+                    context.Log.Warning("Key of pool {Pool} shown by 'auth show-key {Force}' on {Host} by {User}, although its key file {Reason} and the agent doesn't trust it",
+                        pool, ForceFlag, context.HostName, context.User, untrusted);
+                    context.Error.WriteLine($"WARNING: pool {pool}'s key file {untrusted}. The agent does NOT trust this key and refuses the pool's requests; it may be known to someone else. Don't put it into the Secret: {UntrustedKeyAdvice(pool)}");
+                }
+                else
+                {
+                    context.Log.Information("Key of pool {Pool} shown by 'auth show-key' on {Host} by {User}", pool, context.HostName, context.User);
+                    if (acl?.Value is PoolKeyAclTooOpen open)
+                    {
+                        // Used by the agent, but readable by others: it may be known already.
+                        context.Error.WriteLine($"WARNING: pool {pool}'s key file is readable by {string.Join(", ", open.Principals)}, so this key may be known to someone else. {UntrustedKeyAdvice(pool)}");
+                    }
+                }
+
                 var output = context.Output;
                 output.WriteLine($"Pool:     {pool}");
                 output.WriteLine($"Key:      {key.AuthKey}");
@@ -415,7 +446,7 @@ public static class AuthCommand
             {
                 confirm = true;
             }
-            else if (verb == RotateKey && string.Equals(arg, ForceFlag, StringComparison.OrdinalIgnoreCase))
+            else if (verb is RotateKey or ShowKey && string.Equals(arg, ForceFlag, StringComparison.OrdinalIgnoreCase))
             {
                 force = true;
             }
@@ -460,7 +491,8 @@ public static class AuthCommand
     {
         writer.WriteLine("Usage (--pool is optional; omit it for the default pool, never '--pool _default'):");
         writer.WriteLine("  HyperVolume.Agent.exe auth init [--pool <name>]                 Create the pool folder and its key if missing.");
-        writer.WriteLine("  HyperVolume.Agent.exe auth show-key [--pool <name>]             Print the pool's key and a kubectl example.");
+        writer.WriteLine($"  HyperVolume.Agent.exe auth show-key [--pool <name>] [{ForceFlag}]   Print the pool's key and a kubectl example.");
+        writer.WriteLine($"                                                                  Refused if the agent wouldn't trust the key (its ACL), unless {ForceFlag}.");
         writer.WriteLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}] [{ForceFlag}]");
         writer.WriteLine("                                                                  New key; the old one is accepted for the grace period.");
         writer.WriteLine($"                                                                  Refused while a previous key is still in grace, unless {ForceFlag}.");

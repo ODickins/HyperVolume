@@ -164,6 +164,74 @@ public sealed class AuthCommandTests : IDisposable
         Assert.DoesNotContain(key[..8], text, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("unsafe")]
+    [InlineData("unknown")]
+    public void ShowKey_OfAKeyTheAgentDoesntTrust_IsRefused_WithTheReasonAndTheRotateAdvice(string acl)
+    {
+        // R3-007: show-key printed a possibly planted key that the agent refuses anyway.
+        Auth("init", "--pool", "cluster-a");
+        var key = TestKeys.KeyIn(PoolPath("cluster-a"));
+        _acl.Result = AclOf(acl);
+
+        var run = Auth("show-key", "--pool", "cluster-a");
+
+        Assert.Equal(AuthCommand.ExitUsage, run.ExitCode);
+        Assert.DoesNotContain(key, run.Output + run.Error, StringComparison.Ordinal);
+        Assert.Contains(acl == "unsafe" ? @"CONTOSO\mallory (owner)" : "access denied", run.Error, StringComparison.Ordinal);
+        Assert.Contains("auth rotate-key --pool cluster-a --confirm --grace-minutes 0", run.Error, StringComparison.Ordinal);
+        Assert.Contains("--force", run.Error, StringComparison.Ordinal);
+        Assert.Empty(run.Log.Events);
+        Assert.Contains(PoolKeyFiles.PathFor(PoolPath("cluster-a")), _acl.CheckedByHandle); // the same check as the agent's
+    }
+
+    [Fact]
+    public void ShowKey_OfAKeyTheAgentDoesntTrust_WithForce_PrintsIt_WithAProminentWarning_AndAuditsIt()
+    {
+        Auth("init");
+        var key = TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder));
+        _acl.Result = AclOf("unsafe");
+
+        var run = Auth("show-key", "--force");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        Assert.Contains("Key:      " + key, run.Output, StringComparison.Ordinal);
+        Assert.Contains("WARNING", run.Error, StringComparison.Ordinal);
+        Assert.Contains("does NOT trust this key", run.Error, StringComparison.Ordinal);
+        Assert.Contains("--grace-minutes 0", run.Error, StringComparison.Ordinal);
+        var logged = Assert.Single(run.Log.Events);
+        Assert.Equal(Serilog.Events.LogEventLevel.Warning, logged.Level);
+        Assert.Contains("--force", logged.RenderMessage(), StringComparison.Ordinal);
+        Assert.DoesNotContain(key[..8], logged.RenderMessage(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ShowKey_OfAKeyOthersCanRead_PrintsIt_WithAWarning()
+    {
+        // The agent still uses a key that others can only read (logged at Error), so it is shown, with the advice.
+        Auth("init");
+        var key = TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder));
+        _acl.Result = AclOf("tooOpen");
+
+        var run = Auth("show-key");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        Assert.Contains(key, run.Output, StringComparison.Ordinal);
+        Assert.Contains(@"WARNING: pool _default's key file is readable by BUILTIN\Users", run.Error, StringComparison.Ordinal);
+        Assert.Contains("--grace-minutes 0", run.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShowKey_OfATrustedKey_HasNoWarning()
+    {
+        Auth("init");
+
+        var run = Auth("show-key");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        Assert.Empty(run.Error);
+    }
+
     [Fact]
     public void ShowKey_WithoutAKey_Fails()
     {
