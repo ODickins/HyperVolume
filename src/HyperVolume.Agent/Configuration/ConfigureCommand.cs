@@ -223,6 +223,26 @@ public static class ConfigureCommand
                 [nameof(LoggingOptions.FileSizeLimitMB)] = defaults.Logging.FileSizeLimitMB,
                 [nameof(LoggingOptions.RetainedFileCount)] = defaults.Logging.RetainedFileCount,
             },
+            [LeasesOptions.SectionName] = new JsonObject
+            {
+                [nameof(LeasesOptions.TtlSeconds)] = defaults.Leases.TtlSeconds,
+                [nameof(LeasesOptions.RenewIntervalSeconds)] = defaults.Leases.RenewIntervalSeconds,
+            },
+            [ReconcilerOptions.SectionName] = new JsonObject
+            {
+                [nameof(ReconcilerOptions.IntervalSeconds)] = defaults.Reconciler.IntervalSeconds,
+                [nameof(ReconcilerOptions.AllowedVmNamePatterns)] = new JsonArray([.. ReconcilerOptions.DefaultAllowedVmNamePatterns.Select(p => (JsonNode?)p)]),
+            },
+            [PoolsOptions.SectionName] = new JsonObject
+            {
+                [nameof(PoolsOptions.Default)] = new JsonObject
+                {
+                    [nameof(DefaultPoolOptions.Enabled)] = defaults.Pools.Default.Enabled,
+                    [nameof(DefaultPoolOptions.QuotaGB)] = null,
+                },
+                [nameof(PoolsOptions.AllowImplicit)] = defaults.Pools.AllowImplicit,
+                [nameof(PoolsOptions.Overrides)] = new JsonArray(),
+            },
         };
     }
 

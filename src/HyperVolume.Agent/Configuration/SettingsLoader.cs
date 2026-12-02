@@ -51,11 +51,22 @@ public static class SettingsLoader
         {
             settings = new AgentSettings(
                 configuration.GetSection(AgentOptions.SectionName).Get<AgentOptions>() ?? new AgentOptions(),
-                configuration.GetSection(LoggingOptions.SectionName).Get<LoggingOptions>() ?? new LoggingOptions());
+                configuration.GetSection(LoggingOptions.SectionName).Get<LoggingOptions>() ?? new LoggingOptions(),
+                configuration.GetSection(LeasesOptions.SectionName).Get<LeasesOptions>() ?? new LeasesOptions(),
+                configuration.GetSection(ReconcilerOptions.SectionName).Get<ReconcilerOptions>() ?? new ReconcilerOptions(),
+                configuration.GetSection(PoolsOptions.SectionName).Get<PoolsOptions>() ?? new PoolsOptions());
         }
         catch (InvalidOperationException ex)
         {
             return new SettingsInvalid(path, [ex.InnerException is { } inner ? $"{ex.Message} {inner.Message}" : ex.Message]);
+        }
+
+        // The binder skips an empty JSON array, which would silently turn "allow no VM" into the "*" default.
+        var patternsKey = $"{ReconcilerOptions.SectionName}:{nameof(ReconcilerOptions.AllowedVmNamePatterns)}";
+        if (settings.Reconciler.AllowedVmNamePatterns is null
+            && configuration.AsEnumerable().Any(pair => string.Equals(pair.Key, patternsKey, StringComparison.OrdinalIgnoreCase)))
+        {
+            settings.Reconciler.AllowedVmNamePatterns = [];
         }
 
         var errors = SettingsValidator.Validate(settings);

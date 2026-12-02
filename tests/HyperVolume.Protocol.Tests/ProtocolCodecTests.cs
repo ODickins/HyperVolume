@@ -13,9 +13,19 @@ public class ProtocolCodecTests
         HostName = "HV01",
         HostFqdn = "hv01.example.local",
         CallerVmId = VmId,
-        VhdRoot = @"C:\ClusterStorage\Volume1\hypervolume",
         VhdRootAvailable = true,
-        AttachedDisks = [new AttachedDisk(@"C:\ClusterStorage\Volume1\hypervolume\pvc-1.vhdx", 0, 3)],
+        InventoryReady = true,
+        Pool = new PoolDetails("prod-k3s", @"C:\ClusterStorage\Volume1\hypervolume\prod-k3s", false, 2000, 12.5, 3.25),
+        AttachedDisks = [new AttachedDisk("prod-k3s", "pvc-0f3c", @"C:\ClusterStorage\Volume1\hypervolume\prod-k3s\pvc-0f3c.vhdx", 0, 3)],
+    };
+
+    private static HandshakeRefusedResponse SampleRefusal(PoolRefusalReason reason) => new()
+    {
+        AgentVersion = "0.1.0",
+        HostName = "HV01",
+        CallerVmId = VmId,
+        Reason = reason,
+        Message = "why",
     };
 
     private static string Utf8(byte[] bytes) => Encoding.UTF8.GetString(bytes);
@@ -51,7 +61,7 @@ public class ProtocolCodecTests
         var json = Utf8(ProtocolCodec.Encode(new AgentResponse(SampleHandshake())));
 
         Assert.Equal(
-            """{"type":"handshake","protocolVersion":1,"agentVersion":"0.1.0","hostName":"HV01","hostFqdn":"hv01.example.local","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","vhdRoot":"C:\\ClusterStorage\\Volume1\\hypervolume","vhdRootAvailable":true,"attachedDisks":[{"path":"C:\\ClusterStorage\\Volume1\\hypervolume\\pvc-1.vhdx","controllerNumber":0,"controllerLocation":3}]}""",
+            """{"type":"handshake","protocolVersion":1,"agentVersion":"0.1.0","hostName":"HV01","hostFqdn":"hv01.example.local","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","vhdRootAvailable":true,"inventoryReady":true,"pool":{"name":"prod-k3s","path":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s","isDefault":false,"quotaGB":2000,"usedVirtualGB":12.5,"usedFileGB":3.25},"attachedDisks":[{"pool":"prod-k3s","name":"pvc-0f3c","path":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s\\pvc-0f3c.vhdx","controllerNumber":0,"controllerLocation":3}]}""",
             json);
     }
 
@@ -69,21 +79,75 @@ public class ProtocolCodecTests
         Assert.Equal(original.HostName, handshake.HostName);
         Assert.Equal(original.HostFqdn, handshake.HostFqdn);
         Assert.Equal(original.CallerVmId, handshake.CallerVmId);
-        Assert.Equal(original.VhdRoot, handshake.VhdRoot);
         Assert.Equal(original.VhdRootAvailable, handshake.VhdRootAvailable);
+        Assert.Equal(original.InventoryReady, handshake.InventoryReady);
+        Assert.Equal(original.Pool, handshake.Pool);
         Assert.Equal(original.AttachedDisks, handshake.AttachedDisks);
     }
 
     [Fact]
-    public void HandshakeResponse_NullVhdRootAndNoDisks_Encodes()
+    public void HandshakeResponse_NotReady_EncodesNullPoolAndNoDisks()
     {
-        var response = SampleHandshake() with { VhdRoot = null, VhdRootAvailable = false, AttachedDisks = [] };
+        var response = SampleHandshake() with { VhdRootAvailable = false, InventoryReady = false, Pool = null, AttachedDisks = [] };
 
         using var doc = JsonDocument.Parse(ProtocolCodec.Encode(new AgentResponse(response)));
 
-        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("vhdRoot").ValueKind);
+        Assert.False(doc.RootElement.TryGetProperty("vhdRoot", out _));
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("pool").ValueKind);
         Assert.False(doc.RootElement.GetProperty("vhdRootAvailable").GetBoolean());
+        Assert.False(doc.RootElement.GetProperty("inventoryReady").GetBoolean());
         Assert.Equal(0, doc.RootElement.GetProperty("attachedDisks").GetArrayLength());
+    }
+
+    [Fact]
+    public void HandshakeResponse_DefaultPoolWithUnlimitedQuota_Encodes()
+    {
+        var response = SampleHandshake() with { Pool = new PoolDetails("_default", @"C:\root\_default", true, null, 0, 0) };
+
+        using var doc = JsonDocument.Parse(ProtocolCodec.Encode(new AgentResponse(response)));
+
+        var pool = doc.RootElement.GetProperty("pool");
+        Assert.Equal("_default", pool.GetProperty("name").GetString());
+        Assert.True(pool.GetProperty("isDefault").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, pool.GetProperty("quotaGB").ValueKind);
+    }
+
+    [Fact]
+    public void HandshakeRefused_EncodesAllFieldsWithTypeFirst()
+    {
+        var json = Utf8(ProtocolCodec.Encode(new AgentResponse(SampleRefusal(PoolRefusalReason.ConflictingTags))));
+
+        Assert.Equal(
+            """{"type":"handshakeRefused","protocolVersion":1,"agentVersion":"0.1.0","hostName":"HV01","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","reason":"conflictingTags","message":"why"}""",
+            json);
+    }
+
+    [Theory]
+    [InlineData(PoolRefusalReason.NoPool, "noPool")]
+    [InlineData(PoolRefusalReason.ConflictingTags, "conflictingTags")]
+    [InlineData(PoolRefusalReason.InvalidPoolName, "invalidPoolName")]
+    [InlineData(PoolRefusalReason.PoolNotAllowed, "poolNotAllowed")]
+    [InlineData(PoolRefusalReason.VmNotAllowed, "vmNotAllowed")]
+    public void HandshakeRefused_RoundTripsEveryReason(PoolRefusalReason reason, string wireName)
+    {
+        var bytes = ProtocolCodec.Encode(new AgentResponse(SampleRefusal(reason)));
+        using var doc = JsonDocument.Parse(bytes);
+        Assert.Equal(wireName, doc.RootElement.GetProperty("reason").GetString());
+
+        var response = Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value);
+        var refused = Assert.IsType<HandshakeRefusedResponse>(response.Value);
+        Assert.Equal(reason, refused.Reason);
+        Assert.Equal("why", refused.Message);
+        Assert.Equal(VmId, refused.CallerVmId);
+        Assert.Equal(ProtocolInfo.Version, refused.ProtocolVersion);
+    }
+
+    [Fact]
+    public void HandshakeRefused_UnknownReason_IsInvalidMessage()
+    {
+        var result = ProtocolCodec.DecodeResponse("""{"type":"handshakeRefused","protocolVersion":1,"agentVersion":"x","hostName":"h","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","reason":"bored","message":"m"}"""u8);
+
+        Assert.Equal(ErrorCode.InvalidMessage, Assert.IsType<ProtocolError>(result.Value).Code);
     }
 
     [Fact]
@@ -113,7 +177,7 @@ public class ProtocolCodecTests
         var response = Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value);
         var error = Assert.IsType<ErrorResponse>(response.Value);
         Assert.Equal(code, error.Code);
-        Assert.Equal(1, error.ProtocolVersion);
+        Assert.Equal(ProtocolInfo.Version, error.ProtocolVersion);
     }
 
     [Fact]

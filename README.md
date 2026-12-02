@@ -65,6 +65,49 @@ The guest and host communicate over **Hyper-V sockets** (AF_VSOCK in the guest, 
 - **No network exposure.** The agent doesn't listen on any IP address.
 - **Identity enforced by the hypervisor.** The agent learns which VM is calling from the socket itself, so a VM can only ever request disks for itself.
 - **Scoped by design.** The agent only manages VHDX files inside its configured folder, and only acts on permitted VMs.
+- **Pools keep clusters apart.** Each VM belongs to exactly one pool, and everything the agent does for it stays inside that pool's folder (see below).
+
+### Pools and volume files
+
+A **pool** is the trust boundary: one pool per Kubernetes cluster. Every volume lives in its pool's subfolder of the VHDX root, and each file is named after its PersistentVolume:
+
+```
+C:\ClusterStorage\Volume1\hypervolume\
+├── .hypervolume                      marker: proves the folder is the real, online volume
+├── _default\                         the default pool
+│   ├── pvc-0f3c2a9e-….vhdx           = kubectl get pv pvc-0f3c2a9e-…
+│   └── pvc-0f3c2a9e-….lease          which VM currently holds the disk
+└── prod-k3s\                         a named pool
+    └── pvc-7d1b….vhdx
+```
+
+- **No configuration needed for one cluster.** VMs without a pool assignment land in the default pool, folder `_default`.
+- **Folders and files starting with `_` are reserved** for HyperVolume. Leading underscores are stripped from pool names, so a pool can never collide with `_default`.
+- **Pool names** are normalised: lowercase, `a-z`, `0-9` and `-`, up to 63 characters (`Prod-K3s` becomes `prod-k3s`).
+- **Volume names** are the CSI volume names (`pvc-<uid>` with the default provisioner), validated and never altered, so what's on disk always matches `kubectl get pv`.
+
+To put a cluster's nodes in their own pool, tag each node VM's **Notes** on the Hyper-V host:
+
+```powershell
+Set-VM -Name prod-k3s-node-1 -Notes "hypervolume:pool=prod-k3s"
+# Keep existing notes:
+$vm = Get-VM prod-k3s-node-2; Set-VM -VM $vm -Notes ($vm.Notes + "`nhypervolume:pool=prod-k3s")
+```
+
+Alternatively, map VM names to pools (and give pools quotas) in `agent.json`:
+
+```json
+"Pools": {
+  "Default": { "Enabled": true, "QuotaGB": null },
+  "AllowImplicit": true,
+  "Overrides": [ { "Name": "prod-k3s", "QuotaGB": 2000, "VmNamePatterns": [ "prod-k3s-*" ] } ]
+}
+```
+
+A tag wins over a name pattern, which wins over the default pool. A VM with an invalid tag, or with two different tags, gets no pool and is refused. It never falls back to another pool, so a typo can't put a node in the wrong cluster.
+
+> [!NOTE]
+> Pools separate clusters from each other. Inside one pool, a compromised node could reach other volumes of the same pool, which matches Kubernetes' own model: a compromised node can already reach any volume the scheduler could place on it.
 
 ## Status
 

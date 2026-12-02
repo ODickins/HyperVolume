@@ -52,12 +52,47 @@ public static class SettingsValidator
             errors.Add($"Logging:RetainedFileCount must be between 1 and {MaxRetainedFileCount} (got {logging.RetainedFileCount}).");
         }
 
+        ValidateLeasesAndReconciler(settings.Leases, settings.Reconciler, errors);
+        errors.AddRange(PoolsOptionsValidator.Validate(settings.Pools));
         return errors;
+    }
+
+    public const int MinLeaseTtlSeconds = 30;
+    public const int MaxLeaseTtlSeconds = 3600;
+
+    private static void ValidateLeasesAndReconciler(LeasesOptions leases, ReconcilerOptions reconciler, List<string> errors)
+    {
+        if (leases.TtlSeconds is < MinLeaseTtlSeconds or > MaxLeaseTtlSeconds)
+        {
+            errors.Add($"Leases:TtlSeconds must be between {MinLeaseTtlSeconds} and {MaxLeaseTtlSeconds} (got {leases.TtlSeconds}).");
+        }
+
+        if (leases.RenewIntervalSeconds < 1 || leases.RenewIntervalSeconds * 3L > leases.TtlSeconds)
+        {
+            errors.Add($"Leases:RenewIntervalSeconds must be at least 1 and at most a third of Leases:TtlSeconds ({leases.TtlSeconds / 3}) (got {leases.RenewIntervalSeconds}).");
+        }
+
+        if (reconciler.IntervalSeconds < 1 || reconciler.IntervalSeconds > leases.RenewIntervalSeconds)
+        {
+            errors.Add($"Reconciler:IntervalSeconds must be between 1 and Leases:RenewIntervalSeconds ({leases.RenewIntervalSeconds}), or leases are renewed late (got {reconciler.IntervalSeconds}).");
+        }
+
+        if (reconciler.AllowedVmNamePatterns?.Any(string.IsNullOrWhiteSpace) == true)
+        {
+            errors.Add("Reconciler:AllowedVmNamePatterns must not contain empty patterns.");
+        }
     }
 
     public static bool IsAbsolutePath(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path.AsSpan().IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+        {
+            return false;
+        }
+
+        // .NET's invalid path chars omit characters Windows never allows in a file or folder name.
+        // '"' in particular means a mangled command line (C:\x\" --flag arrives as one argument).
+        if (OperatingSystem.IsWindows() && HasWindowsInvalidChars(path))
         {
             return false;
         }
@@ -71,5 +106,26 @@ public static class SettingsValidator
         {
             return false;
         }
+    }
+
+    private static bool HasWindowsInvalidChars(string path)
+    {
+        var rest = path.AsSpan();
+        foreach (var prefix in (ReadOnlySpan<string>)[@"\\?\", @"\??\", @"\\.\"])
+        {
+            if (rest.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                rest = rest[prefix.Length..];
+                break;
+            }
+        }
+
+        // A drive letter's colon is the only one allowed.
+        if (rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':')
+        {
+            rest = rest[2..];
+        }
+
+        return rest.IndexOfAny("\"<>|*?:") >= 0;
     }
 }

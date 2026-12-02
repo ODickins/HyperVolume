@@ -49,6 +49,7 @@ public static class ProtocolCodec
             return type switch
             {
                 HandshakeResponse.TypeName => new AgentResponse(Deserialize(root, Context.HandshakeResponse)),
+                HandshakeRefusedResponse.TypeName => new AgentResponse(Deserialize(root, Context.HandshakeRefusedResponse)),
                 ErrorResponse.TypeName => new AgentResponse(Deserialize(root, Context.ErrorResponse)),
                 _ => UnknownType(type, "response"),
             };

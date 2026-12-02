@@ -1,9 +1,15 @@
 using System.Diagnostics;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
+using HyperVolume.Agent.HyperV;
+using HyperVolume.Agent.Leases;
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Reconciliation;
+using HyperVolume.Agent.Volumes;
 using HyperVolume.Agent.Sockets;
 using HyperVolume.Agent.Storage;
 using Microsoft.Extensions.Hosting.WindowsServices;
+using Microsoft.Extensions.Options;
 using Serilog;
 
 namespace HyperVolume.Agent.Hosting;
@@ -68,6 +74,15 @@ public static class AgentHost
             await host.RunAsync().ConfigureAwait(false);
             return 0;
         }
+        catch (OptionsValidationException ex)
+        {
+            // ValidateOnStart: runs before any background service starts. Normally SettingsLoader has already caught this.
+            logger.Fatal(
+                "HyperVolume Agent cannot start: settings file {SettingsPath} is invalid. {Errors} Fix the file or run 'HyperVolume.Agent.exe configure'.",
+                loaded.Path,
+                string.Join(" ", ex.Failures));
+            return 1;
+        }
         catch (Exception ex)
         {
             logger.Fatal(ex, "HyperVolume Agent terminated unexpectedly");
@@ -80,6 +95,18 @@ public static class AgentHost
         services.AddSingleton(loaded);
         services.AddSingleton(loaded.Settings.Agent);
         services.AddSingleton(loaded.Settings.Logging);
+        services.AddSingleton(loaded.Settings.Leases);
+        services.AddSingleton(loaded.Settings.Reconciler);
+        services.AddSingleton<IValidateOptions<PoolsOptions>, PoolsOptionsValidator>();
+        services.AddOptions<PoolsOptions>()
+            .Configure(options =>
+            {
+                var pools = loaded.Settings.Pools;
+                options.Default = pools.Default;
+                options.AllowImplicit = pools.AllowImplicit;
+                options.Overrides = pools.Overrides;
+            })
+            .ValidateOnStart();
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<HostIdentity>();
 
@@ -89,6 +116,17 @@ public static class AgentHost
         services.AddSingleton<VhdRootMonitor>();
         services.AddSingleton<IVhdRootState>(sp => sp.GetRequiredService<VhdRootMonitor>());
         services.AddHostedService(sp => sp.GetRequiredService<VhdRootMonitor>());
+
+        services.AddSingleton<IHyperVHost, CimHyperVHost>();
+        services.AddSingleton<ILeaseStore, LeaseStore>();
+        services.AddSingleton<VolumeLocks>();
+        services.AddSingleton<PoolCatalog>();
+        services.AddSingleton<IPoolFolderCreator, RestrictedPoolFolderCreator>();
+        services.AddSingleton<PoolFolders>();
+        services.AddSingleton<PoolQuota>();
+        services.AddSingleton<VolumeInventory>();
+        services.AddSingleton<IVolumeInventory>(sp => sp.GetRequiredService<VolumeInventory>());
+        services.AddHostedService<VolumeReconciler>();
 
         services.AddSingleton<HandshakeHandler>();
         services.AddSingleton<RequestDispatcher>();

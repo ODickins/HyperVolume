@@ -10,6 +10,7 @@ namespace HyperVolume.Protocol;
     RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(HandshakeRequest))]
 [JsonSerializable(typeof(HandshakeResponse))]
+[JsonSerializable(typeof(HandshakeRefusedResponse))]
 [JsonSerializable(typeof(ErrorResponse))]
 [JsonSerializable(typeof(AgentRequest))]
 [JsonSerializable(typeof(AgentResponse))]

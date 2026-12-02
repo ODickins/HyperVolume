@@ -3,6 +3,8 @@ using System.Text.Json;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
 using HyperVolume.Agent.Hosting;
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Reconciliation;
 using HyperVolume.Agent.Sockets;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Protocol;
@@ -12,19 +14,6 @@ namespace HyperVolume.Agent.Tests;
 public class ConnectionSessionTests
 {
     private static readonly Guid CallerVmId = Guid.Parse("11111111-2222-3333-4444-555555555555");
-
-    private sealed class FakeRootState(bool available) : IVhdRootState
-    {
-        public string? Path => @"C:\ClusterStorage\Volume1\hypervolume";
-
-        public VhdRootCheck Current => available ? new VhdRootReady(Path!) : new VhdRootUnavailable(Path, "offline");
-
-        public bool IsAvailable => available;
-
-        public DateTimeOffset? LastChecked => DateTimeOffset.UnixEpoch;
-
-        public VhdRootCheck RequireAvailable() => Current;
-    }
 
     /// <summary>Reads scripted input, records output. Optionally never ends (to test idle timeout).</summary>
     private sealed class ScriptedDuplexStream(byte[] input, bool hangAtEnd) : Stream
@@ -62,7 +51,9 @@ public class ConnectionSessionTests
 
     private static ConnectionSession CreateSession(bool rootAvailable = true, ConnectionLimits? limits = null)
     {
-        var handshake = new HandshakeHandler(new FakeRootState(rootAvailable), new HostIdentity());
+        var root = new FakeRootState(@"C:\ClusterStorage\Volume1\hypervolume", rootAvailable);
+        var folders = new PoolFolders(root, new PlainPoolFolderCreator(), new ListLogger<PoolFolders>());
+        var handshake = new HandshakeHandler(root, new VolumeInventory(), folders, new HostIdentity());
         var dispatcher = new RequestDispatcher(handshake, new ListLogger<RequestDispatcher>());
         return new ConnectionSession(dispatcher, limits ?? ConnectionLimits.Default, new ListLogger<ConnectionSession>());
     }
@@ -86,12 +77,14 @@ public class ConnectionSessionTests
         var response = Assert.Single(await Converse("{\"type\":\"handshake\"}\n"));
 
         Assert.Equal("handshake", response.GetProperty("type").GetString());
-        Assert.Equal(1, response.GetProperty("protocolVersion").GetInt32());
+        Assert.Equal(ProtocolInfo.Version, response.GetProperty("protocolVersion").GetInt32());
         Assert.Equal(AgentInfo.Version, response.GetProperty("agentVersion").GetString());
         Assert.Equal(Environment.MachineName, response.GetProperty("hostName").GetString());
         Assert.False(string.IsNullOrEmpty(response.GetProperty("hostFqdn").GetString()));
         Assert.Equal(CallerVmId, response.GetProperty("callerVmId").GetGuid());
-        Assert.Equal(@"C:\ClusterStorage\Volume1\hypervolume", response.GetProperty("vhdRoot").GetString());
+        Assert.False(response.TryGetProperty("vhdRoot", out _));
+        Assert.False(response.GetProperty("inventoryReady").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, response.GetProperty("pool").ValueKind);
         Assert.True(response.GetProperty("vhdRootAvailable").GetBoolean());
         Assert.Equal(0, response.GetProperty("attachedDisks").GetArrayLength());
     }
@@ -120,7 +113,7 @@ public class ConnectionSessionTests
 
         Assert.Equal(3, responses.Count);
         Assert.Equal("unknownType", responses[0].GetProperty("code").GetString());
-        Assert.Equal(1, responses[0].GetProperty("protocolVersion").GetInt32());
+        Assert.Equal(ProtocolInfo.Version, responses[0].GetProperty("protocolVersion").GetInt32());
         Assert.Equal("invalidJson", responses[1].GetProperty("code").GetString());
         Assert.Equal("handshake", responses[2].GetProperty("type").GetString());
     }

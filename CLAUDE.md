@@ -6,7 +6,7 @@ Open-source Kubernetes CSI driver for Hyper-V. Each PVC is a VHDX on a Cluster S
 ## Architecture
 | Project | Target | Contains |
 |---|---|---|
-| `src/HyperVolume.Agent` | `net11.0-windows` | Windows Service on each Hyper-V host. `configure` command, settings, Serilog logging, VHDX root monitor, AF_HYPERV listener, request handlers. Later: VHDX create/attach/detach/delete via Hyper-V WMI (`root\virtualization\v2`). |
+| `src/HyperVolume.Agent` | `net11.0-windows` | Windows Service on each Hyper-V host. `configure` command, settings, Serilog logging, VHDX root monitor, AF_HYPERV listener, request handlers, pools (names, assignment, folders, quota), lease store, Hyper-V CIM access (`IHyperVHost`), volume reconciler + inventory. Later: VHDX create/attach requests. |
 | `src/HyperVolume.Csi` | `net11.0`, Linux | CSI gRPC services (Identity, Controller, Node). Runs in the k8s node VM; formats and mounts disks. |
 | `src/HyperVolume.Protocol` | `net11.0` | Wire messages (records + union types), `ProtocolCodec`, STJ source-gen context and union converters. No I/O. |
 | `src/HyperVolume.Transport` | `net11.0` | `HyperVServiceId` (port↔GUID), `HyperVolumeSocketEndPoint` (SOCKADDR_HV), `HyperVSockets` (socket factory, constants), NDJSON line reader/writer. |
@@ -26,6 +26,12 @@ The CSIDriver uses `attachRequired: false`: there is no ControllerPublish; attac
 - The Agent only touches VMs on a configured allow-list.
 - All Agent operations are idempotent and safe to retry (VMs can live-migrate mid-operation).
 - agent.json defines the VHDX root, so `configure` restricts `%ProgramData%\HyperVolume` to SYSTEM + Administrators (Users read-only).
+- The Agent never deletes a `.vhdx` (detach = `RemoveResourceSettings` only). Deleting a volume will be an explicit, separate operation.
+- An Agent only ever touches VMs on its own host. Cross-host coordination happens only through lease files.
+- Hyper-V's exclusive VHDX open lock is the last safety net against double attach. Never rely on it on purpose, and never try to work around it.
+- **A pool is the trust boundary.** One pool = one Kubernetes cluster. A VM belongs to exactly one pool, and every operation for that VM is confined to its pool's folder. Within a pool, a compromised node can reach other volumes in the same pool; this matches Kubernetes' own threat model, where a compromised node can already reach any volume the scheduler could place on it. Never let an operation cross pools.
+- Nothing is ever created under VhdRoot (pool folders included) while the root monitor reports it unavailable: with a CSV offline, a path under `C:\ClusterStorage` can resolve to the system drive.
+- Volume names are validated, never sanitised: two different names must never map to the same file.
 
 ## Platform rules
 - Agent is Windows-only. Csi is Linux-only (assembly marked `[SupportedOSPlatform("linux")]`).
@@ -65,22 +71,94 @@ Local debugging: run the agent exe from a console (it detects it isn't a service
     "RollingInterval": "Day",
     "FileSizeLimitMB": 50,
     "RetainedFileCount": 14
+  },
+  "Leases": {
+    "TtlSeconds": 120,
+    "RenewIntervalSeconds": 30
+  },
+  "Reconciler": {
+    "IntervalSeconds": 10,
+    "AllowedVmNamePatterns": [ "*" ]
+  },
+  "Pools": {
+    "Default": { "Enabled": true, "QuotaGB": null },
+    "AllowImplicit": true,
+    "Overrides": [
+      { "Name": "prod-k3s", "QuotaGB": 2000, "VmNamePatterns": [ "prod-k3s-*" ] }
+    ]
   }
 }
 ```
+- Validation: `TtlSeconds` 30–3600; `RenewIntervalSeconds` ≥ 1 and ≤ TTL/3; `Reconciler:IntervalSeconds` 1..`RenewIntervalSeconds`; patterns non-empty strings. Patterns use `*`/`?` wildcards, are case-insensitive and must match the whole VM name. Missing key → `["*"]`; explicit `[]` → no VM allowed (handled specially in `SettingsLoader`, because the binder drops empty arrays).
+- Pools validation (`PoolsOptionsValidator`): every `Pools:Overrides[].Name` goes through `PoolNames.Normalise`. An **invalid** name (missing/null, `con`, `___`, `a_b`, `-bad`, 64+ chars, …) and **duplicate** names after normalisation (`Prod-K3s` + `_prod-k3s`) are both **fatal at startup**. All overrides are checked first and **every** problem is reported together, each naming the entry's index, its original value and the reason (e.g. `Pools:Overrides[1]:Name 'con' is not a valid pool name: 'con' is a reserved Windows device name.`). `QuotaGB` is null (unlimited) or 1–1048576. The same validator runs at load (agent and `configure`, which then refuses to write and leaves the file untouched) and as `IValidateOptions<PoolsOptions>` with `ValidateOnStart`, so it always fails before any background service starts.
+- The settings file a default MSI install writes (default pool enabled, no overrides) puts every VM in `_default` with no further configuration.
 - `HyperVolume.Agent.exe configure [--vhd-root <path>] [--create-vhd-root] [--port n] [--root-poll-interval s] [--log-directory p] [--log-level l]`: creates the file with defaults if missing, otherwise changes only the keys passed (comments and unknown keys elsewhere are kept; it never writes an invalid file). Writes the `.hypervolume` marker into VhdRoot. `--create-vhd-root` creates the root folder if missing, but only its last segment: the parent (the CSV mount point) must exist. Exit codes: 0 ok, 1 failure, 2 usage.
-- Missing file → agent runs with defaults (root unconfigured) and logs a warning. Invalid or unreadable file → agent logs Fatal (file + Event Log) and exits 1. That is the only reason it exits; every other config or environment problem is logged and retried.
+- Missing file → agent runs with defaults (root unconfigured) and logs a warning. Invalid or unreadable file (including invalid or duplicate pool override names) → agent logs Fatal with every error (file + Event Log) and exits 1. That is the only reason it exits; every other config or environment problem is logged and retried.
 - Logging: Serilog rolling file (`agent-YYYYMMDD.log`, rolls by interval and by size, `RetainedFileCount` caps total files). Windows Event Log (source "HyperVolume Agent") gets only start/stop (`AgentLifecycle` category) and Fatal.
 
 ## VHDX root monitor
 `VhdRootMonitor` (exposed as `IVhdRootState`) checks VhdRoot at startup and every `RootPollIntervalSeconds`. Available = folder exists + contains `.hypervolume` + a probe file can be created. Probes time out after 10 s (hung storage). Logs one startup line, then only transitions. Every future create/attach/delete must call `IVhdRootState.RequireAvailable()` first and, on `VhdRootUnavailable`, return its `ToProtocolError()` (`vhdRootUnavailable`).
 
+## Volumes: the VHDX root is the database
+- **Layout:** `VhdRoot\<poolFolder>\<name>.vhdx` and `<name>.lease` beside it. `<name>` is the CSI volume name; with the default external-provisioner that's `pvc-<uid>`, the same as the Kubernetes PV name, so files on disk match `kubectl get pv`. **The volume ID is the volume name**; names only need to be unique within a pool. Internally a volume is `VolumeKey(Pool, Name)` (logged as `pool/name`).
+- Files directly in VhdRoot are not managed (a `.vhdx`/`.lease` there gets one warning per file). Folders that aren't pool folders, subfolders of pool folders and invalid names are ignored (logged once).
+- **Reserved prefix:** folders and files starting with `_` belong to HyperVolume (`_default` today). User pool names have all leading `_` stripped, so they can never reach a reserved folder; volume names starting with `_` are invalid.
+- **Volume names** (`VolumeNames.Validate`, validate, never sanitise): 1–128 chars of `[a-z0-9.-]`, starting and ending with `[a-z0-9]`, no `..`, not a Windows device name once any extension is removed (`con`, `con.x`, `nul`, `com3`, `lpt1.tar.gz`). Uppercase is invalid. On disk a name must be valid exactly as written; extensions match case-insensitively. Hyper-V-reported paths have ASCII case folded first (NTFS is case-insensitive).
+- `VolumeFiles` owns naming and the "managed disk" test: the disk's parent folder is a pool folder directly under VhdRoot and its file is `<valid name>.vhdx`. Paths are compared case-insensitively after normalising (`\\?\`, `\??\` prefixes stripped, `GetFullPath`, trailing separator trimmed).
+- Path length: at startup the reconciler warns if VhdRoot + longest possible pool folder (63 with implicit pools, else the longest configured) + 128 + `.lease` exceeds 240 characters. The MSI default root (37 chars) fits.
+- Future CreateVolume: invalid name → `InvalidArgument`. Idempotency: if `<name>.vhdx` already exists with the same virtual size, return success; with a different size, return `AlreadyExists`. Must check `PoolQuota.CanAllocate` and `IVhdRootState.RequireAvailable()` first.
+
+## Pools
+- One pool = one Kubernetes cluster, and the trust boundary (see Security invariants). The pool folder name is the normalised pool name; the **default pool** lives in `_default` and is reachable **only** by having no assignment, so a one-click install needs no pool configuration.
+- **Pool name normalisation** (`PoolNames.Normalise`, the single function for tags and config): trim, reject non-ASCII, lowercase, strip **all** leading `_`, then require `[a-z0-9-]`, 1–63 chars, no leading/trailing `-`, not a device name (`con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`). Empty after stripping is invalid. So `_default` → `default` (an ordinary pool in folder `default`), `__x` → `x`, `Prod-K3s` → `prod-k3s`.
+- **Assignment** (`PoolCatalog.Assign`, computed by the reconciler for every VM each cycle, kept in the inventory), in priority order:
+  0. `Reconciler:AllowedVmNamePatterns` gate → otherwise refused `VmNotAllowed`.
+  1. **VM Notes tag** `hypervolume:pool=<name>`: a whitespace-delimited token anywhere in the Notes, case-insensitive key. Two or more tags with different (normalised) values → refused `ConflictingTags` (Error log). An invalid value → refused `InvalidPoolName` (Error log); **never** falls through to patterns or default, so a typo can't land a VM in the wrong pool. A valid tag naming an override uses it; otherwise it's an implicit pool (no quota) if `AllowImplicit`, else refused `PoolNotAllowed`.
+  2. First override whose `VmNamePatterns` matches the VM name.
+  3. The default pool, if `Pools:Default:Enabled`.
+  4. Otherwise refused `NoPool`. A refused VM gets `handshakeRefused` and will be denied every future operation.
+- Tag a VM from the host: `Set-VM -Name k8s-node-1 -Notes "hypervolume:pool=prod-k3s"` (keeps working alongside other text in Notes).
+- **Folders** (`PoolFolders.Ensure`): created on first use (handshake, or a reconcile cycle with a VM assigned to the pool), only while `IVhdRootState` is available **and** the `.hypervolume` marker still exists at that moment. New folders get an explicit ACL: SYSTEM + BUILTIN\Administrators full control, inheritance disabled (`RestrictedPoolFolderCreator`); Hyper-V grants each VM access to the individual VHDX files it attaches. Creation is logged at Information so a typo'd pool name shows up.
+- **Quotas** (report only for now): pool usage = sum of each VHDX's **virtual** (maximum) size (`Msvm_ImageManagementService.GetVirtualHardDiskSettingData` → `MaxInternalSize`, cached by path + last-write time), plus actual file size reported separately. `QuotaGB` is in GiB (2^30 bytes); null = unlimited. `PoolQuota.CanAllocate(pool, sizeBytes)` returns `AllocationAllowed(remaining)` | `QuotaExceeded` | `QuotaUsageUnknown` (no inventory yet, or a disk's virtual size couldn't be read). Nothing enforces it yet; CreateVolume will.
+
+## Leases
+- A lease file `<name>.lease` (JSON) sits beside its disk in the same pool folder; leases are matched to disks by name within that folder. Meaning: "this disk is attached to this VM, and that VM is not off". Leases are owned by the agent, not by CSI: the agent renews them whatever the CSI pod's health. All lease rules apply unchanged within each pool folder.
+- Fields: `pool` (folder), `volumeId` (= the volume name), `ownerVmId`, `ownerVmName`, `hostName`, `acquiredUtc`, `renewedUtc`, `expiresUtc`, `generation` (+1 on every owner change; reset to 1 when taking over a corrupt file), `agentVersion`.
+- `ILeaseStore` (`LeaseStore`): `TryAcquireAsync`, `RenewAsync`, `ReleaseAsync`, `ReadAsync`, all returning unions. Read-modify-write happens under an exclusive handle (`FileShare.Delete` only, so release can delete while still holding it; `WriteThrough`). A new lease uses `CreateNew`, so the race with another host is decided by the file system. Sharing violations are retried with jitter (5 attempts) and then reported as `LeaseContended`. Every call checks `IVhdRootState` first.
+- A corrupt lease (bad JSON, wrong `volumeId` or `pool`, empty owner, generation < 1, empty, or > 64 KB) counts as held until last-write-time + TTL, then can be taken over.
+- Expiry uses wall clocks across hosts: **host clocks must be in sync** (domain time / NTP); keep skew well under TTL − RenewInterval.
+- Uses `TimeProvider` everywhere (tests: `ManualTimeProvider`).
+
+## Hyper-V access (`IHyperVHost`)
+- `CimHyperVHost` uses **Microsoft.Management.Infrastructure** (CIM/MI, `root\virtualization\v2`, local session), not System.Management.
+- `GetVirtualMachinesAsync`: realized VMs on this host only (no Planned VMs, no host object); ID, name, mapped state, Notes (`Msvm_VirtualSystemSettingData.Notes` of the realized settings, a `string[]` joined with `\n`), SCSI-attached virtual hard disks (path, controller number, location, WMI InstanceIDs). Controller number = index of the SCSI controller in the VM, ordered by `Address` then InstanceID.
+- `GetVirtualDiskSizeAsync(path)`: `Msvm_ImageManagementService.GetVirtualHardDiskSettingData(Path)` → embedded `Msvm_VirtualHardDiskSettingData` (CIM-XML) → `MaxInternalSize`. Read-only.
+- State (`VmStateMapper`): EnabledState 2 Running, **3 Off (the only Off)**, 6/32769 Saved, 9/32768 Paused, 4/10/327xx transitional → Transitioning, else Unknown.
+- `RemoveDiskAsync`: `Msvm_VirtualSystemManagementService.RemoveResourceSettings` on the disk SASD, then the drive RASD; job return 4096 polled until done (2 min timeout). Never deletes the file.
+
+## Volume reconciler
+`VolumeReconciler` (BackgroundService) waits for the first root check, then runs every `Reconciler:IntervalSeconds`, one cycle at a time; each volume is handled under its own `VolumeLocks` semaphore (future requests must take the same lock). One failing volume never stops the cycle. A cycle:
+1. Root unavailable → do nothing, create nothing (logged once).
+2. Enumerate pool folders (`_default` plus every immediate subfolder whose name is already a normalised pool name; others logged once and ignored), and the `<name>.vhdx` / `<name>.lease` files directly in each.
+3. List VMs on this host (Hyper-V error → log, keep the previous snapshot), assign each to a pool (refusals: Error for conflicting/invalid tags, Warning for no pool / pool not allowed), and create missing pool folders for assigned pools.
+4. For each managed disk attached to a VM:
+   - VM not on the allow-list → Warning, never touched.
+   - Transitioning/Unknown → skip (Debug).
+   - VM Off → detach the disk (whatever pool the VM is in), then release the lease if it is ours or expired; another VM's live lease is left alone.
+   - VM not off but the disk is from a **different pool** than the VM's (or the VM is refused) → **Error**, change nothing.
+   - VM not off (Running/Paused/Saved) in the disk's pool → ensure the lease is ours: acquire if missing/expired/corrupt-expired; renew only when `renewedUtc + RenewInterval` is due. Live lease held by another VM → **Error** (split-brain), change nothing.
+5. Lease owned by a VM on this host that no longer has the disk → release (skipped while that VM is transitioning or not allowed). Leases owned by VMs not on this host are ignored.
+6. Orphan `<name>.lease` without `<name>.vhdx` in the same pool folder → deleted once expired, with a Warning.
+7. Read virtual sizes (cached) and publish an immutable `VolumeInventorySnapshot` via `IVolumeInventory`: volumes (pool, name, path, file size, virtual size, attachments, lease), per-pool `PoolUsage` totals, and each VM's pool assignment.
+- Actions are audit-logged at Information (renewals at Debug); repeating conditions are logged once until they clear (`RepeatSuppressor`).
+
 ## Wire protocol
 - Newline-delimited JSON: one UTF-8 JSON object per line, `\n` (or `\r\n`) terminated, max 64 KB per line. One response line per request line.
-- Every message has a `type` discriminator; every response has `protocolVersion` (currently 1).
-- Requests: `AgentRequest` union. Responses: `AgentResponse` union (`HandshakeResponse` | `ErrorResponse`). Add a new message by adding a record with `TypeName`, a union case, a `ProtocolCodec` dispatch arm, a converter `Write` arm, a `[JsonSerializable]` entry, and tests.
+- Every message has a `type` discriminator; every response has `protocolVersion` (currently **1**).
+- Requests: `AgentRequest` union. Responses: `AgentResponse` union (`HandshakeResponse` | `HandshakeRefusedResponse` | `ErrorResponse`). Add a new message by adding a record with `TypeName`, a union case, a `ProtocolCodec` dispatch arm, a converter `Write` arm, a `[JsonSerializable]` entry, and tests.
 - Unknown type / bad JSON → `{"type":"error","protocolVersion":1,"code":"unknownType|invalidJson|missingType|invalidMessage|...","message":"..."}`; the connection stays open. An oversized line gets `messageTooLarge` and the connection closes. Idle connections close after 30 s.
-- `handshake` request: `{"type":"handshake"}`. Response fields: `protocolVersion`, `agentVersion`, `hostName`, `hostFqdn`, `callerVmId` (from the socket), `vhdRoot` (null if unconfigured), `vhdRootAvailable`, `attachedDisks` (`[{path, controllerNumber, controllerLocation}]`, empty until WMI is implemented).
+- `handshake` request: `{"type":"handshake"}`. Response (`type: "handshake"`) fields: `protocolVersion`, `agentVersion`, `hostName`, `hostFqdn`, `callerVmId` (from the socket), `vhdRootAvailable`, `inventoryReady` (false until the inventory includes the calling VM: first cycle not done, or a brand-new VM; retry), `pool` (`{name, path, isDefault, quotaGB, usedVirtualGB, usedFileGB}`, null when not ready; `name` is the folder name, `_default` for the default pool; usage in GiB, 2 decimals), `attachedDisks` (`[{pool, name, path, controllerNumber, controllerLocation}]`: managed disks from the caller's own pool attached to the *caller* VM per the latest inventory, ordered by controller then location). The handshake also creates the pool folder on first use (only while the root is available).
+- A refused VM gets `{"type":"handshakeRefused","protocolVersion":1,"agentVersion":…,"hostName":…,"callerVmId":…,"reason":"noPool|conflictingTags|invalidPoolName|poolNotAllowed|vmNotAllowed","message":"…"}`.
 - From a Linux guest: `echo '{"type":"handshake"}' | socat - VSOCK-CONNECT:2:54810`
 
 ## Hyper-V socket notes

@@ -28,6 +28,9 @@ public interface IVhdRootState
 
     DateTimeOffset? LastChecked { get; }
 
+    /// <summary>Completes once the first check has finished, so consumers don't act on "not checked yet".</summary>
+    Task WhenFirstChecked { get; }
+
     /// <summary>
     /// Gate for every create/attach/delete operation: proceed only on <see cref="VhdRootReady"/>;
     /// otherwise return <see cref="VhdRootUnavailable.ToProtocolError"/> to the caller.

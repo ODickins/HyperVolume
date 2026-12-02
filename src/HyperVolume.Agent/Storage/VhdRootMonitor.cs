@@ -17,7 +17,10 @@ public sealed class VhdRootMonitor(
     private sealed record Snapshot(VhdRootCheck Check, DateTimeOffset? CheckedAt);
 
     private volatile Snapshot _snapshot = new(new VhdRootUnavailable(options.VhdRootOrNull, "not checked yet"), null);
+    private readonly TaskCompletionSource _firstChecked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task<VhdRootCheck>? _pendingProbe;
+
+    public Task WhenFirstChecked => _firstChecked.Task;
 
     public string? Path => options.VhdRootOrNull;
 
@@ -55,6 +58,7 @@ public sealed class VhdRootMonitor(
         var previous = _snapshot;
         _snapshot = new Snapshot(result, timeProvider.GetUtcNow());
         LogIfChanged(previous, result);
+        _firstChecked.TrySetResult();
     }
 
     private async Task<VhdRootCheck> ProbeWithTimeoutAsync(string root, CancellationToken cancellationToken)

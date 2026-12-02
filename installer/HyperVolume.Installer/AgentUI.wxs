@@ -54,6 +54,11 @@
       <Publish Dialog="VhdRootDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="VHDROOTDIR" Order="1" />
       <Publish Dialog="VhdRootDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
 
+      <!-- WiX v7's BrowseDlg leaves its OK button to the UI set (ICE17 otherwise). No WixUIValidatePath:
+           the VHDX root needn't exist yet, and 'configure' validates it. -->
+      <Publish Dialog="BrowseDlg" Control="OK" Event="SetTargetPath" Value="[_BrowseProperty]" Order="1" />
+      <Publish Dialog="BrowseDlg" Control="OK" Event="EndDialog" Value="Return" Order="2" />
+
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="VhdRootDlg" Order="1" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="3" Condition="Installed AND NOT PATCH" />

@@ -1,0 +1,95 @@
+using HyperVolume.Agent.HyperV;
+using HyperVolume.Agent.Leases;
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Volumes;
+
+namespace HyperVolume.Agent.Reconciliation;
+
+public enum LeaseStatus
+{
+    /// <summary>No lease file.</summary>
+    None,
+
+    /// <summary>Valid and not expired.</summary>
+    Held,
+
+    /// <summary>Valid but past its expiry.</summary>
+    Expired,
+
+    /// <summary>Unreadable; treated as held until last write + TTL.</summary>
+    Corrupt,
+
+    /// <summary>Could not be read this cycle (contention or root unavailable).</summary>
+    Unknown,
+}
+
+public sealed record LeaseSnapshot(LeaseStatus Status, Guid? OwnerVmId, string? OwnerVmName, string? HostName, DateTimeOffset? ExpiresUtc, long? Generation)
+{
+    public static LeaseSnapshot From(LeaseReadResult result, DateTimeOffset now) => result switch
+    {
+        LeaseFound found => new(
+            found.Lease.IsExpired(now) ? LeaseStatus.Expired : LeaseStatus.Held,
+            found.Lease.OwnerVmId,
+            found.Lease.OwnerVmName,
+            found.Lease.HostName,
+            found.Lease.ExpiresUtc,
+            found.Lease.Generation),
+        NoLease => new(LeaseStatus.None, null, null, null, null, null),
+        LeaseCorrupt corrupt => new(LeaseStatus.Corrupt, null, null, null, corrupt.HeldUntilUtc, null),
+        _ => new(LeaseStatus.Unknown, null, null, null, null, null),
+    };
+}
+
+/// <summary>A managed disk attached to a VM on this host.</summary>
+public sealed record VolumeAttachment(Guid VmId, string VmName, VmState VmState, string Path, int ControllerNumber, int ControllerLocation);
+
+/// <param name="FileSizeBytes">Actual size of the VHDX file; null if there is no file.</param>
+/// <param name="VirtualSizeBytes">Virtual (maximum) size; null if there is no file or it couldn't be read.</param>
+public sealed record VolumeSnapshot(
+    string Pool,
+    string Name,
+    string Path,
+    bool DiskFileExists,
+    long? FileSizeBytes,
+    long? VirtualSizeBytes,
+    IReadOnlyList<VolumeAttachment> Attachments,
+    LeaseSnapshot Lease)
+{
+    public VolumeKey Key => new(Pool, Name);
+}
+
+/// <summary>Totals for one pool folder. <see cref="UnknownVirtualSizes"/> counts disks whose virtual size couldn't be read.</summary>
+public sealed record PoolUsage(string Pool, int VolumeCount, long VirtualBytes, long FileBytes, int UnknownVirtualSizes)
+{
+    public static PoolUsage Empty(string pool) => new(pool, 0, 0, 0, 0);
+}
+
+/// <summary>A VM on this host and the pool it was assigned to this cycle.</summary>
+public sealed record VmSnapshot(Guid VmId, string VmName, VmState State, PoolAssignment Assignment);
+
+/// <summary>What the reconciler found at the end of one cycle. Immutable.</summary>
+public sealed record VolumeInventorySnapshot(
+    DateTimeOffset TakenUtc,
+    string VhdRoot,
+    IReadOnlyList<VolumeSnapshot> Volumes,
+    IReadOnlyDictionary<string, PoolUsage> Pools,
+    IReadOnlyDictionary<Guid, VmSnapshot> Vms)
+{
+    public IEnumerable<(VolumeSnapshot Volume, VolumeAttachment Attachment)> AttachedTo(Guid vmId) =>
+        Volumes.SelectMany(v => v.Attachments.Where(a => a.VmId == vmId).Select(a => (v, a)));
+}
+
+public interface IVolumeInventory
+{
+    /// <summary>Latest snapshot, or null before the first successful reconcile cycle.</summary>
+    VolumeInventorySnapshot? Current { get; }
+}
+
+public sealed class VolumeInventory : IVolumeInventory
+{
+    private volatile VolumeInventorySnapshot? _current;
+
+    public VolumeInventorySnapshot? Current => _current;
+
+    public void Publish(VolumeInventorySnapshot snapshot) => _current = snapshot;
+}

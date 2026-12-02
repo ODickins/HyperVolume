@@ -59,6 +59,9 @@ public sealed class AgentResponseJsonConverter : JsonConverter<AgentResponse>
             case HandshakeResponse handshake:
                 JsonSerializer.Serialize(writer, handshake, ProtocolJsonContext.Default.HandshakeResponse);
                 break;
+            case HandshakeRefusedResponse refused:
+                JsonSerializer.Serialize(writer, refused, ProtocolJsonContext.Default.HandshakeRefusedResponse);
+                break;
             case ErrorResponse error:
                 JsonSerializer.Serialize(writer, error, ProtocolJsonContext.Default.ErrorResponse);
                 break;

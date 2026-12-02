@@ -38,7 +38,46 @@ public sealed class ConfigureCommandTests : IDisposable
         Assert.Equal("Day", (string?)json["Logging"]!["RollingInterval"]);
         Assert.Equal(50, (int)json["Logging"]!["FileSizeLimitMB"]!);
         Assert.Equal(14, (int)json["Logging"]!["RetainedFileCount"]!);
-        Assert.IsType<SettingsLoaded>(SettingsLoader.Load(SettingsPath).Value);
+        Assert.Equal(120, (int)json["Leases"]!["TtlSeconds"]!);
+        Assert.Equal(30, (int)json["Leases"]!["RenewIntervalSeconds"]!);
+        Assert.Equal(10, (int)json["Reconciler"]!["IntervalSeconds"]!);
+        Assert.Equal("*", (string?)json["Reconciler"]!["AllowedVmNamePatterns"]![0]);
+        Assert.True((bool)json["Pools"]!["Default"]!["Enabled"]!);
+        Assert.Null(json["Pools"]!["Default"]!["QuotaGB"]);
+        Assert.True((bool)json["Pools"]!["AllowImplicit"]!);
+        Assert.Empty(json["Pools"]!["Overrides"]!.AsArray());
+        var loaded = Assert.IsType<SettingsLoaded>(SettingsLoader.Load(SettingsPath).Value);
+        Assert.Equal(["*"], loaded.Settings.Reconciler.EffectiveAllowedVmNamePatterns);
+        Assert.True(loaded.Settings.Pools.Default.Enabled);
+        Assert.Empty(loaded.Settings.Pools.EffectiveOverrides);
+    }
+
+    [Fact]
+    public void InvalidOverrideName_FailsWithSameMessage_AndLeavesFileUntouched()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        const string original = """{ "Agent": { "Port": 5000 }, "Pools": { "Overrides": [ { "Name": "con" }, { "Name": "a" }, { "Name": "A" } ] } }""";
+        File.WriteAllText(SettingsPath, original);
+
+        Assert.Equal(1, Run("--log-level", "Debug"));
+
+        Assert.Equal(original, File.ReadAllText(SettingsPath));
+        var expected = Assert.IsType<SettingsInvalid>(SettingsLoader.Load(SettingsPath).Value).Errors;
+        Assert.Equal(2, expected.Count);
+        Assert.All(expected, message => Assert.Contains(message, _err.ToString(), StringComparison.Ordinal));
+        Assert.Contains("Pools:Overrides[0]:Name 'con'", _err.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InvalidOverrideName_FailsEvenWithNoOptions()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        const string original = """{ "Pools": { "Overrides": [ { "Name": "___" } ] } }""";
+        File.WriteAllText(SettingsPath, original);
+
+        Assert.NotEqual(0, Run());
+
+        Assert.Equal(original, File.ReadAllText(SettingsPath));
     }
 
     [Fact]
@@ -165,6 +204,27 @@ public sealed class ConfigureCommandTests : IDisposable
         Assert.Null(parsed.Error);
         Assert.Equal(expected, (string?)parsed.Value);
     }
+
+    // msiexec: --vhd-root "C:\x\" --create-vhd-root arrives as ONE argument (\" escapes the quote).
+    [Theory]
+    [InlineData("C:\\ClusterStorage\\Volume1\\HyperVolume\" --create-vhd-root")]
+    [InlineData(@"C:\a\b<c")]
+    [InlineData(@"C:\a\b*")]
+    [InlineData(@"C:\a\b?")]
+    [InlineData(@"C:\a\b|c")]
+    [InlineData(@"C:\a:b")]
+    public void VhdRoot_WithCharactersWindowsNeverAllows_IsRejected(string input)
+    {
+        Assert.NotNull(ConfigureCommand.ParseVhdRoot(input).Error);
+        Assert.Equal(2, Run("--vhd-root", input)); // bad option value = usage error
+        Assert.False(File.Exists(SettingsPath));
+    }
+
+    [Theory]
+    [InlineData(@"\\?\C:\ClusterStorage\Volume1\hypervolume")]
+    [InlineData(@"\\server\share\hypervolume")]
+    public void VhdRoot_PrefixedOrUncPaths_AreAccepted(string input) =>
+        Assert.Null(ConfigureCommand.ParseVhdRoot(input).Error);
 
     [Fact]
     public void MissingVhdRoot_IsNotCreatedWithoutFlag_ButSettingsAreSaved()

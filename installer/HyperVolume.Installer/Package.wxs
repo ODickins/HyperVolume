@@ -30,8 +30,15 @@
                  Sequence="execute"
                  Condition="NOT VHDROOT AND NOT WIX_UPGRADE_DETECTED AND NOT Installed" />
 
+    <!-- Default VHDX root: <system drive>\ClusterStorage\Volume1\HyperVolume (WindowsVolume ends with a backslash). -->
+    <SetDirectory Id="VHDROOTDIR"
+                  Action="SetVhdRootDirDefault"
+                  Value="[WindowsVolume]ClusterStorage\Volume1\HyperVolume"
+                  Sequence="both"
+                  Condition="NOT VHDROOT" />
+
     <!-- Prefill the dialog's folder when VHDROOT was given on the command line with full UI. -->
-    <SetDirectory Id="VHDROOTDIR" Value="[VHDROOT]" Sequence="ui" Condition="VHDROOT" />
+    <SetDirectory Id="VHDROOTDIR" Action="SetVhdRootDirFromProperty" Value="[VHDROOT]" Sequence="ui" Condition="VHDROOT" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="HyperVolumeFolder" Name="HyperVolume">
@@ -39,14 +46,10 @@
       </Directory>
     </StandardDirectory>
 
-    <!-- Browse target for the VHDX root dialog only. No components live here, so MSI never creates or removes it. -->
-    <!-- Default resolves to <system drive>\ClusterStorage\Volume1\HyperVolume\. -->
-    <StandardDirectory Id="WindowsVolume">
-      <Directory Id="VhdRootClusterStorage" Name="ClusterStorage">
-        <Directory Id="VhdRootVolume1" Name="Volume1">
-          <Directory Id="VHDROOTDIR" Name="HyperVolume" />
-        </Directory>
-      </Directory>
+    <!-- Browse target for the VHDX root dialog only. No components live here, so MSI never creates or removes it.
+         Its real value comes from the SetDirectory actions above. -->
+    <StandardDirectory Id="TARGETDIR">
+      <Directory Id="VHDROOTDIR" Name="HyperVolume" />
     </StandardDirectory>
 
     <ComponentGroup Id="AgentComponents" Directory="INSTALLFOLDER">
@@ -100,11 +103,13 @@
     <!--
       Write settings through the agent itself (one code path, no custom action DLL).
       Deferred + not impersonated = runs as SYSTEM after files are installed and before StartServices.
-      The trailing backslash quirk ("C:\x\" arriving as C:\x") is handled by the configure command.
+      VHDROOT often ends in a backslash (directory properties always do), and "C:\x\" arrives as C:\x"
+      because \" escapes the quote. So the vhd-root option must be the LAST argument: anything after it would be
+      swallowed into the path. The configure command strips the trailing quote.
     -->
     <CustomAction Id="ConfigureAgent"
                   FileRef="AgentExe"
-                  ExeCommand="configure --vhd-root &quot;[VHDROOT]&quot; --create-vhd-root"
+                  ExeCommand="configure --create-vhd-root --vhd-root &quot;[VHDROOT]&quot;"
                   Execute="deferred"
                   Impersonate="no"
                   Return="check" />
