@@ -247,6 +247,69 @@ public sealed class AuthCommandTests : IDisposable
         Assert.Equal(2, forced.Log.Events.Count(e => e.Level == Serilog.Events.LogEventLevel.Warning));
     }
 
+    public static TheoryData<string> UntrustedAcls => ["unsafe", "tooOpen", "unknown"];
+
+    private static PoolKeyAclResult AclOf(string kind) => kind switch
+    {
+        "unsafe" => new PoolKeyAclUnsafe([@"CONTOSO\mallory (owner)"]),
+        "tooOpen" => new PoolKeyAclTooOpen([@"BUILTIN\Users"]),
+        _ => new PoolKeyAclUnknown("access denied"),
+    };
+
+    [Theory]
+    [MemberData(nameof(UntrustedAcls))]
+    public void RotateKey_WithAGracePeriod_IsRefused_WhileTheKeyFilesAclIsntRestricted(string acl)
+    {
+        // R3-002: a grace period keeps the current key, which others could have planted or read, valid as the previous key.
+        Auth("init");
+        var path = PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder));
+        var before = File.ReadAllText(path);
+        _acl.Result = AclOf(acl);
+
+        foreach (var run in new[] { Auth("rotate-key", "--confirm"), Auth("rotate-key", "--confirm", "--grace-minutes", "5", "--force") })
+        {
+            Assert.Equal(AuthCommand.ExitUsage, run.ExitCode);
+            Assert.Contains("may be known to someone else", run.Error, StringComparison.Ordinal);
+            Assert.Contains("auth rotate-key --confirm --grace-minutes 0", run.Error, StringComparison.Ordinal);
+            Assert.Contains("--force", run.Error, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllText(path));
+            Assert.Empty(run.Log.Events);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(UntrustedAcls))]
+    public void RotateKey_WithNoGracePeriod_DropsTheUntrustedKeyAtOnce(string acl)
+    {
+        Auth("init", "--pool", "cluster-a");
+        var old = TestKeys.KeyIn(PoolPath("cluster-a"));
+        _acl.Result = AclOf(acl);
+
+        var run = Auth("rotate-key", "--pool", "cluster-a", "--confirm", "--grace-minutes", "0");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        var key = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath("cluster-a")).Value).Key;
+        Assert.NotEqual(old, key.AuthKey);
+        Assert.Null(key.PreviousAuthKey);
+        Assert.Contains("previous key is no longer accepted", run.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RotateKey_WithAGracePeriod_StillWorks_WhenTheAclIsRestricted()
+    {
+        Auth("init");
+        Assert.Equal(AuthCommand.ExitSuccess, Auth("rotate-key", "--confirm", "--grace-minutes", "15").ExitCode);
+        Assert.NotNull(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath(PoolNames.DefaultFolder)).Value).Key.PreviousAuthKey);
+    }
+
+    [Fact]
+    public void UntrustedKeyAdvice_SaysToRotateWithoutGrace_ForThePool()
+    {
+        Assert.Contains("'HyperVolume.Agent.exe auth rotate-key --confirm --grace-minutes 0'", AuthCommand.UntrustedKeyAdvice(PoolNames.DefaultFolder), StringComparison.Ordinal);
+        Assert.Contains("'HyperVolume.Agent.exe auth rotate-key --pool cluster-a --confirm --grace-minutes 0'", AuthCommand.UntrustedKeyAdvice("cluster-a"), StringComparison.Ordinal);
+        Assert.Contains("--force", AuthCommand.UntrustedKeyAdvice("cluster-a"), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void RotateKey_AfterTheGracePeriod_NeedsNoForce()
     {

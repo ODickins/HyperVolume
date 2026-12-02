@@ -858,6 +858,54 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
+    public async Task FollowingTheAdvice_ForAPlantedKey_LeavesThePlantedKeyValidForNoMoreThanOneRefresh()
+    {
+        // R3-002: the advice was "restrict, then rotate"; with the default grace the planted key stayed valid as the
+        // previous key for an hour. The advice is now to rotate with no grace period, and rotate-key refuses a grace
+        // period while the ACL is still unsafe.
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var poolPath = _f.PoolPath(AuthTestFixture.Pool("cluster-a"));
+        _f.Acl.Result = new PoolKeyAclUnsafe(["CONTOSO\\mallory (owner)"]);
+        var planted = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", planted), vm)).Value).Code);
+        var advice = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error).Message;
+        Assert.Contains("auth rotate-key --pool cluster-a --confirm --grace-minutes 0", advice, StringComparison.Ordinal);
+
+        // The admin fixes the ACL and rotates as advised.
+        _f.Acl.Result = new PoolKeyAclRestricted();
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero).Value);
+        var fresh = TestKeys.KeyIn(poolPath);
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+
+        Assert.Equal(UnauthorizedReason.InvalidKey, Assert.IsType<UnauthorizedResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", planted), vm)).Value).Reason);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", fresh), vm)).Value);
+    }
+
+    [Theory]
+    [InlineData("file-unsafe")]
+    [InlineData("file-open")]
+    [InlineData("file-unknown")]
+    [InlineData("folder-open")]
+    public async Task AclAdvice_InTheAgentLog_IsToRotateWithoutAGracePeriod(string problem)
+    {
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        switch (problem)
+        {
+            case "file-unsafe": _f.Acl.Result = new PoolKeyAclUnsafe(["BUILTIN\\Users"]); break;
+            case "file-open": _f.Acl.Result = new PoolKeyAclTooOpen(["BUILTIN\\Users"]); break;
+            case "file-unknown": _f.Acl.Result = new PoolKeyAclUnknown("access denied (test)"); break;
+            default: _f.Acl.FolderResult = new PoolKeyAclTooOpen(["BUILTIN\\Users"]); break;
+        }
+
+        var key = _f.KeyFor(AuthTestFixture.DefaultPool);
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm);
+
+        var error = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error).Message;
+        Assert.Contains("'HyperVolume.Agent.exe auth rotate-key --confirm --grace-minutes 0'", error, StringComparison.Ordinal);
+        Assert.DoesNotContain(key[..8], error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task PoolFolderOthersCanWriteTo_IsLoggedAtError_ButRequestsAreStillServed()
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));

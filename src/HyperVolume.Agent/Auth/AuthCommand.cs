@@ -58,6 +58,16 @@ public static class AuthCommand
     public const int ExitFailure = 1;
     public const int ExitUsage = 2;
 
+    /// <summary>
+    /// What to do about a key file others can (or could) change, own or read (R3-002): fix the ACL, then rotate with
+    /// no grace period, so the old key (possibly planted or exposed) stops working at once instead of staying valid as
+    /// the previous key. Used by the agent log and the CLI.
+    /// </summary>
+    public static string UntrustedKeyAdvice(string pool) =>
+        $"Restrict the pool folder and the file to SYSTEM and Administrators (owner included), then run 'HyperVolume.Agent.exe auth {RotateKey}{PoolArgument(pool)} {ConfirmFlag} {GraceFlag} 0' "
+        + $"(add {ForceFlag} if a previous key is still in its grace period) and put the new key into the cluster's {RequestAuthoriser.SecretName} Secret. "
+        + "No grace period: the old key may be known to someone else, and a grace period would keep it valid.";
+
     private sealed record Options(string Verb, string? Pool, bool Confirm, int GraceMinutes, bool Force);
 
     /// <param name="args">Arguments after <c>auth</c>.</param>
@@ -197,6 +207,16 @@ public static class AuthCommand
     private static int RunRotate(string pool, string poolPath, TimeSpan grace, bool force, AuthCommandContext context)
     {
         var now = context.TimeProvider.GetUtcNow();
+        if (grace > TimeSpan.Zero && UntrustedReason(PoolKeyFiles.PathFor(poolPath), context) is { } untrusted)
+        {
+            // R3-002: a grace period keeps the current key valid as the previous one. If others could have planted or
+            // read it, that would keep a possibly known key working for the whole grace period.
+            context.Error.WriteLine($"Refused: pool {pool}'s key file {untrusted}, so its current key may be known to someone else.");
+            context.Error.WriteLine($"Rotating with a grace period would keep that key valid for {grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} more minutes as the previous key.");
+            context.Error.WriteLine(UntrustedKeyAdvice(pool));
+            return ExitUsage;
+        }
+
         // Only to report what --force cut short; the guard itself is evaluated under the rotation lock.
         var droppedUntil = force && PoolKeyFiles.Read(poolPath).Value is PoolKeyFound { Key: var before } && before.PreviousInGrace(now)
             ? before.PreviousAuthKeyExpiresUtc
@@ -221,9 +241,12 @@ public static class AuthCommand
                 }
 
                 output.WriteLine($"Pool {pool}: new key created {Format(key.AuthKeyCreatedUtc)}.");
-                output.WriteLine($"The previous key is accepted until {Format(now + grace)} ({grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes); update the cluster's Secret before then.");
+                output.WriteLine(grace > TimeSpan.Zero
+                    ? $"The previous key is accepted until {Format(now + grace)} ({grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes); update the cluster's Secret before then."
+                    : "The previous key is no longer accepted; update the cluster's Secret now.");
                 output.WriteLine($"Key:      {key.AuthKey}");
                 WriteSecretExample(output, replace: true);
+                CheckAcl(PoolKeyFiles.PathFor(poolPath), pool, context);
                 return ExitSuccess;
             case PoolKeyMissing:
                 context.Error.WriteLine($"Pool {pool} has no key to rotate. Run 'HyperVolume.Agent.exe auth init{PoolArgument(pool)}'.");
@@ -303,6 +326,15 @@ public static class AuthCommand
         _ => "folder ACL unknown",
     };
 
+    /// <summary>Why the key file's current key can't be trusted to be secret (its ACL isn't restricted), or null.</summary>
+    private static string? UntrustedReason(string path, AuthCommandContext context) => context.Acl.Verify(path).Value switch
+    {
+        PoolKeyAclUnsafe @unsafe => $"can be modified or is owned by {string.Join(", ", @unsafe.Principals)}",
+        PoolKeyAclTooOpen open => $"is readable by {string.Join(", ", open.Principals)}",
+        PoolKeyAclUnknown unknown => $"has an ACL that can't be checked ({unknown.Reason})",
+        _ => null,
+    };
+
     private static void CheckAcl(string path, string pool, AuthCommandContext context)
     {
         switch (context.Acl.Verify(path).Value)
@@ -310,15 +342,15 @@ public static class AuthCommand
             case PoolKeyAclUnsafe @unsafe:
                 context.Log.Error("The key file {Path} of pool {Pool} can be changed, replaced, re-permissioned or is owned by {Principals}; the agent won't trust it.",
                     path, pool, string.Join(", ", @unsafe.Principals));
-                context.Error.WriteLine($"ERROR: {path} can be modified or is owned by {string.Join(", ", @unsafe.Principals)}; the agent refuses this pool's requests until it is fixed. Restrict the pool folder and the file to SYSTEM and Administrators (owner included), then rotate the key.");
+                context.Error.WriteLine($"ERROR: {path} can be modified or is owned by {string.Join(", ", @unsafe.Principals)}; the agent refuses this pool's requests until it is fixed. {UntrustedKeyAdvice(pool)}");
                 break;
             case PoolKeyAclTooOpen open:
                 context.Log.Error("The key file {Path} of pool {Pool} is accessible by {Principals}; only SYSTEM and Administrators should be able to read, change or own it.",
                     path, pool, string.Join(", ", open.Principals));
-                context.Error.WriteLine($"WARNING: {path} is accessible by {string.Join(", ", open.Principals)}. Restrict the pool folder and the file to SYSTEM and Administrators, then rotate the key.");
+                context.Error.WriteLine($"WARNING: {path} is accessible by {string.Join(", ", open.Principals)}. {UntrustedKeyAdvice(pool)}");
                 break;
             case PoolKeyAclUnknown unknown:
-                context.Error.WriteLine($"Could not check the ACL of {path}: {unknown.Reason}. The agent refuses this pool's requests until it can.");
+                context.Error.WriteLine($"Could not check the ACL of {path}: {unknown.Reason}. The agent refuses this pool's requests until it can. {UntrustedKeyAdvice(pool)}");
                 break;
         }
     }
@@ -432,6 +464,8 @@ public static class AuthCommand
         writer.WriteLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}] [{ForceFlag}]");
         writer.WriteLine("                                                                  New key; the old one is accepted for the grace period.");
         writer.WriteLine($"                                                                  Refused while a previous key is still in grace, unless {ForceFlag}.");
+        writer.WriteLine($"                                                                  Refused with a grace period while the key file's ACL isn't");
+        writer.WriteLine($"                                                                  restricted: fix it, then use {GraceFlag} 0.");
         writer.WriteLine("  HyperVolume.Agent.exe auth list                                 Pools, key creation, grace periods, ACL check (never keys).");
     }
 }

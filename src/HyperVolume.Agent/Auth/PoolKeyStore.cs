@@ -251,8 +251,8 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
         {
             case PoolKeyAclTooOpen open:
                 ReportAcl(folder, version, $"open:{string.Join(",", open.Principals)}", () => logger.LogError(
-                    "The pool folder {PoolFolder} of pool {Pool} lets {Principals} create, delete or re-permission files in it: they could replace the key file. Restrict the folder to SYSTEM and Administrators (owner included), then rotate the key ('HyperVolume.Agent.exe auth rotate-key').",
-                    folder, pool, string.Join(", ", open.Principals)));
+                    "The pool folder {PoolFolder} of pool {Pool} lets {Principals} create, delete or re-permission files in it: they could replace the key file. {Advice}",
+                    folder, pool, string.Join(", ", open.Principals), AuthCommand.UntrustedKeyAdvice(pool)));
                 break;
             case PoolKeyAclUnknown unknown:
                 ReportAcl(folder, version, $"unknown:{unknown.Reason}", () => logger.LogWarning(
@@ -267,18 +267,18 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
         {
             case PoolKeyAclUnsafe @unsafe:
                 ReportAcl(path, version, $"unsafe:{string.Join(",", @unsafe.Principals)}", () => logger.LogError(
-                    "The key file {Path} of pool {Pool} can be changed, replaced, re-permissioned or is owned by {Principals}: someone could have planted a key they know. The agent doesn't trust it: that pool's requests get poolKeyUnavailable. Restrict the pool folder and the file to SYSTEM and Administrators (owner included), then rotate the key ('HyperVolume.Agent.exe auth rotate-key').",
-                    path, pool, string.Join(", ", @unsafe.Principals)));
+                    "The key file {Path} of pool {Pool} can be changed, replaced, re-permissioned or is owned by {Principals}: someone could have planted a key they know. The agent doesn't trust it: that pool's requests get poolKeyUnavailable. {Advice}",
+                    path, pool, string.Join(", ", @unsafe.Principals), AuthCommand.UntrustedKeyAdvice(pool)));
                 return new PoolKeyUntrusted($"the key file can be modified or is owned by {string.Join(", ", @unsafe.Principals)}");
             case PoolKeyAclUnknown unknown:
                 ReportAcl(path, version, $"unknown:{unknown.Reason}", () => logger.LogError(
-                    "Could not check the ACL of the key file {Path} of pool {Pool}: {Reason}. The agent doesn't trust a key file it can't check: that pool's requests get poolKeyUnavailable.",
-                    path, pool, unknown.Reason));
+                    "Could not check the ACL of the key file {Path} of pool {Pool}: {Reason}. The agent doesn't trust a key file it can't check: that pool's requests get poolKeyUnavailable. {Advice}",
+                    path, pool, unknown.Reason, AuthCommand.UntrustedKeyAdvice(pool)));
                 return new PoolKeyUntrusted($"the key file's ACL can't be read: {unknown.Reason}");
             case PoolKeyAclTooOpen open:
                 ReportAcl(path, version, $"open:{string.Join(",", open.Principals)}", () => logger.LogError(
-                    "The key file {Path} of pool {Pool} is readable by {Principals}; only SYSTEM and Administrators should be able to read, change or own it. Fix the ACLs of the pool folder and the file, then rotate the key ('HyperVolume.Agent.exe auth rotate-key').",
-                    path, pool, string.Join(", ", open.Principals)));
+                    "The key file {Path} of pool {Pool} is readable by {Principals}; only SYSTEM and Administrators should be able to read, change or own it. {Advice}",
+                    path, pool, string.Join(", ", open.Principals), AuthCommand.UntrustedKeyAdvice(pool)));
                 return found;
             default:
                 ReportAclCleared(path, pool);
