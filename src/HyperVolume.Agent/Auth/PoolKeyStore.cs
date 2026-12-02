@@ -29,7 +29,8 @@ internal union KeyFileStat(KeyFileFound, KeyFileNotFound, KeyFileStatFailed);
 /// <item>A definite answer from the file (not found, untrusted, unreadable, a different key) replaces the cached one
 /// at once. A confirmed-missing file is created only in a new or empty pool folder (R2-005, R4-007).</item>
 /// </list>
-/// Each problem is logged when it starts or changes, never per request. Callers must have checked that the VHDX root
+/// Each problem is logged when it starts or changes, never per request; that includes a load that throws (R5-007), which
+/// is cached as a retryable <see cref="PoolKeyBusy"/> like any other result. Callers must have checked that the VHDX root
 /// is available. Never logs a key.
 /// </summary>
 public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvider, ILogger<PoolKeyStore> logger)
@@ -168,8 +169,14 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
                 }
                 catch (Exception ex)
                 {
+                    // R5-007: nothing expected throws here, but if something does, cache a retryable answer for the fresh
+                    // window like every other outcome (no reload per request) and log it once while it persists.
+                    SetProblem(path, "load failed", _ => logger.LogError(ex,
+                        "Loading the key file {Path} of pool {Pool} failed unexpectedly. That pool's requests get poolKeyUnavailable until it can be loaded.",
+                        path, pool));
+                    var result = Remember(path, new PoolKeyBusy("loading the key file failed unexpectedly"), _entries.GetValueOrDefault(path)?.Read);
                     _loading.TryRemove(new KeyValuePair<string, SharedLoad>(path, candidate));
-                    candidate.Result.SetException(ex);
+                    candidate.Result.SetResult(result);
                 }
             });
         }

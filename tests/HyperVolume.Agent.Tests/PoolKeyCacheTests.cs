@@ -280,6 +280,40 @@ public sealed class PoolKeyCacheTests : IDisposable
         Assert.IsNotType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
     }
 
+    [Fact]
+    public async Task AKeyLoadThatThrows_IsCachedAsRetryable_ForTheFreshWindow_AndLoggedOnce()
+    {
+        // R5-007: an exception from a load was not cached: every request started a new reload and the dispatcher logged
+        // an unthrottled Error per request.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        _f.KeyFor(pool);
+        var loads = 0;
+        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog)
+        {
+            Reader = (_, _) =>
+            {
+                Interlocked.Increment(ref loads);
+                throw new InvalidOperationException("unexpected (test)");
+            },
+        };
+        var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>());
+        var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Clock, _f.AuthoriserLog);
+
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await authoriser.AuthoriseAsync(new AuthKey("anything"), vm, CancellationToken.None)));
+        }
+
+        Assert.Equal(1, loads);
+        _f.Clock.Advance(PoolKeyStore.FreshWindow);
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await authoriser.AuthoriseAsync(new AuthKey("anything"), vm, CancellationToken.None)));
+        Assert.Equal(2, loads);
+        var error = Assert.Single(_f.KeyLog.Entries, e => e.Level >= LogLevel.Error);
+        Assert.Contains("failed unexpectedly", error.Message, StringComparison.Ordinal);
+        Assert.IsType<InvalidOperationException>(error.Exception);
+    }
+
     [Theory]
     [InlineData(PoolKeyFiles.LockFileName)]
     [InlineData(PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp")]
