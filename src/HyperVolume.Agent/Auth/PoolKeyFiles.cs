@@ -40,9 +40,8 @@ public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, Pool
 /// <summary>
 /// <c>&lt;VhdRoot&gt;\&lt;pool folder&gt;\_pool.json</c>: <c>{authKey, authKeyCreatedUtc, previousAuthKey, previousAuthKeyExpiresUtc}</c>.
 /// Never written in place: created and rotated by writing a flushed temp file and moving it into place, so readers and
-/// crashes never see an empty or partial file. Racing creators end up with exactly one key (the loser of the
-/// non-overwriting move reads the winner's file); rotations are serialised by <c>_pool.lock</c>. An unreadable file is
-/// never replaced. Reasons in results never quote file content (it could contain a key).
+/// crashes never see an empty or partial file. Creation and rotation are serialised by <c>_pool.lock</c>, so racing
+/// creators end up with exactly one key (a later one finds the file and reads it). An unreadable file is never replaced. Reasons in results never quote file content (it could contain a key).
 /// </summary>
 public static class PoolKeyFiles
 {
@@ -103,10 +102,11 @@ public static class PoolKeyFiles
     }
 
     /// <summary>
-    /// Creates the file with a new key if it doesn't exist. The content is written and flushed to a temp file first, then
-    /// moved into place without overwriting, so a crash never leaves an empty or partial <c>_pool.json</c>, and racing
-    /// agents end up with exactly one key: the loser of the move reads the winner's file. An existing key is never
-    /// replaced here. The pool folder must exist.
+    /// Creates the file with a new key if it doesn't exist. Under <c>_pool.lock</c> (the rotation lock), the content is
+    /// written and flushed to a temp file, then moved into place without overwriting, so a crash never leaves an empty or
+    /// partial <c>_pool.json</c>, and racing agents end up with exactly one key: whoever gets the lock second finds the
+    /// file and reads it. (The lock, not the move, decides the race: a no-overwrite move is atomic on NTFS but is
+    /// check-then-rename in .NET on Linux.) An existing key is never replaced here. The pool folder must exist.
     /// </summary>
     public static PoolKeyResult Create(string poolPath, DateTimeOffset now) => Create(poolPath, now, beforeCommit: null);
 
@@ -119,42 +119,56 @@ public static class PoolKeyFiles
             return Read(poolPath);
         }
 
-        var key = new PoolKey(NewKey(), now, null, null);
-        var temp = TempPathFor(poolPath);
-        try
+        if (TryLock(poolPath, out var keyLock) is { } lockFailure)
         {
-            WriteNew(temp, key);
-            beforeCommit?.Invoke();
-            File.Move(temp, path, overwrite: false);
-            return new PoolKeyFound(key, Created: true);
+            // Busy: another agent is creating (or rotating) it right now; its file is there once it lets go.
+            return File.Exists(path) ? Read(poolPath) : lockFailure;
         }
-        catch (DirectoryNotFoundException)
+
+        using (keyLock)
         {
-            return new PoolKeyMissing();
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return new PoolKeyUnreadable($"cannot create '{path}': {ex.Message}");
-        }
-        catch (IOException) when (File.Exists(path))
-        {
-            // Lost the race (the file system decided): use the winner's key.
-            return Read(poolPath);
-        }
-        catch (IOException ex)
-        {
-            return new PoolKeyUnreadable($"cannot create '{path}': {ex.Message}");
-        }
-        finally
-        {
-            DeleteQuietly(temp);
+            if (File.Exists(path))
+            {
+                return Read(poolPath);
+            }
+
+            var key = new PoolKey(NewKey(), now, null, null);
+            var temp = TempPathFor(poolPath);
+            try
+            {
+                WriteNew(temp, key);
+                beforeCommit?.Invoke();
+                File.Move(temp, path, overwrite: false);
+                return new PoolKeyFound(key, Created: true);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return new PoolKeyMissing();
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return new PoolKeyUnreadable($"cannot create '{path}': {ex.Message}");
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // Created meanwhile by something that doesn't take the lock: never replaced, use it.
+                return Read(poolPath);
+            }
+            catch (IOException ex)
+            {
+                return new PoolKeyUnreadable($"cannot create '{path}': {ex.Message}");
+            }
+            finally
+            {
+                DeleteQuietly(temp);
+            }
         }
     }
 
     /// <summary>
     /// <c>auth rotate-key</c>: a new current key; the old one becomes the previous key until <paramref name="now"/> +
-    /// <paramref name="grace"/>. Serialised across hosts by <c>_pool.lock</c> (<see cref="FileShare.None"/> +
-    /// <see cref="FileOptions.DeleteOnClose"/>, like <c>_quota.lock</c>); under it the file is re-read, the new content
+    /// <paramref name="grace"/>. Serialised across hosts by <c>_pool.lock</c> (an exclusive <see cref="FileShare.None"/>
+    /// handle, see <see cref="TryLock"/>); under it the file is re-read, the new content
     /// written and flushed to a temp file, then moved over <c>_pool.json</c>. A crash at any point leaves either the old
     /// or the new file, never an empty or partial one. Refuses a missing or unreadable file.
     /// </summary>
@@ -169,7 +183,7 @@ public static class PoolKeyFiles
             return new PoolKeyMissing();
         }
 
-        if (TryLockForRotation(poolPath, out var rotationLock) is { } lockFailure)
+        if (TryLock(poolPath, out var rotationLock) is { } lockFailure)
         {
             return lockFailure;
         }
@@ -311,10 +325,12 @@ public static class PoolKeyFiles
     }
 
     /// <summary>
-    /// Takes <c>_pool.lock</c> (exclusive, deleted on close; a crashed holder's handle, and so the lock, goes with it).
-    /// Null on success; otherwise why not (busy after retries, missing folder, access denied).
+    /// Takes <c>_pool.lock</c>: an exclusive (<see cref="FileShare.None"/>) handle; a crashed holder's handle, and so the
+    /// lock, goes with it. The file itself stays (never deleted on close: on Linux that would let a waiter lock an
+    /// unlinked file while a third opener creates a new one); a file without a handle is not a lock. Null on success;
+    /// otherwise why not (busy after retries, missing folder).
     /// </summary>
-    private static PoolKeyResult? TryLockForRotation(string poolPath, out FileStream? handle)
+    private static PoolKeyResult? TryLock(string poolPath, out FileStream? handle)
     {
         var path = Path.Combine(poolPath, LockFileName);
         handle = null;
@@ -322,7 +338,7 @@ public static class PoolKeyFiles
         {
             try
             {
-                handle = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                handle = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
                 return null;
             }
             catch (DirectoryNotFoundException)
@@ -334,7 +350,7 @@ public static class PoolKeyFiles
                 // Held by another host (or pending deletion after its release): retry, then report busy.
                 if (attempt >= Attempts)
                 {
-                    return new PoolKeyBusy($"'{path}' is held elsewhere (another rotation in progress?) ({ex.Message})");
+                    return new PoolKeyBusy($"'{path}' is held elsewhere (the key is being created or rotated) ({ex.Message})");
                 }
 
                 Backoff(attempt);

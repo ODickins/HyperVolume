@@ -180,7 +180,7 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.False(File.Exists(PoolKeyFiles.PathFor(poolPath)));
         Assert.IsType<PoolKeyMissing>(PoolKeyFiles.Read(poolPath).Value);
         Assert.True(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value).Created);
-        Assert.Equal([PoolKeyFiles.FileName], Directory.GetFiles(poolPath).Select(Path.GetFileName));
+        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
     }
 
     [Fact]
@@ -197,7 +197,7 @@ public sealed class PoolKeyFileTests : IDisposable
         var rotated = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5)).Value).Key;
         Assert.Equal(key, rotated.PreviousAuthKey);
         Assert.Equal(rotated, Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key);
-        Assert.Equal([PoolKeyFiles.FileName], Directory.GetFiles(poolPath).Select(Path.GetFileName)); // no temp file, lock released
+        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
     }
 
     [Fact]
