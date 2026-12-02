@@ -1,0 +1,118 @@
+using System.Collections.Concurrent;
+using System.Net.Sockets;
+using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Handlers;
+using HyperVolume.Transport;
+
+namespace HyperVolume.Agent.Sockets;
+
+/// <summary>
+/// Listens on AF_HYPERV with the wildcard VM ID and serves each connection concurrently.
+/// If binding fails (Hyper-V off, service ID not registered) it logs and retries instead of exiting.
+/// </summary>
+public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession session, ILogger<HyperVSocketListener> logger)
+    : BackgroundService
+{
+    private const int Backlog = 64;
+    private const int MaxConcurrentConnections = 128;
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
+
+    private readonly ConcurrentDictionary<long, Task> _connections = new();
+    private long _nextConnectionId;
+    private int _activeConnections;
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var serviceId = HyperVServiceId.FromPort((uint)options.Port);
+        string? lastError = null;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var listener = HyperVSockets.CreateStreamSocket();
+                listener.Bind(new HyperVolumeSocketEndPoint(HyperVSockets.WildcardVmId, serviceId));
+                listener.Listen(Backlog);
+                logger.LogInformation("Listening on Hyper-V socket port {Port} (service ID {ServiceId})", options.Port, serviceId);
+                lastError = null;
+                await AcceptLoopAsync(listener, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (ex.Message != lastError)
+                {
+                    logger.LogError(ex,
+                        "Cannot listen on Hyper-V socket port {Port} (service ID {ServiceId}); retrying every {RetrySeconds} s. Check that Hyper-V is enabled and the service ID is registered under GuestCommunicationServices.",
+                        options.Port, serviceId, RetryDelay.TotalSeconds);
+                }
+                else
+                {
+                    logger.LogDebug("Still cannot listen on Hyper-V socket port {Port}: {Error}", options.Port, ex.Message);
+                }
+
+                lastError = ex.Message;
+            }
+
+            try
+            {
+                await Task.Delay(RetryDelay, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        await Task.WhenAll(_connections.Values).ConfigureAwait(false);
+    }
+
+    private async Task AcceptLoopAsync(Socket listener, CancellationToken stoppingToken)
+    {
+        while (true)
+        {
+            var client = await listener.AcceptAsync(stoppingToken).ConfigureAwait(false);
+            if (Interlocked.Increment(ref _activeConnections) > MaxConcurrentConnections)
+            {
+                Interlocked.Decrement(ref _activeConnections);
+                logger.LogWarning("Refused connection: {Max} connections already open", MaxConcurrentConnections);
+                client.Dispose();
+                continue;
+            }
+
+            var id = Interlocked.Increment(ref _nextConnectionId);
+            _connections[id] = Task.Run(() => ServeAsync(id, client, stoppingToken), CancellationToken.None);
+        }
+    }
+
+    private async Task ServeAsync(long id, Socket client, CancellationToken stoppingToken)
+    {
+        try
+        {
+            using (client)
+            {
+                // Security invariant: the caller's identity comes from the socket, never from a message.
+                if (client.RemoteEndPoint is not HyperVolumeSocketEndPoint remote)
+                {
+                    logger.LogWarning("Refused connection from unrecognised endpoint {EndPoint}", client.RemoteEndPoint);
+                    return;
+                }
+
+                await using var stream = new NetworkStream(client, ownsSocket: false);
+                await session.RunAsync(stream, new CallerContext(remote.VmId), stoppingToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Connection {ConnectionId} failed", id);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeConnections);
+            _connections.TryRemove(id, out _);
+        }
+    }
+}
