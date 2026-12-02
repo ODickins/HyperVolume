@@ -485,6 +485,29 @@ public sealed class RequestAuthorisationTests : IDisposable
         Assert.Contains("39 similar", refusals[1].Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(-60)]
+    [InlineData(60)]
+    public async Task RateLimit_FollowsTheMonotonicClock_NotWallClockSteps(int stepMinutes)
+    {
+        // AUTH-009: a time-sync step of the host's wall clock must neither stretch nor cut short a limit.
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        _f.KeyFor(AuthTestFixture.DefaultPool);
+        for (var i = 0; i < 6; i++)
+        {
+            await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+        }
+
+        _f.Clock.StepWallClock(TimeSpan.FromMinutes(stepMinutes));
+        Assert.True(_f.Tracker.IsRateLimited(vm));
+        Assert.Equal(UnauthorizedReason.RateLimited, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
+
+        _f.Clock.Advance(AuthFailureTracker.LockoutDuration);
+
+        Assert.False(_f.Tracker.IsRateLimited(vm));
+        Assert.Equal(UnauthorizedReason.InvalidKey, Unauthorized(await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm)).Reason);
+    }
+
     [Fact]
     public async Task FailuresOutsideTheWindow_DontAddUp()
     {

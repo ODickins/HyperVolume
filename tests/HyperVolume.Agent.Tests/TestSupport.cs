@@ -13,16 +13,32 @@ using Microsoft.Extensions.Options;
 
 namespace HyperVolume.Agent.Tests;
 
-/// <summary>Clock under test control. Timers and delays still run on real time.</summary>
+/// <summary>
+/// Clock under test control: wall clock (<see cref="GetUtcNow"/>) and monotonic clock (<see cref="GetTimestamp"/>, in
+/// ticks). <see cref="Advance"/> moves both; <see cref="StepWallClock"/> moves only the wall clock, like a time-sync
+/// correction. Timers and delays still run on real time.
+/// </summary>
 public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
 {
     private DateTimeOffset _now = start;
+    private long _timestamp = TimeSpan.TicksPerDay;
 
     public static ManualTimeProvider AtDefaultStart() => new(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
 
     public override DateTimeOffset GetUtcNow() => _now;
 
-    public void Advance(TimeSpan by) => _now += by;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => _timestamp;
+
+    public void Advance(TimeSpan by)
+    {
+        _now += by;
+        _timestamp += by.Ticks;
+    }
+
+    /// <summary>Steps the wall clock only (backwards with a negative value); the monotonic clock doesn't move.</summary>
+    public void StepWallClock(TimeSpan by) => _now += by;
 }
 
 /// <summary>VHDX root state with a settable availability.</summary>

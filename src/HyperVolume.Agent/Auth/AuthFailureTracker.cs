@@ -8,7 +8,8 @@ namespace HyperVolume.Agent.Auth;
 /// <c>rateLimited</c> instead of <c>missingKey</c>/<c>invalidKey</c> (and don't extend the limit). A request with the
 /// right key is always accepted, so a co-tenant process on the same VM can't lock out its CSI pods. Failures are logged
 /// at Warning at most once per <see cref="LogInterval"/> per VM, with a count of the ones suppressed (rate-limited ones
-/// included). Thread-safe. Never sees or logs a key.
+/// included). Windows, limits and log intervals use the monotonic clock (<see cref="TimeProvider.GetTimestamp"/>), so a
+/// wall-clock step (time sync) can neither stretch nor cut short a limit. Thread-safe. Never sees or logs a key.
 /// </summary>
 public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFailureTracker> logger)
 {
@@ -19,11 +20,13 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
 
     private sealed class VmState
     {
-        public Queue<DateTimeOffset> Failures { get; } = new();
+        /// <summary>Monotonic timestamps of recent failures.</summary>
+        public Queue<long> Failures { get; } = new();
 
-        public DateTimeOffset? LimitedUntil { get; set; }
+        /// <summary>Monotonic timestamp the current limit started at, if any.</summary>
+        public long? LimitedSince { get; set; }
 
-        public DateTimeOffset? LastLogged { get; set; }
+        public long? LastLogged { get; set; }
 
         public int Suppressed { get; set; }
     }
@@ -33,20 +36,20 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
 
     public bool IsRateLimited(Guid vmId)
     {
-        var now = timeProvider.GetUtcNow();
+        var now = timeProvider.GetTimestamp();
         lock (_lock)
         {
-            if (!_vms.TryGetValue(vmId, out var state) || state.LimitedUntil is not { } until)
+            if (!_vms.TryGetValue(vmId, out var state) || state.LimitedSince is not { } since)
             {
                 return false;
             }
 
-            if (now < until)
+            if (Elapsed(since, now) < LockoutDuration)
             {
                 return true;
             }
 
-            state.LimitedUntil = null;
+            state.LimitedSince = null;
             return false;
         }
     }
@@ -57,7 +60,7 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
     /// </summary>
     public bool RecordFailure(Guid vmId, string vmName, string pool, UnauthorizedReason reason)
     {
-        var now = timeProvider.GetUtcNow();
+        var now = timeProvider.GetTimestamp();
         bool log;
         int suppressed;
         bool limitedNow = false;
@@ -69,15 +72,15 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
                 _vms[vmId] = state = new VmState();
             }
 
-            if (state.LimitedUntil is { } until && now < until)
+            if (state.LimitedSince is { } since && Elapsed(since, now) < LockoutDuration)
             {
                 state.Suppressed++;
                 return true;
             }
 
-            state.LimitedUntil = null;
+            state.LimitedSince = null;
 
-            while (state.Failures.TryPeek(out var oldest) && now - oldest >= Window)
+            while (state.Failures.TryPeek(out var oldest) && Elapsed(oldest, now) >= Window)
             {
                 state.Failures.Dequeue();
             }
@@ -85,12 +88,12 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
             state.Failures.Enqueue(now);
             if (state.Failures.Count > MaxFailures)
             {
-                state.LimitedUntil = now + LockoutDuration;
+                state.LimitedSince = now;
                 state.Failures.Clear();
                 limitedNow = true;
             }
 
-            log = state.LastLogged is not { } last || now - last >= LogInterval;
+            log = state.LastLogged is not { } last || Elapsed(last, now) >= LogInterval;
             suppressed = state.Suppressed;
             if (log)
             {
@@ -121,7 +124,9 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
     }
 
     /// <summary>Forget VMs with nothing recent, so the table doesn't grow with VMs that come and go.</summary>
-    private void Prune(DateTimeOffset now)
+    private TimeSpan Elapsed(long from, long to) => timeProvider.GetElapsedTime(from, to);
+
+    private void Prune(long now)
     {
         if (_vms.Count < 64)
         {
@@ -130,10 +135,9 @@ public sealed class AuthFailureTracker(TimeProvider timeProvider, ILogger<AuthFa
 
         foreach (var (id, state) in _vms.ToList())
         {
-            var lastFailure = state.Failures.Count > 0 ? state.Failures.Last() : (DateTimeOffset?)null;
-            var quiet = (lastFailure is null || now - lastFailure >= Window)
-                && (state.LimitedUntil is null || now >= state.LimitedUntil)
-                && (state.LastLogged is null || now - state.LastLogged >= LogInterval);
+            var quiet = (state.Failures.Count == 0 || Elapsed(state.Failures.Last(), now) >= Window)
+                && (state.LimitedSince is not { } since || Elapsed(since, now) >= LockoutDuration)
+                && (state.LastLogged is not { } logged || Elapsed(logged, now) >= LogInterval);
             if (quiet)
             {
                 _vms.Remove(id);
