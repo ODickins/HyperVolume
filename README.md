@@ -1,2 +1,147 @@
 # HyperVolume
-Kubernetes CSI driver for Hyper-V. Provisions each PersistentVolume as a VHDX on your Cluster Shared Volumes and hot-attaches it to the node VM. A host agent talks to guests over Hyper-V sockets (vsock): no WinRM, no SSH and no network exposure, and the hypervisor enforces caller identity. Built in .NET.
+
+**A Kubernetes CSI driver for Hyper-V. Your PersistentVolumes are just VHDX files on the storage you already trust.**
+
+> [!WARNING]
+> HyperVolume is in early development and is **not production-ready**. Interfaces, settings and on-disk layout may change between releases. Test it on non-critical workloads, and always keep backups of your data. See the [licence](#licence) for the full disclaimer.
+
+---
+
+## Why this exists
+
+I run Kubernetes on VMs in a Hyper-V failover cluster, backed by a fault-tolerant SAN. When it came to persistent storage, the options all felt wrong:
+
+- **Replicated storage (Longhorn, Rook-Ceph and friends)** works, but it copies every volume two, three or more times across nodes, even though the SAN underneath is already redundant. You pay for the same data several times over.
+- **Node-local volumes** avoid the duplication, but pin pods to a single node, so they can't move when you drain or lose a node.
+- **The existing Hyper-V CSI drivers** I found work by remoting into the hosts over SSH or WinRM, which means distributing credentials and opening management access from the cluster to the hypervisors. Not what I'd call clean or easy.
+
+Which led to a simple question: *why can't a PersistentVolume just be a VHDX file on the SAN?*
+
+The SAN already gives you redundancy. Hyper-V already knows how to hot-attach a disk to a running VM. Cluster Shared Volumes already make those disks reachable from every host. All that was missing was the glue. So, with a lot of help from AI (Claude), I decided to build it.
+
+## Goals
+
+Installing HyperVolume should be close to one-click:
+
+1. **Install the agent on each Hyper-V host.** A single MSI. Choose the folder where volumes will live, and that's it.
+2. **Deploy the Helm chart to your cluster.**
+3. **Create PVCs like you would with any other CSI provider.** Volumes are provisioned, attached, and follow your pods between nodes automatically.
+
+The aim is for storage on your own Hyper-V cluster to feel as effortless as it does on GKE, AKS or EKS.
+
+## How it works
+
+```
+ ┌─────────────────────────── Hyper-V host ───────────────────────────┐
+ │                                                                     │
+ │   ┌──────────────────────── k8s node VM (Linux) ─────────────┐      │
+ │   │                                                           │      │
+ │   │   Pod ──▶ PVC ──▶ HyperVolume CSI node plugin            │      │
+ │   │                          │                                │      │
+ │   └──────────────────────────┼────────────────────────────────┘      │
+ │                              │  Hyper-V socket (vsock)              │
+ │                              │  no network involved                 │
+ │                              ▼                                       │
+ │                   HyperVolume Agent (Windows service)                │
+ │                              │                                       │
+ │                              ▼                                       │
+ │             Hyper-V: create VHDX, hot-attach to the VM               │
+ │                              │                                       │
+ └──────────────────────────────┼───────────────────────────────────────┘
+                                ▼
+            Cluster Shared Volume  ──  your SAN (already redundant)
+```
+
+- Each **PersistentVolume is a VHDX file** in a folder you choose on a Cluster Shared Volume.
+- When a pod is scheduled, the **CSI node plugin** inside the VM asks the **agent on its own host** for the disk. The agent hot-attaches the VHDX to that VM's SCSI controller, and the node formats and mounts it.
+- When the pod moves, the disk is detached from the old VM and attached to the new one. Because the VHDX lives on a CSV, any host in the cluster can attach it.
+- Live migration just works: the disks travel with the VM, and the VM always talks to whichever host it's currently running on.
+
+### Security model
+
+The guest and host communicate over **Hyper-V sockets** (AF_VSOCK in the guest, AF_HYPERV on the host), not the network. That gives HyperVolume some useful properties:
+
+- **No credentials in the cluster.** There is no WinRM, no SSH, and no service account password stored in a Kubernetes secret.
+- **No network exposure.** The agent doesn't listen on any IP address.
+- **Identity enforced by the hypervisor.** The agent learns which VM is calling from the socket itself, so a VM can only ever request disks for itself.
+- **Scoped by design.** The agent only manages VHDX files inside its configured folder, and only acts on permitted VMs.
+
+## Status
+
+| Component | Status |
+| --- | --- |
+| Host agent (Windows service) | 🚧 In progress |
+| MSI installer | 🚧 In progress |
+| Hyper-V socket transport + handshake | 🚧 In progress |
+| Disk create / attach / detach / delete | ⏳ Planned |
+| CSI driver (controller + node plugin) | ⏳ Planned |
+| Helm chart | ⏳ Planned |
+| Online volume expansion | ⏳ Planned |
+| Snapshots | 💭 Under consideration |
+
+## Requirements
+
+These are the expected requirements and may be refined as development progresses.
+
+**Hyper-V hosts**
+- Windows Server 2016 or later with the Hyper-V role
+- A failover cluster with Cluster Shared Volumes (for volumes that can move between hosts)
+
+**Kubernetes nodes**
+- Generation 2 Linux VMs running on those hosts
+- The `hv_sock` kernel module available (included in most modern distributions)
+
+## Installation (planned)
+
+> Not available yet. This is how installation is intended to work.
+
+**1. On each Hyper-V host**, run the MSI and choose the folder for volumes, or install silently:
+
+```powershell
+msiexec /i HyperVolume.Agent.msi VHDROOT="C:\ClusterStorage\Volume1\hypervolume" /qn
+```
+
+Use the same path on every host, so volumes resolve wherever a VM is running.
+
+**2. On your cluster:**
+
+```bash
+helm install hypervolume <chart-repo>/hypervolume -n hypervolume --create-namespace
+```
+
+**3. Use it:**
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: hypervolume
+  resources:
+    requests:
+      storage: 20Gi
+```
+
+## Building from source
+
+Requires the .NET 11 SDK on Windows.
+
+```powershell
+./build.ps1
+```
+
+This runs the tests, publishes the agent and produces the MSI in `artifacts/msi/`.
+
+## Contributing
+
+Contributions are very welcome, whether that's code, testing on different Hyper-V and Kubernetes setups, documentation, or ideas. Open an issue to discuss a change, or send a pull request.
+
+If you run Kubernetes on Hyper-V and have opinions about how storage should work, I'd love to hear them.
+
+## Licence
+
+HyperVolume is licensed under the [Apache License 2.0](LICENSE).
+
+The software is provided **"as is", without warranty of any kind**. The authors and contributors accept no liability for data loss or any other damages arising from its use. Keep backups.
