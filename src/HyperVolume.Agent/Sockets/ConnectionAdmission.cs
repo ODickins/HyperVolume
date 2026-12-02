@@ -13,7 +13,8 @@ public union ConnectionAdmissionResult(ConnectionAdmitted, ConnectionRefused);
 
 /// <summary>
 /// One admitted connection's slot. The session reports each request (<see cref="RequestStarted"/> /
-/// <see cref="RequestEnded"/>: a connection with a request in flight is never evicted) and each request that passed the
+/// <see cref="RequestEnded"/>: a connection with a request in flight is never evicted; the session ends an unauthorised
+/// request before writing its reply, R5-001) and each request that passed the
 /// key check (<see cref="MarkAuthorised"/>). <see cref="Evicted"/> is cancelled when <see cref="ConnectionAdmission"/>
 /// closes it to make room. <see cref="Dispose"/> releases the slot; it is idempotent, and a no-op after an eviction (which
 /// already released it), so a slot can't be released twice or leak.

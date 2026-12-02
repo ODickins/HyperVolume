@@ -61,7 +61,11 @@ public sealed class ConnectionSessionTests : IDisposable
     {
         private readonly System.Threading.Channels.Channel<byte[]> _input = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
         private readonly SemaphoreSlim _reading = new(0);
+        private readonly SemaphoreSlim _writing = new(0);
         private readonly MemoryStream _output = new();
+
+        /// <summary>Writes block until cancelled: a peer that never reads its replies (R5-001).</summary>
+        public bool BlockWrites { get; set; }
 
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -73,6 +77,9 @@ public sealed class ConnectionSessionTests : IDisposable
 
         /// <summary>Waits until the session is blocked reading (a regression can't hang the run: 10 s at most).</summary>
         public async Task NextReadAsync() => Assert.True(await _reading.WaitAsync(TimeSpan.FromSeconds(10)), "the session never read again");
+
+        /// <summary>Waits until the session is blocked writing (with <see cref="BlockWrites"/>).</summary>
+        public async Task NextWriteAsync() => Assert.True(await _writing.WaitAsync(TimeSpan.FromSeconds(10)), "the session never wrote");
 
         public List<string> Lines()
         {
@@ -90,14 +97,18 @@ public sealed class ConnectionSessionTests : IDisposable
             return chunk.Length;
         }
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            if (BlockWrites)
+            {
+                _writing.Release();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
             lock (_output)
             {
                 _output.Write(buffer.Span);
             }
-
-            return ValueTask.CompletedTask;
         }
 
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
@@ -413,6 +424,64 @@ public sealed class ConnectionSessionTests : IDisposable
         await run.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(3, stream.Lines().Count);
         Assert.True(ClosedBecause("sent no authorised request within"));
+    }
+
+    [Fact]
+    public async Task AnUnauthorisedReply_IsNotInFlightWhileItIsWritten_ButAnAuthorisedOneIs()
+    {
+        // R5-001: a request counted as in flight until its reply was written, and a peer that never reads decides how
+        // long that takes: pings it never read kept a keyless connection unevictable.
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch) { ControlsTimers = true };
+        var admission = new ConnectionAdmission(new AgentOptions(), ConnectionLimits.Default, clock, new ListLogger<ConnectionAdmission>());
+        using var stop = new CancellationTokenSource();
+        var runs = new List<Task>();
+        async Task<AdmittedConnection> BlockedOn(string line)
+        {
+            var connection = Assert.IsType<ConnectionAdmitted>(admission.TryAdmit(CallerVmId).Value).Connection;
+            var stream = new ControlledStream { BlockWrites = true };
+            runs.Add(_fixture.Session(timeProvider: clock).RunAsync(stream, new CallerContext(CallerVmId), connection, stop.Token));
+            await stream.NextReadAsync();
+            stream.Send(line + "\n");
+            await stream.NextWriteAsync();
+            return connection;
+        }
+
+        Assert.Equal(0, (await BlockedOn("{\"type\":\"ping\"}")).InFlight);
+        Assert.Equal(0, (await BlockedOn(AuthTestFixture.WithKey("capacity", "wrong"))).InFlight);
+        Assert.Equal(0, (await BlockedOn("not json")).InFlight);
+        Assert.Equal(1, (await BlockedOn(Handshake)).InFlight);
+        await stop.CancelAsync();
+        await Task.WhenAll(runs).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task AReplyThePeerDoesntRead_IsBoundedByTheRemainingLifetime_OrTheSendTimeout_ThenTheConnectionCloses()
+    {
+        // R5-001: every send got a fresh 30 s, whatever was left of a never-authorised connection's lifetime.
+        var (clock, stream, run) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10));
+        stream.BlockWrites = true;
+        await stream.NextReadAsync();
+        clock.Advance(TimeSpan.FromSeconds(4));
+        stream.Send("{\"type\":\"ping\"}\n");
+        await stream.NextWriteAsync();
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.False(run.IsCompleted);
+
+        clock.Advance(TimeSpan.FromSeconds(1)); // 10 s since it opened
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(ClosedBecause("didn't take its reply"));
+
+        // An authorised reply gets the send timeout (30 s) in full.
+        var (clock2, stream2, run2) = StartControlled(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(10));
+        stream2.BlockWrites = true;
+        await stream2.NextReadAsync();
+        stream2.Send(Handshake + "\n");
+        await stream2.NextWriteAsync();
+        clock2.Advance(TimeSpan.FromSeconds(29));
+        Assert.False(run2.IsCompleted);
+        clock2.Advance(TimeSpan.FromSeconds(1));
+        await run2.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.DoesNotContain(_fixture.SessionLog.Entries, e => e.Level >= Microsoft.Extensions.Logging.LogLevel.Warning);
     }
 
     [Fact]

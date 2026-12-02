@@ -358,6 +358,32 @@ public sealed class ConnectionEvictionTests : IDisposable
     }
 
     [Fact]
+    public async Task KeylessPod_ThatNeverReadsItsReplies_CantPinSlots_AgainstTheNodesCsi()
+    {
+        // R5-001: 4 keyless connections each sent 1,000 pings and never read; blocked writing their replies, they counted
+        // as in flight, so none could be evicted and the CSI's connection was refused.
+        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
+        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        var (listener, admission) = _f.Listener();
+        using var stop = new CancellationTokenSource();
+        var pings = string.Concat(Enumerable.Repeat("{\"type\":\"ping\"}\n", 1000));
+        var pinners = Enumerable.Range(0, ConnectionAdmission.MaxUnauthorisedPerVm).Select(_ => new FakeClient(vm, pings, blockWrites: true)).ToList();
+        pinners.ForEach(c => listener.Accept(c, stop.Token));
+        await Task.WhenAll(pinners.Select(c => c.WriteBlocked)).WaitAsync(Wait);
+
+        var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
+        listener.Accept(csi, stop.Token);
+
+        Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
+        await pinners[0].Closed.WaitAsync(Wait);                        // the oldest blocked one was evicted
+        Assert.False(csi.Closed.IsCompleted);
+        Assert.DoesNotContain(_f.AdmissionLog.Entries, e => e.Message.Contains("Refused", StringComparison.Ordinal));
+        await stop.CancelAsync();
+        await listener.WhenAllServed().WaitAsync(Wait);
+        Assert.Equal(0, admission.OpenTotal);
+    }
+
+    [Fact]
     public async Task ACorrectKeyRequestStillInItsKeyCheck_IsNotEvicted_ByKeylessConnectChurn()
     {
         // R4-001: the CSI's handshake, held in a slow key load, was closed without a reply by 16 connect-only clients.
@@ -622,9 +648,10 @@ public sealed class ListenerConnectionTrackingTests : IDisposable
 /// An accepted connection for <see cref="HyperVSocketListener.Accept"/>: sends <c>input</c>, then (unless
 /// <c>endAfterInput</c>) waits until the connection is cancelled; records what the agent writes.
 /// </summary>
-internal sealed class FakeClient(Guid? vmId, string input, bool endAfterInput = false) : IAcceptedClient
+internal sealed class FakeClient(Guid? vmId, string input, bool endAfterInput = false, bool blockWrites = false) : IAcceptedClient
 {
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _writeBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<string> _firstLine = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly byte[] _input = Encoding.UTF8.GetBytes(input);
 
@@ -635,6 +662,9 @@ internal sealed class FakeClient(Guid? vmId, string input, bool endAfterInput = 
 
     /// <summary>The first response line.</summary>
     public Task<string> FirstLine => _firstLine.Task;
+
+    /// <summary>With <c>blockWrites</c> (a peer that never reads its replies): completes once a write is blocked.</summary>
+    public Task WriteBlocked => _writeBlocked.Task;
 
     public Stream OpenStream() => new ClientStream(this);
 
@@ -664,16 +694,20 @@ internal sealed class FakeClient(Guid? vmId, string input, bool endAfterInput = 
             return read;
         }
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            if (client.BlockWrites)
+            {
+                client._writeBlocked.TrySetResult();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
             _out.Write(buffer.Span);
             var text = Encoding.UTF8.GetString(_out.ToArray());
             if (text.IndexOf('\n') is var end and >= 0)
             {
                 client._firstLine.TrySetResult(text[..end]);
             }
-
-            return ValueTask.CompletedTask;
         }
 
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
@@ -684,6 +718,8 @@ internal sealed class FakeClient(Guid? vmId, string input, bool endAfterInput = 
     }
 
     private bool EndAfterInput => endAfterInput;
+
+    private bool BlockWrites => blockWrites;
 }
 
 public sealed class VmLogThrottleTests

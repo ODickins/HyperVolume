@@ -32,6 +32,12 @@ public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes,
     /// never-authorised connection past its <see cref="UnauthenticatedLifetime"/>.
     /// </summary>
     public TimeSpan AuthorisationLapse { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Longest a reply may take to write (a peer that doesn't read its replies fills the send buffer); on a connection
+    /// that isn't authorised, its remaining lifetime if shorter (R5-001). A send that times out closes the connection.
+    /// </summary>
+    public TimeSpan SendTimeout { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>
@@ -63,6 +69,12 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         var opened = timeProvider.GetTimestamp();
         var lastRequest = opened;
         long? lastAuthorised = null;
+
+        // Until the connection closes: never-authorised connections count from opening, others from their last authorised request.
+        TimeSpan LifetimeLeft(long now) => lastAuthorised is { } at
+            ? limits.AuthorisationLapse - timeProvider.GetElapsedTime(at, now)
+            : limits.UnauthenticatedLifetime - timeProvider.GetElapsedTime(opened, now);
+
         try
         {
             while (true)
@@ -71,9 +83,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                 // an authorised request moves the lifetime.
                 var now = timeProvider.GetTimestamp();
                 var wait = limits.IdleTimeout - timeProvider.GetElapsedTime(lastRequest, now);
-                var lifetimeLeft = lastAuthorised is { } at
-                    ? limits.AuthorisationLapse - timeProvider.GetElapsedTime(at, now)
-                    : limits.UnauthenticatedLifetime - timeProvider.GetElapsedTime(opened, now);
+                var lifetimeLeft = LifetimeLeft(now);
                 var lifetimeBound = lifetimeLeft < wait;
                 if (lifetimeBound)
                 {
@@ -117,15 +127,18 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         {
                             Code = ErrorCode.MessageTooLarge,
                             Message = $"Messages are limited to {tooLong.MaxBytes} bytes per line.",
-                        }, token).ConfigureAwait(false);
+                        }, caller, LifetimeLeft(timeProvider.GetTimestamp()), token).ConfigureAwait(false);
                         return;
 
                     case LineRead line when IsBlank(line.Bytes.Span):
                         continue;
 
                     case LineRead line:
-                        // R4-001: a connection with a request in flight (until its reply is sent) is never evicted.
+                        // R4-001: a connection with a request in flight is never evicted. R5-001: only while it is
+                        // dispatched, unless it was authorised: a peer that doesn't read its replies decides how long a
+                        // send takes, so an unauthorised reply (pong, failure, protocol error) must not keep it protected.
                         connection?.RequestStarted();
+                        var inFlight = connection is not null;
                         AgentResponse response;
                         try
                         {
@@ -133,11 +146,23 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                             response = outcome.Response;
                             lastRequest = timeProvider.GetTimestamp();
                             lastAuthorised = outcome.Authorised ? lastRequest : lastAuthorised;
-                            await SendAsync(stream, response, token).ConfigureAwait(false);
+                            if (!outcome.Authorised && inFlight)
+                            {
+                                inFlight = false;
+                                connection!.RequestEnded();
+                            }
+
+                            if (!await SendAsync(stream, response, caller, LifetimeLeft(lastRequest), token).ConfigureAwait(false))
+                            {
+                                return;
+                            }
                         }
                         finally
                         {
-                            connection?.RequestEnded();
+                            if (inFlight)
+                            {
+                                connection!.RequestEnded();
+                            }
                         }
 
                         if (IsFailure(response, everAuthorised: lastAuthorised is not null) && ++failures >= limits.MaxFailedRequests)
@@ -174,11 +199,30 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         }
     }
 
-    private async Task SendAsync(Stream stream, AgentResponse response, CancellationToken cancellationToken)
+    /// <summary>
+    /// Writes one reply within <see cref="ConnectionLimits.SendTimeout"/>, or <paramref name="lifetimeLeft"/> if shorter
+    /// (R5-001). False when it timed out: the caller closes the connection. <b>Verify on a real host</b> how much an
+    /// AF_HYPERV socket buffers and that a blocked send honours cancellation.
+    /// </summary>
+    private async Task<bool> SendAsync(Stream stream, AgentResponse response, CallerContext caller, TimeSpan lifetimeLeft, CancellationToken cancellationToken)
     {
-        using var timer = new CancellationTokenSource(limits.IdleTimeout, timeProvider);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
-        await NdjsonLineWriter.WriteLineAsync(stream, ProtocolCodec.Encode(response), timeout.Token).ConfigureAwait(false);
+        var limit = lifetimeLeft < limits.SendTimeout ? lifetimeLeft : limits.SendTimeout;
+        if (limit > TimeSpan.Zero)
+        {
+            using var timer = new CancellationTokenSource(limit, timeProvider);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+            try
+            {
+                await NdjsonLineWriter.WriteLineAsync(stream, ProtocolCodec.Encode(response), timeout.Token).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+
+        logger.LogDebug("Connection from VM {VmId} didn't take its reply within {Timeout}; closing", caller.VmId, limit);
+        return false;
     }
 
     private static bool IsFailure(AgentResponse response, bool everAuthorised) =>
