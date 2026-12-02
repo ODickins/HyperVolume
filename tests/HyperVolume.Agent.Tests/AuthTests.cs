@@ -132,6 +132,37 @@ public sealed class PoolKeyFileTests : IDisposable
     }
 
     [Fact]
+    public void ExistingKeyFile_HasItsAclCheckedOnFirstLoad_AndAgainWhenItChanges_LoggedOncePerVersion()
+    {
+        // AUTH-006: a key file the agent didn't create (or whose ACL changed later) was never checked.
+        var poolPath = _f.PoolPath(AuthTestFixture.Pool("team-a"));
+        Directory.CreateDirectory(poolPath);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
+        _f.Acl.Result = new PoolKeyAclTooOpen(["BUILTIN\\Users"]);
+
+        Assert.IsType<PoolKeyFound>(_f.Keys.Get(poolPath, "team-a").Value);
+        Assert.IsType<PoolKeyFound>(_f.Keys.Get(poolPath, "team-a").Value);
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("BUILTIN\\Users", StringComparison.Ordinal));
+
+        PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero);
+        File.SetLastWriteTimeUtc(PoolKeyFiles.PathFor(poolPath), DateTime.UtcNow.AddSeconds(5));
+        Assert.IsType<PoolKeyFound>(_f.Keys.Get(poolPath, "team-a").Value);
+
+        Assert.Equal(2, _f.KeyLog.Entries.Count(e => e.Level == LogLevel.Error));
+    }
+
+    [Fact]
+    public void NewKeyFile_IsCheckedOnce_NotAgainOnItsFirstRequest()
+    {
+        var pool = AuthTestFixture.Pool("team-a");
+        var ready = Assert.IsType<PoolFolderReady>(_f.Folders.Ensure(pool).Value);
+
+        Assert.IsType<PoolKeyFound>(_f.Keys.Get(ready.Path, pool.Name).Value);
+
+        Assert.Single(_f.Acl.Checked);
+    }
+
+    [Fact]
     public void ReservedFiles_AreExplicit()
     {
         Assert.True(VolumeFiles.IsReservedFile("_pool.json"));

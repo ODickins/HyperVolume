@@ -164,6 +164,18 @@ public sealed class AuthCommandTests : IDisposable
         Assert.All(keys, k => Assert.DoesNotContain(k, run.Output, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void List_ReportsEachKeyFilesAcl()
+    {
+        Auth("init");
+        _acl.Result = new PoolKeyAclTooOpen(["BUILTIN\\Users"]);
+
+        var run = Auth("list");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        Assert.Contains("ACL TOO OPEN: BUILTIN\\Users", run.Output, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("init")]
     [InlineData("show-key")]
@@ -268,5 +280,25 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
         new FileInfo(path).SetAccessControl(security);
 
         Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(verifier.Verify(path).Value).Principals);
+    }
+
+    [Theory]
+    [InlineData(FileSystemRights.WriteData)]
+    [InlineData(FileSystemRights.AppendData)]
+    [InlineData(FileSystemRights.ChangePermissions)]
+    [InlineData(FileSystemRights.TakeOwnership)]
+    [InlineData(FileSystemRights.Delete)]
+    public void KeyFile_WritableOrRepermissionableByOthers_IsReported_EvenWithoutRead(FileSystemRights rights)
+    {
+        // AUTH-006: write access lets a local user replace the key with one it knows; WRITE_DAC/WRITE_OWNER let it grant itself read.
+        var pool = _temp.Combine("pool");
+        new RestrictedPoolFolderCreator().Create(pool);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        var path = PoolKeyFiles.PathFor(pool);
+        var security = new FileInfo(path).GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), rights, AccessControlType.Allow));
+        new FileInfo(path).SetAccessControl(security);
+
+        Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(new WindowsPoolKeyAclVerifier().Verify(path).Value).Principals);
     }
 }

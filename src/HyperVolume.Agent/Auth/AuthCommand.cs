@@ -217,10 +217,12 @@ public static class AuthCommand
 
         foreach (var pool in pools)
         {
-            var status = PoolKeyFiles.Read(VolumeFiles.PoolPath(root, pool)).Value switch
+            var poolPath = VolumeFiles.PoolPath(root, pool);
+            var status = PoolKeyFiles.Read(poolPath).Value switch
             {
                 PoolKeyFound { Key: var key } => $"key created {Format(key.AuthKeyCreatedUtc)}; "
-                    + (key.PreviousInGrace(now) ? $"previous key in grace until {Format(key.PreviousAuthKeyExpiresUtc!.Value)}" : "no previous key in grace"),
+                    + (key.PreviousInGrace(now) ? $"previous key in grace until {Format(key.PreviousAuthKeyExpiresUtc!.Value)}" : "no previous key in grace")
+                    + "; " + DescribeAcl(PoolKeyFiles.PathFor(poolPath), context),
                 PoolKeyMissing => "no key (created on first use, or run 'auth init')",
                 PoolKeyUnreadable unreadable => $"UNREADABLE: {unreadable.Reason}",
                 PoolKeyBusy busy => $"busy: {busy.Reason}",
@@ -232,14 +234,22 @@ public static class AuthCommand
         return ExitSuccess;
     }
 
+    private static string DescribeAcl(string path, AuthCommandContext context) => context.Acl.Verify(path).Value switch
+    {
+        PoolKeyAclRestricted => "ACL ok",
+        PoolKeyAclTooOpen open => $"ACL TOO OPEN: {string.Join(", ", open.Principals)}",
+        PoolKeyAclUnknown unknown => $"ACL unknown: {unknown.Reason}",
+        _ => "ACL unknown",
+    };
+
     private static void CheckAcl(string path, string pool, AuthCommandContext context)
     {
         switch (context.Acl.Verify(path).Value)
         {
             case PoolKeyAclTooOpen open:
-                context.Log.Error("The key file {Path} of pool {Pool} is readable by {Principals}; only SYSTEM and Administrators should be able to read it.",
+                context.Log.Error("The key file {Path} of pool {Pool} is accessible by {Principals}; only SYSTEM and Administrators should be able to read, change or own it.",
                     path, pool, string.Join(", ", open.Principals));
-                context.Error.WriteLine($"WARNING: {path} is readable by {string.Join(", ", open.Principals)}. Restrict the pool folder to SYSTEM and Administrators, then rotate the key.");
+                context.Error.WriteLine($"WARNING: {path} is accessible by {string.Join(", ", open.Principals)}. Restrict the pool folder and the file to SYSTEM and Administrators, then rotate the key.");
                 break;
             case PoolKeyAclUnknown unknown:
                 context.Error.WriteLine($"Could not check the ACL of {path}: {unknown.Reason}");
@@ -341,6 +351,6 @@ public static class AuthCommand
         writer.WriteLine("  HyperVolume.Agent.exe auth show-key [--pool <name>]             Print the pool's key and a kubectl example.");
         writer.WriteLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}]");
         writer.WriteLine("                                                                  New key; the old one is accepted for the grace period.");
-        writer.WriteLine("  HyperVolume.Agent.exe auth list                                 Pools, key creation times and grace periods (never keys).");
+        writer.WriteLine("  HyperVolume.Agent.exe auth list                                 Pools, key creation, grace periods, ACL check (never keys).");
     }
 }

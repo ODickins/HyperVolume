@@ -189,7 +189,7 @@ The old key keeps working for the grace period (default 60 minutes) so you can u
 ### Listing pools
 
 ```powershell
-HyperVolume.Agent.exe auth list   # every pool folder, when its key was created, and whether a previous key is still in its grace period
+HyperVolume.Agent.exe auth list   # every pool folder, when its key was created, whether a previous key is still in its grace period, and whether the key file's ACL is too open
 ```
 
 It never prints keys. Every `auth` command needs an elevated prompt and an available VHDX root.
