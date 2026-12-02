@@ -51,6 +51,9 @@ public sealed record ConnectionLimits(TimeSpan IdleTimeout, int MaxMessageBytes,
 /// </summary>
 public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLimits limits, TimeProvider timeProvider, ILogger<ConnectionSession> logger)
 {
+    /// <summary>R5-003: a guest can make connections fail as fast as it can connect; log that once a minute per VM.</summary>
+    private readonly VmLogThrottle _failureLog = new(timeProvider);
+
     public Task RunAsync(Stream stream, CallerContext caller, CancellationToken cancellationToken) =>
         RunAsync(stream, caller, connection: null, cancellationToken);
 
@@ -198,7 +201,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or OperationCanceledException)
         {
-            logger.LogWarning(ex, "Connection from VM {VmId} failed", caller.VmId);
+            LogFailure(logger, _failureLog, caller.VmId, ex);
         }
         finally
         {
@@ -230,6 +233,21 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
 
         logger.LogDebug("Connection from VM {VmId} didn't take its reply within {Timeout}; closing", caller.VmId, limit);
         return false;
+    }
+
+    /// <summary>
+    /// A connection that failed (reset, I/O error): Warning at most once a minute per VM with a suppressed count, without
+    /// the stack trace; every one at Debug with it (R5-003). Shared with the listener's own per-connection catch.
+    /// </summary>
+    internal static void LogFailure(ILogger logger, VmLogThrottle throttle, Guid vmId, Exception ex)
+    {
+        logger.LogDebug(ex, "Connection from VM {VmId} failed", vmId);
+        if (throttle.ShouldLog(vmId, out var suppressed))
+        {
+            logger.LogWarning(
+                "Connection from VM {VmId} failed: {Error}. {Suppressed} similar failure(s) for this VM were not logged.",
+                vmId, $"{ex.GetType().Name}: {ex.Message}", suppressed);
+        }
     }
 
     private static bool IsFailure(AgentResponse response, bool everAuthorised) =>

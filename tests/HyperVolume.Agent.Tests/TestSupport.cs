@@ -417,7 +417,7 @@ public static class TestPools
         new(Opt.Of(pools ?? new PoolsOptions()), Opt.Of(reconciler ?? new ReconcilerOptions()));
 }
 
-public sealed record LogEntry(LogLevel Level, string Message);
+public sealed record LogEntry(LogLevel Level, string Message, Exception? Exception = null);
 
 /// <summary>Captures log output for assertions.</summary>
 public sealed class ListLogger<T> : ILogger<T>
@@ -444,7 +444,7 @@ public sealed class ListLogger<T> : ILogger<T>
     {
         lock (_entries)
         {
-            _entries.Add(new LogEntry(logLevel, formatter(state, exception)));
+            _entries.Add(new LogEntry(logLevel, formatter(state, exception), exception));
         }
     }
 }

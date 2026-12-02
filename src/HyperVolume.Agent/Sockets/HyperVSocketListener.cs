@@ -60,6 +60,7 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
     private readonly ConcurrentDictionary<long, Task> _connections = new();
     private readonly VmLogThrottle _unrecognisedLog = new(TimeProvider.System);
     private readonly VmLogThrottle _acceptFailureLog = new(TimeProvider.System);
+    private readonly VmLogThrottle _connectionFailureLog = new(TimeProvider.System);
     private long _nextConnectionId;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -226,7 +227,8 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Connection {ConnectionId} failed", id);
+                // R5-003: throttled per VM like every other per-connection event.
+                ConnectionSession.LogFailure(logger, _connectionFailureLog, vmId, ex);
             }
             finally
             {

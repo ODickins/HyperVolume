@@ -775,6 +775,73 @@ public sealed class ListenerConnectionTrackingTests : IDisposable
         Assert.Contains(_f.ListenerLog.Entries, e => e.Message.Contains("the listener carries on", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task ConnectResetChurn_LogsAtMostOneWarningPerMinutePerVm()
+    {
+        // R5-003: every connection that died with an I/O error logged a Warning with a stack trace, at whatever rate a
+        // guest could connect and reset.
+        var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
+        var (listener, _) = _f.Listener();
+        for (var i = 0; i < 200; i++)
+        {
+            listener.Accept(new ResettingClient(vm), CancellationToken.None);
+            await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        var warning = Assert.Single(_f.SessionLog.Entries, e => e.Level >= LogLevel.Warning);
+        Assert.Contains("connection reset by peer", warning.Message, StringComparison.Ordinal);
+        Assert.Null(warning.Exception);                                                  // no stack trace above Debug
+        Assert.Equal(200, _f.SessionLog.Entries.Count(e => e.Level == LogLevel.Debug && e.Exception is IOException));
+        Assert.DoesNotContain(_f.ListenerLog.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task AFailureOutsideTheSession_IsThrottledPerVm_Too()
+    {
+        // R5-003: the listener's own catch around a connection (here: its stream can't be opened) logged every one.
+        var vm = Guid.NewGuid();
+        var (listener, _) = _f.Listener();
+        for (var i = 0; i < 50; i++)
+        {
+            listener.Accept(new ResettingClient(vm, failOpen: true), CancellationToken.None);
+            await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        var warning = Assert.Single(_f.ListenerLog.Entries, e => e.Level >= LogLevel.Warning);
+        Assert.Null(warning.Exception);
+        Assert.Contains(vm.ToString(), warning.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A guest that connects and resets at once: every read fails (or the stream can't even be opened).</summary>
+    private sealed class ResettingClient(Guid vmId, bool failOpen = false) : IAcceptedClient
+    {
+        public Guid? RemoteVmId => vmId;
+
+        public Stream OpenStream() => failOpen ? throw new IOException("connection reset by peer (test)") : new ResettingStream();
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class ResettingStream : Stream
+        {
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+                ValueTask.FromException<int>(new IOException("connection reset by peer"));
+
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+        }
+    }
+
     private sealed class BrokenEndpointClient : IAcceptedClient
     {
         public bool Disposed { get; private set; }
