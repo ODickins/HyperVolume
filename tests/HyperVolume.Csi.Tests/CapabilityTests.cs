@@ -1,0 +1,98 @@
+extern alias driver;
+
+using driver::HyperVolume.Csi.Configuration;
+using driver::HyperVolume.Csi.Services;
+using System.Xml.Linq;
+using V1 = driver::Csi.V1;
+
+namespace HyperVolume.Csi.Tests;
+
+/// <summary>Design §4 (M1): advertise only what is implemented.</summary>
+public sealed class CapabilityTests
+{
+    [Fact]
+    public void PluginInfo_IsTheDriverName_AndTheProductVersion()
+    {
+        var version = XDocument.Load(Path.Combine(Repo.Root().FullName, "Directory.Build.props"))
+            .Descendants("Version").Single().Value;
+
+        Assert.Equal("csi.hypervolume.io", PluginInfo.Name);
+        Assert.Equal(version, PluginInfo.VendorVersion);
+    }
+
+    [Fact]
+    public async Task Identity_AnswersFromTheMode()
+    {
+        var node = new IdentityService(Options.Load("--mode", "resizer") with { Mode = CsiMode.Node });
+        var resizer = new IdentityService(Options.Load("--mode", "resizer"));
+
+        var info = await node.GetPluginInfo(new V1.GetPluginInfoRequest(), null!);
+        Assert.Equal(PluginInfo.Name, info.Name);
+        Assert.Equal(PluginInfo.VendorVersion, info.VendorVersion);
+        Assert.True((await resizer.Probe(new V1.ProbeRequest(), null!)).Ready);
+        Assert.Equal(Capabilities.Plugin(CsiMode.Node), await node.GetPluginCapabilities(new V1.GetPluginCapabilitiesRequest(), null!));
+        Assert.Equal(Capabilities.Plugin(CsiMode.Resizer), await resizer.GetPluginCapabilities(new V1.GetPluginCapabilitiesRequest(), null!));
+    }
+
+    [Fact]
+    public void NodeMode_Plugin_IsControllerServiceAndAccessibilityConstraints()
+    {
+        var capabilities = Capabilities.Plugin(CsiMode.Node).Capabilities;
+
+        Assert.Equal(
+            [V1.PluginCapability.Types.Service.Types.Type.ControllerService, V1.PluginCapability.Types.Service.Types.Type.VolumeAccessibilityConstraints],
+            capabilities.Select(c => c.Service.Type));
+    }
+
+    [Fact]
+    public void ResizerMode_Plugin_IsControllerServiceAndOnlineExpansion()
+    {
+        var capabilities = Capabilities.Plugin(CsiMode.Resizer).Capabilities;
+
+        Assert.Equal(2, capabilities.Count);
+        Assert.Equal(V1.PluginCapability.Types.Service.Types.Type.ControllerService, capabilities[0].Service.Type);
+        Assert.Equal(V1.PluginCapability.Types.VolumeExpansion.Types.Type.Online, capabilities[1].VolumeExpansion.Type);
+    }
+
+    [Fact]
+    public async Task NodeMode_Controller_IsCreateDeleteAndSingleNodeMultiWriter()
+    {
+        var response = await new ControllerService().ControllerGetCapabilities(new V1.ControllerGetCapabilitiesRequest(), null!);
+
+        Assert.Equal(
+            [V1.ControllerServiceCapability.Types.RPC.Types.Type.CreateDeleteVolume, V1.ControllerServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],
+            response.Capabilities.Select(c => c.Rpc.Type));
+    }
+
+    [Fact]
+    public async Task NodeMode_Node_IsStageUnstageAndSingleNodeMultiWriter()
+    {
+        var response = await new NodeService().NodeGetCapabilities(new V1.NodeGetCapabilitiesRequest(), null!);
+
+        Assert.Equal(
+            [V1.NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume, V1.NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],
+            response.Capabilities.Select(c => c.Rpc.Type));
+    }
+
+    [Fact]
+    public async Task ResizerMode_Controller_IsEmpty()
+    {
+        var response = await new ResizerControllerService().ControllerGetCapabilities(new V1.ControllerGetCapabilitiesRequest(), null!);
+
+        Assert.Empty(response.Capabilities);
+    }
+
+    [Fact]
+    public async Task ResizerMode_Node_IsExpandVolumeOnly()
+    {
+        var response = await new ResizerNodeService().NodeGetCapabilities(new V1.NodeGetCapabilitiesRequest(), null!);
+
+        Assert.Equal([V1.NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume], response.Capabilities.Select(c => c.Rpc.Type));
+    }
+
+    [Fact]
+    public void Capabilities_AreFreshMessagesEachCall()
+    {
+        Assert.NotSame(Capabilities.Node(CsiMode.Node), Capabilities.Node(CsiMode.Node));
+    }
+}

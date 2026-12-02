@@ -1,4 +1,3 @@
-var builder = Host.CreateApplicationBuilder(args);
+using HyperVolume.Csi.Hosting;
 
-var host = builder.Build();
-host.Run();
+return await CsiApp.RunAsync(args);

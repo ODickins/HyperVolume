@@ -1,0 +1,99 @@
+using Csi.V1;
+using Grpc.Core;
+
+namespace HyperVolume.Csi.Tests;
+
+/// <summary>The real host on a temporary Unix socket, called through a client generated from the same csi.proto.</summary>
+public sealed class EndToEndTests : IDisposable
+{
+    private readonly TempFolder _folder = new();
+
+    public void Dispose() => _folder.Dispose();
+
+    [Fact]
+    public async Task NodeMode_AnswersIdentityAndCapabilities()
+    {
+        await using var driver = await RunningDriver.StartAsync(_folder, "node");
+        var identity = new Identity.IdentityClient(driver.Channel);
+
+        var info = await identity.GetPluginInfoAsync(new GetPluginInfoRequest());
+        Assert.Equal("csi.hypervolume.io", info.Name);
+        Assert.Matches(@"^\d+\.\d+\.\d+", info.VendorVersion);
+        Assert.True((await identity.ProbeAsync(new ProbeRequest())).Ready);
+
+        var plugin = await identity.GetPluginCapabilitiesAsync(new GetPluginCapabilitiesRequest());
+        Assert.Equal(
+            [PluginCapability.Types.Service.Types.Type.ControllerService, PluginCapability.Types.Service.Types.Type.VolumeAccessibilityConstraints],
+            plugin.Capabilities.Select(c => c.Service.Type));
+
+        var controller = await new Controller.ControllerClient(driver.Channel).ControllerGetCapabilitiesAsync(new ControllerGetCapabilitiesRequest());
+        Assert.Equal(
+            [ControllerServiceCapability.Types.RPC.Types.Type.CreateDeleteVolume, ControllerServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],
+            controller.Capabilities.Select(c => c.Rpc.Type));
+
+        var node = await new Node.NodeClient(driver.Channel).NodeGetCapabilitiesAsync(new NodeGetCapabilitiesRequest());
+        Assert.Equal(
+            [NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume, NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],
+            node.Capabilities.Select(c => c.Rpc.Type));
+    }
+
+    [Fact]
+    public async Task ResizerMode_AnswersIdentityAndCapabilities()
+    {
+        await using var driver = await RunningDriver.StartAsync(_folder, "resizer");
+        var identity = new Identity.IdentityClient(driver.Channel);
+
+        Assert.Equal("csi.hypervolume.io", (await identity.GetPluginInfoAsync(new GetPluginInfoRequest())).Name);
+        Assert.True((await identity.ProbeAsync(new ProbeRequest())).Ready);
+
+        var plugin = (await identity.GetPluginCapabilitiesAsync(new GetPluginCapabilitiesRequest())).Capabilities;
+        Assert.Equal(2, plugin.Count);
+        Assert.Equal(PluginCapability.Types.Service.Types.Type.ControllerService, plugin[0].Service.Type);
+        Assert.Equal(PluginCapability.Types.VolumeExpansion.Types.Type.Online, plugin[1].VolumeExpansion.Type);
+
+        Assert.Empty((await new Controller.ControllerClient(driver.Channel).ControllerGetCapabilitiesAsync(new ControllerGetCapabilitiesRequest())).Capabilities);
+        Assert.Equal(
+            [NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume],
+            (await new Node.NodeClient(driver.Channel).NodeGetCapabilitiesAsync(new NodeGetCapabilitiesRequest())).Capabilities.Select(c => c.Rpc.Type));
+    }
+
+    [Fact]
+    public async Task ResizerMode_EveryOtherRpc_IsUnimplemented()
+    {
+        await using var driver = await RunningDriver.StartAsync(_folder, "resizer");
+        var node = new Node.NodeClient(driver.Channel);
+        var controller = new Controller.ControllerClient(driver.Channel);
+
+        await AssertUnimplemented(node.NodeStageVolumeAsync(new NodeStageVolumeRequest { VolumeId = "s/v", StagingTargetPath = "/staging" }).ResponseAsync);
+        await AssertUnimplemented(node.NodeExpandVolumeAsync(new NodeExpandVolumeRequest { VolumeId = "s/v", VolumePath = "/v" }).ResponseAsync);
+        await AssertUnimplemented(node.NodeGetInfoAsync(new NodeGetInfoRequest()).ResponseAsync);
+        await AssertUnimplemented(controller.CreateVolumeAsync(new CreateVolumeRequest { Name = "pvc-a" }).ResponseAsync);
+        await AssertUnimplemented(controller.ControllerExpandVolumeAsync(new ControllerExpandVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
+    }
+
+    [Fact]
+    public async Task NodeMode_RpcsOfLaterStages_AreUnimplementedForNow()
+    {
+        await using var driver = await RunningDriver.StartAsync(_folder, "node");
+
+        await AssertUnimplemented(new Node.NodeClient(driver.Channel).NodeStageVolumeAsync(new NodeStageVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
+        await AssertUnimplemented(new Controller.ControllerClient(driver.Channel).DeleteVolumeAsync(new DeleteVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
+    }
+
+    [Theory]
+    [InlineData("node")]
+    [InlineData("resizer")]
+    public async Task UnmappedServices_AreUnimplemented(string mode)
+    {
+        await using var driver = await RunningDriver.StartAsync(_folder, mode);
+
+        await AssertUnimplemented(new GroupController.GroupControllerClient(driver.Channel)
+            .GroupControllerGetCapabilitiesAsync(new GroupControllerGetCapabilitiesRequest()).ResponseAsync);
+    }
+
+    private static async Task AssertUnimplemented(Task call)
+    {
+        var error = await Assert.ThrowsAsync<RpcException>(() => call);
+        Assert.Equal(StatusCode.Unimplemented, error.StatusCode);
+    }
+}

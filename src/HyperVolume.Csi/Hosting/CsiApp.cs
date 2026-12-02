@@ -1,0 +1,112 @@
+using System.Collections;
+using HyperVolume.Csi.Configuration;
+using HyperVolume.Csi.Services;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+
+namespace HyperVolume.Csi.Hosting;
+
+/// <summary>Builds and runs the driver: one gRPC server on a Unix socket; the mode decides which services are mapped.</summary>
+public static class CsiApp
+{
+    /// <param name="configureLogging">Tests add a capturing provider here; production passes nothing.</param>
+    public static WebApplication Build(CsiOptions options, Action<ILoggingBuilder>? configureLogging = null)
+    {
+        // Empty builder: no appsettings.json, no ASPNETCORE_* variables, no default URLs. Settings come only from
+        // CsiOptionsLoader, and the only endpoint is the CSI socket.
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ApplicationName = typeof(CsiApp).Assembly.GetName().Name });
+
+        var binding = new UnixSocketBinding(options.SocketPath, UnixSocketTakeover.BindPathFor(options.SocketPath));
+        builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel =>
+        {
+            kestrel.AddServerHeader = false;
+            kestrel.ListenUnixSocket(binding.BindPath, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+
+        ConfigureLogging(builder.Logging, options.LogLevel);
+        configureLogging?.Invoke(builder.Logging);
+
+        builder.Services.Configure<HostOptions>(host => host.ShutdownTimeout = options.ShutdownTimeout);
+        builder.Services.AddSingleton(options);
+        builder.Services.AddSingleton(binding);
+        builder.Services.AddHostedService<UnixSocketPreparation>();
+        builder.Services.AddGrpc();
+
+        var app = builder.Build();
+        app.MapGrpcService<IdentityService>();
+        switch (options.Mode)
+        {
+            case CsiMode.Node:
+                app.MapGrpcService<ControllerService>();
+                app.MapGrpcService<NodeService>();
+                break;
+            case CsiMode.Resizer:
+                app.MapGrpcService<ResizerControllerService>();
+                app.MapGrpcService<ResizerNodeService>();
+                break;
+        }
+
+        return app;
+    }
+
+    /// <summary>Exit codes: 0 after a clean shutdown (SIGTERM), 1 for invalid settings or a failed start.</summary>
+    public static async Task<int> RunAsync(string[] args)
+    {
+        var environment = Environment.GetEnvironmentVariables()
+            .Cast<DictionaryEntry>()
+            .Select(e => KeyValuePair.Create((string)e.Key, (string?)e.Value));
+
+        var loaded = CsiOptionsLoader.Load(args, environment).Value;
+        if (loaded is CsiOptionsInvalid invalid)
+        {
+            foreach (var error in invalid.Errors)
+            {
+                await Console.Error.WriteLineAsync($"HyperVolume.Csi: {error}");
+            }
+
+            await Console.Error.WriteLineAsync(CsiOptionsLoader.Usage);
+            return 1;
+        }
+
+        var options = (CsiOptions)loaded!;
+
+        await using var app = Build(options);
+        var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("HyperVolume.Csi");
+        logger.LogInformation(
+            "HyperVolume CSI {Version} starting in {Mode} mode on {SocketPath}",
+            PluginInfo.VendorVersion, options.Mode, options.SocketPath);
+        if (options.KeyFileIgnored)
+        {
+            logger.LogWarning("--key-file is ignored in resizer mode (the resizer never talks to the agent)");
+        }
+
+        try
+        {
+            await app.RunAsync();
+            return 0;
+        }
+        catch (Exception e)
+        {
+            logger.LogCritical(e, "The CSI driver stopped: {Error}", e.Message);
+            return 1;
+        }
+    }
+
+    private static void ConfigureLogging(ILoggingBuilder logging, LogLevel level)
+    {
+        logging.AddJsonConsole(json =>
+        {
+            json.UseUtcTimestamp = true;
+            json.TimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffZ";
+            json.IncludeScopes = false;
+        });
+        logging.SetMinimumLevel(level);
+
+        // Framework categories stay quiet whatever --log-level says: gRPC and Kestrel debug output adds nothing about
+        // the driver, and nothing below Information may ever describe a request's contents.
+        logging.AddFilter("Grpc", Max(level, LogLevel.Information));
+        logging.AddFilter("Microsoft", Max(level, LogLevel.Warning));
+        logging.AddFilter("Microsoft.Hosting.Lifetime", Max(level, LogLevel.Information));
+    }
+
+    private static LogLevel Max(LogLevel a, LogLevel b) => a > b ? a : b;
+}

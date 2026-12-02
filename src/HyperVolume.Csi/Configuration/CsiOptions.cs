@@ -1,0 +1,39 @@
+using Microsoft.Extensions.Logging;
+
+namespace HyperVolume.Csi.Configuration;
+
+/// <summary>Validated driver settings. Built only by <see cref="CsiOptionsLoader"/>.</summary>
+public sealed record CsiOptions
+{
+    public const uint DefaultAgentPort = 54810;
+    public const string DefaultEndpoint = "unix:///csi/csi.sock";
+    public const string DefaultKubeletDir = "/var/lib/kubelet";
+    public static readonly TimeSpan DefaultShutdownTimeout = TimeSpan.FromSeconds(110);
+
+    public required CsiMode Mode { get; init; }
+
+    /// <summary>Absolute path of the Unix socket the gRPC server listens on.</summary>
+    public required string SocketPath { get; init; }
+
+    /// <summary>
+    /// Path of the mounted Secret's <c>authKey</c> file (node mode only; always null in resizer mode). Only the path is
+    /// held here: the key is read per request by later stages and never logged.
+    /// </summary>
+    public string? KeyFile { get; init; }
+
+    /// <summary>A key file was given in resizer mode and ignored (logged at startup).</summary>
+    public bool KeyFileIgnored { get; init; }
+
+    public LogLevel LogLevel { get; init; } = LogLevel.Information;
+
+    /// <summary>The agent's vsock port on the host (CID 2).</summary>
+    public uint AgentPort { get; init; } = DefaultAgentPort;
+
+    public string KubeletDir { get; init; } = DefaultKubeletDir;
+
+    /// <summary>The driver's own host directory (socket, locks). Defaults to <c>&lt;kubeletDir&gt;/plugins/csi.hypervolume.io</c>.</summary>
+    public required string PluginDir { get; init; }
+
+    /// <summary>How long SIGTERM waits for in-flight calls and detached operations (under the pod's 120 s grace period).</summary>
+    public TimeSpan ShutdownTimeout { get; init; } = DefaultShutdownTimeout;
+}
