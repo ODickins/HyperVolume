@@ -163,7 +163,7 @@ Each pool folder holds its key in `_pool.json` (`<VhdRoot>\_default\_pool.json` 
 
 ### Onboarding a cluster
 
-On any Hyper-V host that mounts the VHDX root, from an elevated prompt (`--pool` is optional; leave it out for the default pool):
+On any Hyper-V host that mounts the VHDX root, from an elevated prompt (`--pool` is optional; leave it out for the default pool: `--pool _default` and `--pool default` are refused):
 
 ```powershell
 HyperVolume.Agent.exe auth init --pool prod-k3s       # creates the pool folder and its key if missing (never replaces a key)

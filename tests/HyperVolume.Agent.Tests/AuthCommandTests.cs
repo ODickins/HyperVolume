@@ -66,10 +66,34 @@ public sealed class AuthCommandTests : IDisposable
     [Fact]
     public void Init_NormalisesThePoolName()
     {
-        Assert.Equal(AuthCommand.ExitSuccess, Auth("init", "--pool", "_Prod-K3s").ExitCode);
+        Assert.Equal(AuthCommand.ExitSuccess, Auth("init", "--pool", " Prod-K3s ").ExitCode);
 
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(PoolPath("prod-k3s")).Value);
         Assert.Equal(AuthCommand.ExitUsage, Auth("init", "--pool", "con").ExitCode);
+    }
+
+    [Theory]
+    [InlineData("init", "_default")]
+    [InlineData("init", "default")]
+    [InlineData("init", "DEFAULT")]
+    [InlineData("init", "__default")]
+    [InlineData("init", "_prod")]
+    [InlineData("show-key", "_default")]
+    [InlineData("rotate-key", "default", "--confirm")]
+    public void PoolValues_ThatWouldAddressTheOrdinaryPoolDefault_OrStartWithUnderscore_AreRefused(string verb, string pool, params string[] extra)
+    {
+        // AUTH-008: '--pool _default' silently addressed an ordinary pool 'default', not the default pool.
+        Auth("init");
+        var defaultKey = TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder));
+
+        var run = Auth([verb, "--pool", pool, .. extra]);
+
+        Assert.Equal(AuthCommand.ExitUsage, run.ExitCode);
+        Assert.Contains("omitting --pool", run.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(PoolPath("default")));
+        Assert.False(Directory.Exists(PoolPath("prod")));
+        Assert.DoesNotContain(defaultKey, run.Output, StringComparison.Ordinal);
+        Assert.Equal(defaultKey, TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder)));
     }
 
     [Fact]

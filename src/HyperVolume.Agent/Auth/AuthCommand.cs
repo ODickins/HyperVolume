@@ -26,7 +26,8 @@ public sealed record AuthCommandContext(
 /// <summary>
 /// <c>HyperVolume.Agent.exe auth init|show-key|rotate-key|list</c>: the per-pool keys in <c>&lt;pool folder&gt;\_pool.json</c>.
 /// <c>--pool &lt;name&gt;</c> is optional (omitted = the default pool, <c>_default</c>) and goes through pool name
-/// normalisation. Every verb needs elevation and an available VHDX root (from the local agent.json).
+/// normalisation; a value starting with <c>_</c> or normalising to <c>default</c> is refused (it would address an
+/// ordinary pool, not the default one). Every verb needs elevation and an available VHDX root (from the local agent.json).
 /// Exit 0 ok, 1 failure, 2 usage (including rotate-key without <c>--confirm</c>).
 /// </summary>
 public static class AuthCommand
@@ -41,6 +42,9 @@ public static class AuthCommand
     public const string ConfirmFlag = "--confirm";
     public const string GraceFlag = "--grace-minutes";
     public const string ForceFlag = "--force";
+
+    /// <summary>What <c>_default</c> (and <c>default</c>) normalise to: refused, see <see cref="Run"/>.</summary>
+    private const string DefaultPoolAlias = "default";
 
     public const int DefaultGraceMinutes = 60;
     public const int MaxGraceMinutes = 7 * 24 * 60;
@@ -88,6 +92,12 @@ public static class AuthCommand
         string pool;
         switch (options.Pool is null ? new ValidPoolName(PoolNames.DefaultFolder) : PoolNames.Normalise(options.Pool).Value)
         {
+            case ValidPoolName valid when options.Pool is not null && (options.Pool.Trim().StartsWith('_') || valid.Name == DefaultPoolAlias):
+                // '_default' is the default pool's folder, but as a pool name it normalises to the ordinary pool 'default':
+                // never let either spelling silently address a different pool than the admin meant.
+                error.WriteLine($"Refused: '{options.Pool}' would address the ordinary pool '{valid.Name}', not the default pool.");
+                error.WriteLine($"The default pool ({PoolNames.DefaultFolder}) is selected by omitting {PoolFlag}. Pool names can't start with '_' or be 'default'.");
+                return ExitUsage;
             case ValidPoolName valid:
                 pool = valid.Name;
                 break;
@@ -368,7 +378,7 @@ public static class AuthCommand
 
     private static void WriteUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage (--pool is optional; omitted = the default pool):");
+        writer.WriteLine("Usage (--pool is optional; omit it for the default pool, never '--pool _default'):");
         writer.WriteLine("  HyperVolume.Agent.exe auth init [--pool <name>]                 Create the pool folder and its key if missing.");
         writer.WriteLine("  HyperVolume.Agent.exe auth show-key [--pool <name>]             Print the pool's key and a kubectl example.");
         writer.WriteLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}] [{ForceFlag}]");
