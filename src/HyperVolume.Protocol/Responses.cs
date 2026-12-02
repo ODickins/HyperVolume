@@ -6,8 +6,32 @@ namespace HyperVolume.Protocol;
 /// A managed VHDX currently attached to the calling VM. <see cref="Name"/> is the CSI volume name (= PV name).
 /// <see cref="ControllerVmbusId"/> is the SCSI controller's VMBus device ID as the guest sees it
 /// (<c>/sys/bus/vmbus/devices/&lt;id&gt;</c>); null if the agent couldn't read it. In the guest, LUN = <see cref="ControllerLocation"/>.
+/// <see cref="Path"/> is the volume's <c>.vhdx</c>; <see cref="AttachedPath"/> is the file Hyper-V actually has attached, which
+/// differs (a checkpoint <c>.avhdx</c>) when <see cref="InCheckpointChain"/> is true.
 /// </summary>
-public sealed record AttachedDisk(string Pool, string Name, string Path, int ControllerNumber, int ControllerLocation, Guid? ControllerVmbusId);
+public sealed record AttachedDisk(
+    string Pool,
+    string Name,
+    string Path,
+    int ControllerNumber,
+    int ControllerLocation,
+    Guid? ControllerVmbusId,
+    string AttachedPath,
+    bool InCheckpointChain);
+
+/// <summary>Machine-readable handshake warnings.</summary>
+public enum HandshakeWarningCode
+{
+    /// <summary>The calling VM's checkpoint type isn't Disabled: a checkpoint (including a backup's) would chain its HyperVolume disks.</summary>
+    [JsonStringEnumMemberName("checkpointsEnabled")]
+    CheckpointsEnabled,
+
+    /// <summary>The calling VM has checkpoints now; attaching is refused until they are merged or deleted.</summary>
+    [JsonStringEnumMemberName("hasCheckpoints")]
+    HasCheckpoints,
+}
+
+public sealed record HandshakeWarning(HandshakeWarningCode Code, string Message);
 
 /// <summary>
 /// The pool the calling VM belongs to. <see cref="Name"/> is the pool's folder name under the VHDX root
@@ -54,6 +78,24 @@ public sealed record HandshakeResponse
 
     /// <summary>Managed disks attached to the calling VM, as of the agent's latest inventory.</summary>
     public required IReadOnlyList<AttachedDisk> AttachedDisks { get; init; }
+
+    /// <summary>SCSI controllers on the calling VM (the agent never adds one). Null while not ready.</summary>
+    public int? ScsiControllerCount { get; init; }
+
+    /// <summary>Free locations across those controllers (any device, DVD drives included, takes one). Null while not ready.</summary>
+    public int? ScsiFreeSlots { get; init; }
+
+    /// <summary>HyperVolume disks attached to the calling VM. Null while not ready.</summary>
+    public int? ManagedAttachedCount { get; init; }
+
+    /// <summary>
+    /// <see cref="ManagedAttachedCount"/> + <see cref="ScsiFreeSlots"/>: how many HyperVolume disks this VM can hold
+    /// (future CSI <c>NodeGetInfo.max_volumes_per_node</c>). Null while not ready.
+    /// </summary>
+    public int? MaxManagedVolumes { get; init; }
+
+    /// <summary>Conditions the node plugin should surface (checkpoints). Empty when there are none or while not ready.</summary>
+    public IReadOnlyList<HandshakeWarning> Warnings { get; init; } = [];
 }
 
 /// <summary>Why a VM may not use the agent.</summary>
@@ -127,4 +169,6 @@ public union AgentResponse(
     VolumeAttachedResponse,
     VolumeDetachedResponse,
     VolumeDeletedResponse,
+    CapacityResponse,
+    VolumeListResponse,
     ErrorResponse);

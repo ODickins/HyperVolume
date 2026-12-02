@@ -21,8 +21,48 @@ public sealed record DiskWmiReference(string DiskSettingInstanceId, string Drive
 /// </param>
 public sealed record AttachedVirtualDisk(string Path, int ControllerNumber, int ControllerLocation, DiskWmiReference Reference, Guid? ControllerVmbusId = null);
 
+/// <summary>
+/// SCSI occupancy of a VM: <paramref name="UsedSlots"/> counts every device on its SCSI controllers (disks with or
+/// without media, DVD drives, anything), so <see cref="FreeSlots"/> is what attach can still use.
+/// </summary>
+public sealed record ScsiSlotUsage(int ControllerCount, int UsedSlots)
+{
+    public const int LocationsPerController = 64;
+
+    public int FreeSlots => Math.Max(0, (ControllerCount * LocationsPerController) - UsedSlots);
+}
+
+/// <summary>The VM's configured checkpoint type (<c>Msvm_VirtualSystemSettingData.UserSnapshotType</c>).</summary>
+public enum CheckpointType
+{
+    Unknown,
+    Disabled,
+    Production,
+    ProductionOnly,
+    Standard,
+}
+
+/// <summary>
+/// <paramref name="Count"/> = checkpoints the VM has right now, of any kind (standard, production, and the recovery
+/// checkpoints backup software takes). <paramref name="Type"/> = what new checkpoints would be.
+/// </summary>
+public sealed record VmCheckpoints(int Count, CheckpointType Type)
+{
+    public static readonly VmCheckpoints None = new(0, CheckpointType.Disabled);
+}
+
 /// <param name="Notes">The VM's Notes (<c>Msvm_VirtualSystemSettingData.Notes</c>, lines joined with <c>\n</c>), or null.</param>
-public sealed record VirtualMachine(Guid Id, string Name, VmState State, ushort EnabledState, IReadOnlyList<AttachedVirtualDisk> Disks, string? Notes = null)
+/// <param name="Scsi">SCSI slot usage; null if unknown.</param>
+/// <param name="Checkpoints">Checkpoint count and configured type; null if unknown.</param>
+public sealed record VirtualMachine(
+    Guid Id,
+    string Name,
+    VmState State,
+    ushort EnabledState,
+    IReadOnlyList<AttachedVirtualDisk> Disks,
+    string? Notes = null,
+    ScsiSlotUsage? Scsi = null,
+    VmCheckpoints? Checkpoints = null)
 {
     public bool IsOff => State == VmState.Off;
 }
@@ -42,12 +82,32 @@ public union DiskRemovalResult(DiskRemoved, HyperVError);
 
 public union VirtualDiskSizeResult(VirtualDiskSize, HyperVError);
 
+/// <summary><c>Msvm_VirtualHardDiskSettingData.Type</c>: 2 fixed, 3 dynamic, 4 differencing.</summary>
+public enum VirtualDiskType
+{
+    Unknown,
+    Fixed,
+    Dynamic,
+    Differencing,
+}
+
+/// <param name="ParentPath">The parent of a differencing disk; null otherwise.</param>
+public sealed record VirtualDiskInfo(string Path, VirtualDiskType Type, string? ParentPath, long VirtualSizeBytes)
+{
+    public bool IsDifferencing => Type == VirtualDiskType.Differencing && !string.IsNullOrWhiteSpace(ParentPath);
+}
+
+public union VirtualDiskInfoResult(VirtualDiskInfo, HyperVError);
+
 public sealed record VirtualDiskCreated(string Path, long VirtualSizeBytes);
 
 public union DiskCreateResult(VirtualDiskCreated, HyperVError);
 
-/// <summary>Every location (0..63) on every SCSI controller of the VM is taken (disks, DVD drives, empty drives).</summary>
-public sealed record NoFreeScsiSlot(int ControllerCount);
+/// <summary>
+/// Every location (0..63) on every SCSI controller of the VM is taken (disks, DVD drives, empty drives).
+/// <paramref name="AttachedCount"/> is the number of devices on those controllers. The agent never adds a controller.
+/// </summary>
+public sealed record NoFreeScsiSlot(int ControllerCount, int AttachedCount);
 
 public union DiskAttachResult(AttachedVirtualDisk, NoFreeScsiSlot, HyperVError);
 
@@ -61,11 +121,17 @@ public interface IHyperVHost
     /// <summary>Every realized VM on this host (planned VMs from an incoming live migration are excluded), with SCSI disks.</summary>
     Task<VirtualMachineQueryResult> GetVirtualMachinesAsync(CancellationToken cancellationToken);
 
-    /// <summary>Removes the disk and its synthetic drive from the VM. Never deletes the VHDX file.</summary>
+    /// <summary>
+    /// Removes the disk and its synthetic drive from the VM. Never deletes the VHDX file. Refuses a checkpoint
+    /// differencing disk (<c>.avhdx</c>/<c>.avhd</c>): removing it would lose the data written since the checkpoint.
+    /// </summary>
     Task<DiskRemovalResult> RemoveDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken);
 
     /// <summary>Virtual size of a VHDX file (works whether or not it is attached). Read-only.</summary>
     Task<VirtualDiskSizeResult> GetVirtualDiskSizeAsync(string path, CancellationToken cancellationToken);
+
+    /// <summary>Type, parent (differencing disks) and virtual size of a VHD/VHDX/AVHDX file. Read-only.</summary>
+    Task<VirtualDiskInfoResult> GetVirtualDiskInfoAsync(string path, CancellationToken cancellationToken);
 
     /// <summary>Creates a new dynamic VHDX (1 MiB blocks, 512/4096 sectors). Fails if the file exists.</summary>
     Task<DiskCreateResult> CreateVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken);

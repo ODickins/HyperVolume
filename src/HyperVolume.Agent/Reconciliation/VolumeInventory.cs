@@ -40,8 +40,14 @@ public sealed record LeaseSnapshot(LeaseStatus Status, Guid? OwnerVmId, string? 
     };
 }
 
-/// <summary>A managed disk attached to a VM on this host.</summary>
-public sealed record VolumeAttachment(Guid VmId, string VmName, VmState VmState, string Path, int ControllerNumber, int ControllerLocation, Guid? ControllerVmbusId);
+/// <summary>
+/// A managed disk attached to a VM on this host. <see cref="Path"/> is the file Hyper-V has attached: the volume's <c>.vhdx</c>,
+/// or a checkpoint <c>.avhdx</c> when <see cref="Chain"/> is set (attached file first, the volume's <c>.vhdx</c> last).
+/// </summary>
+public sealed record VolumeAttachment(Guid VmId, string VmName, VmState VmState, string Path, int ControllerNumber, int ControllerLocation, Guid? ControllerVmbusId, IReadOnlyList<string>? Chain = null)
+{
+    public bool InCheckpointChain => Chain is not null;
+}
 
 /// <param name="FileSizeBytes">Actual size of the VHDX file; null if there is no file.</param>
 /// <param name="VirtualSizeBytes">Virtual (maximum) size; null if there is no file or it couldn't be read.</param>
@@ -53,9 +59,16 @@ public sealed record VolumeSnapshot(
     long? FileSizeBytes,
     long? VirtualSizeBytes,
     IReadOnlyList<VolumeAttachment> Attachments,
-    LeaseSnapshot Lease)
+    LeaseSnapshot Lease,
+    IReadOnlyList<string>? CheckpointChildren = null)
 {
     public VolumeKey Key => new(Pool, Name);
+
+    /// <summary>Checkpoint <c>.avhdx</c> files in the pool folder that descend from this volume.</summary>
+    public IReadOnlyList<string> Children => CheckpointChildren ?? [];
+
+    /// <summary>Attached through a checkpoint chain, or has checkpoint children: refuse anything that would break the chain.</summary>
+    public bool InCheckpointChain => Children.Count > 0 || Attachments.Any(a => a.InCheckpointChain);
 }
 
 /// <summary>Totals for one pool folder. <see cref="UnknownVirtualSizes"/> counts disks whose virtual size couldn't be read.</summary>
@@ -65,7 +78,9 @@ public sealed record PoolUsage(string Pool, int VolumeCount, long VirtualBytes, 
 }
 
 /// <summary>A VM on this host and the pool it was assigned to this cycle.</summary>
-public sealed record VmSnapshot(Guid VmId, string VmName, VmState State, PoolAssignment Assignment);
+/// <param name="Scsi">SCSI slot usage from the same listing; null if Hyper-V didn't report it.</param>
+/// <param name="Checkpoints">Checkpoint count and configured type; null if Hyper-V didn't report them.</param>
+public sealed record VmSnapshot(Guid VmId, string VmName, VmState State, PoolAssignment Assignment, ScsiSlotUsage? Scsi = null, VmCheckpoints? Checkpoints = null);
 
 /// <summary>What the reconciler found at the end of one cycle. Immutable.</summary>
 public sealed record VolumeInventorySnapshot(

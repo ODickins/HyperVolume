@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Leases;
@@ -31,9 +32,16 @@ public sealed class VolumeReconciler(
     private readonly RepeatSuppressor _repeats = new();
     private readonly VmNamePatterns _allowedVms = new(options.EffectiveAllowedVmNamePatterns);
     private readonly VirtualDiskSizeCache _sizes = new(hyperV);
+    private readonly CheckpointInspector _checkpoints = new(hyperV);
+    private readonly TimedSuppressor _chainErrors = new(timeProvider, ChainErrorInterval);
+    private HashSet<VolumeKey> _chained = [];
     private bool _paused;
 
-    private sealed record Attachment(VirtualMachine Vm, AttachedVirtualDisk Disk);
+    /// <summary>Errors about a chained volume that needs a human repeat at most this often.</summary>
+    public static readonly TimeSpan ChainErrorInterval = TimeSpan.FromMinutes(10);
+
+    /// <param name="Chain">Set when the VM has the volume through a checkpoint chain (attached file first, the volume's <c>.vhdx</c> last).</param>
+    private sealed record Attachment(VirtualMachine Vm, AttachedVirtualDisk Disk, IReadOnlyList<string>? Chain = null);
 
     private sealed record RootScan(HashSet<string> PoolFolders, Dictionary<VolumeKey, FileInfo> Disks, HashSet<VolumeKey> Leases);
 
@@ -45,7 +53,11 @@ public sealed class VolumeReconciler(
         bool HasLeaseFile,
         IReadOnlyList<Attachment> Attachments,
         IReadOnlyDictionary<Guid, VirtualMachine> LocalVms,
-        IReadOnlyDictionary<Guid, VmSnapshot> VmPools);
+        IReadOnlyDictionary<Guid, VmSnapshot> VmPools,
+        IReadOnlyList<string> Children)
+    {
+        public bool InCheckpointChain => Children.Count > 0 || Attachments.Any(a => a.Chain is not null);
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -167,28 +179,32 @@ public sealed class VolumeReconciler(
         var vmPools = vmList.Machines.ToDictionary(vm => vm.Id, vm => AssignPool(vm));
         EnsurePoolFolders(vmPools.Values, scan);
 
+        // Managed disks attached to local VMs: directly (<name>.vhdx) or through a checkpoint chain (.avhdx → … → <name>.vhdx).
         var attachments = new Dictionary<VolumeKey, List<Attachment>>();
         foreach (var vm in vmList.Machines)
         {
             foreach (var disk in vm.Disks)
             {
-                if (VolumeFiles.TryGetManagedVolume(root, disk.Path, out var key))
+                if ((await _checkpoints.BindAsync(root, disk, cancellationToken).ConfigureAwait(false)).Value is ManagedDisk managed)
                 {
-                    if (!attachments.TryGetValue(key, out var list))
+                    if (!attachments.TryGetValue(managed.Key, out var list))
                     {
-                        attachments[key] = list = [];
+                        attachments[managed.Key] = list = [];
                     }
 
-                    list.Add(new Attachment(vm, disk));
+                    list.Add(new Attachment(vm, disk, managed.Chain));
                 }
             }
         }
 
+        WarnAboutCheckpointSettings(vmList.Machines, attachments);
+        var children = await FindCheckpointChildrenAsync(root, scan, cancellationToken).ConfigureAwait(false);
         var virtualSizes = await ReadVirtualSizesAsync(scan, cancellationToken).ConfigureAwait(false);
 
         // 4-6. Each volume independently, under its in-process lock.
-        var keys = scan.Disks.Keys.Concat(scan.Leases).Concat(attachments.Keys).Distinct().Order().ToList();
+        var keys = scan.Disks.Keys.Concat(scan.Leases).Concat(attachments.Keys).Concat(children.Keys).Distinct().Order().ToList();
         var snapshots = new List<VolumeSnapshot>(keys.Count);
+        var chainedNow = new HashSet<VolumeKey>();
         foreach (var key in keys)
         {
             var context = new VolumeContext(
@@ -199,7 +215,14 @@ public sealed class VolumeReconciler(
                 scan.Leases.Contains(key),
                 attachments.TryGetValue(key, out var attached) ? attached : [],
                 localVms,
-                vmPools);
+                vmPools,
+                children.TryGetValue(key, out var childFiles) ? childFiles : []);
+            if (context.InCheckpointChain)
+            {
+                chainedNow.Add(key);
+            }
+
+            ReportChainTransition(context);
             try
             {
                 using (await volumeLocks.AcquireAsync(key, cancellationToken).ConfigureAwait(false))
@@ -222,6 +245,15 @@ public sealed class VolumeReconciler(
                 snapshots.Add(Snapshot(context, new LeaseContended(ex.Message)));
             }
         }
+
+        // Chains that cleared: their volumes are back to normal (the Information line was logged above).
+        _chained = chainedNow;
+        _checkpoints.Chains.Retain(attachments.Values.SelectMany(list => list)
+            .SelectMany(a => a.Chain ?? [])
+            .Concat(children.Values.SelectMany(files => files))
+            .Concat(scan.Disks.Values.Select(f => f.FullName))
+            .Select(p => VolumeFiles.NormalisePath(p) ?? p)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase));
 
         // 7. Publish what we found, with per-pool totals.
         var usage = scan.PoolFolders.ToDictionary(
@@ -316,7 +348,82 @@ public sealed class VolumeReconciler(
             }
         }
 
-        return new VmSnapshot(vm.Id, vm.Name, vm.State, assignment);
+        return new VmSnapshot(vm.Id, vm.Name, vm.State, assignment, vm.Scsi, vm.Checkpoints);
+    }
+
+    /// <summary>Once per VM (while it lasts): a VM with HyperVolume disks whose checkpoint type isn't Disabled.</summary>
+    private void WarnAboutCheckpointSettings(IEnumerable<VirtualMachine> machines, Dictionary<VolumeKey, List<Attachment>> attachments)
+    {
+        var withDisks = attachments.Values.SelectMany(list => list).Select(a => a.Vm.Id).ToHashSet();
+        foreach (var vm in machines.Where(vm => withDisks.Contains(vm.Id)))
+        {
+            var type = vm.Checkpoints?.Type ?? CheckpointType.Unknown;
+            if (type != CheckpointType.Disabled && _repeats.IsNew($"checkpoint-type|{vm.Id}|{type}"))
+            {
+                logger.LogWarning(
+                    "VM {VmName} ({VmId}) has HyperVolume disks and its checkpoint type is {CheckpointType}, not Disabled. A checkpoint (including a backup's recovery checkpoint) chains those disks, and attach, detach, resize and delete are refused until it is merged. Run: Set-VM -Name '{VmName}' -CheckpointType Disabled",
+                    vm.Name, vm.Id, type, vm.Name);
+            }
+        }
+    }
+
+    /// <summary>Checkpoint <c>.avhdx</c> files in each pool folder, grouped by the volume they descend from.</summary>
+    private async Task<Dictionary<VolumeKey, List<string>>> FindCheckpointChildrenAsync(string root, RootScan scan, CancellationToken cancellationToken)
+    {
+        var byVolume = new Dictionary<VolumeKey, List<string>>();
+        foreach (var pool in scan.PoolFolders.Order(StringComparer.Ordinal))
+        {
+            foreach (var child in await _checkpoints.FindChildrenAsync(root, VolumeFiles.PoolPath(root, pool), cancellationToken).ConfigureAwait(false))
+            {
+                if (!byVolume.TryGetValue(child.Volume, out var list))
+                {
+                    byVolume[child.Volume] = list = [];
+                }
+
+                list.Add(child.Path);
+                if (!child.Confirmed && _repeats.IsNew($"child-unconfirmed|{child.Path}"))
+                {
+                    logger.LogWarning(
+                        "Cannot read the checkpoint chain of {File}; going by its name, treating volume {Volume} as in a checkpoint chain",
+                        child.Path, child.Volume);
+                }
+            }
+        }
+
+        return byVolume;
+    }
+
+    /// <summary>Warning when a volume first shows up in a checkpoint chain; Information when it's out again.</summary>
+    private void ReportChainTransition(VolumeContext context)
+    {
+        var key = context.Key;
+        var was = _chained.Contains(key);
+        if (context.InCheckpointChain && !was)
+        {
+            logger.LogWarning(
+                "Volume {Volume} is in a Hyper-V checkpoint chain ({Chain}). Attach, detach, resize and delete are refused until the checkpoint is merged; the agent never removes, merges or modifies checkpoint files.",
+                key, DescribeChain(context));
+        }
+        else if (!context.InCheckpointChain && was)
+        {
+            _chainErrors.Clear($"{key}|off-chained");
+            _chainErrors.Clear($"{key}|orphan-children");
+            logger.LogInformation("Volume {Volume} is no longer in a checkpoint chain; normal handling resumes", key);
+        }
+    }
+
+    private static string DescribeChain(VolumeContext context)
+    {
+        var parts = context.Attachments
+            .Where(a => a.Chain is not null)
+            .Select(a => $"VM {a.Vm.Name} ({a.Vm.Id}) has {string.Join(" → ", a.Chain!)}")
+            .ToList();
+        if (context.Children.Count > 0)
+        {
+            parts.Add($"checkpoint files: {string.Join(", ", context.Children)}");
+        }
+
+        return string.Join("; ", parts);
     }
 
     /// <summary>Creates the folder of every pool a VM on this host is assigned to (first use). The root is known to be available here.</summary>
@@ -386,7 +493,7 @@ public sealed class VolumeReconciler(
             : new NoLease();
 
         // 4. Disks attached to local VMs.
-        foreach (var (vm, disk) in context.Attachments)
+        foreach (var (vm, disk, chain) in context.Attachments)
         {
             if (!_allowedVms.IsAllowed(vm.Name))
             {
@@ -404,6 +511,25 @@ public sealed class VolumeReconciler(
             {
                 logger.LogDebug("Volume {Volume}: VM {VmName} ({VmId}) is {State} (EnabledState {EnabledState}); skipping it this cycle",
                     key, vm.Name, vm.Id, vm.State, vm.EnabledState);
+                continue;
+            }
+
+            if (vm.State == VmState.Off && chain is not null)
+            {
+                // Removing the .avhdx would throw away everything written since the checkpoint. A human merges it.
+                if (_chainErrors.ShouldLog($"{key}|off-chained"))
+                {
+                    logger.LogError(
+                        "Volume {Volume} is attached to VM {VmName} ({VmId}), which is off, through a checkpoint chain ({Chain}). Not removing it: that would lose the data in the checkpoint. Manual intervention needed: delete or merge the VM's checkpoints (Remove-VMCheckpoint -VMName '{VmName}'), then the disk is freed as usual.",
+                        key, vm.Name, vm.Id, string.Join(" → ", chain), vm.Name);
+                }
+
+                if (IsInPool(context, vm, out _))
+                {
+                    // Keep the volume held for this VM so no other node can attach the stale parent.
+                    lease = await EnsureLeaseAsync(context, vm, lease, cancellationToken).ConfigureAwait(false);
+                }
+
                 continue;
             }
 
@@ -437,13 +563,40 @@ public sealed class VolumeReconciler(
             lease = await ReleaseStaleLeaseAsync(context, owner, lease, cancellationToken).ConfigureAwait(false);
         }
 
-        // 6. Orphan lease: no VHDX beside it.
-        if (context.DiskFile is null && context.Attachments.Count == 0)
+        // 6. Orphan lease: no VHDX beside it (and no checkpoint file descending from it).
+        if (context.DiskFile is null && context.Attachments.Count == 0 && context.Children.Count == 0)
         {
             lease = await RemoveOrphanLeaseAsync(context, lease, cancellationToken).ConfigureAwait(false);
         }
 
+        ReportOrphanCheckpointChildren(context, lease);
         return Snapshot(context, lease);
+    }
+
+    /// <summary>
+    /// Checkpoint files descend from the volume but no VM on this host has it through a chain. If another host's VM holds
+    /// a live lease, that host reports it; otherwise someone needs to look. Never touched.
+    /// </summary>
+    private void ReportOrphanCheckpointChildren(VolumeContext context, LeaseReadResult lease)
+    {
+        if (context.Children.Count == 0 || context.Attachments.Any(a => a.Chain is not null))
+        {
+            return;
+        }
+
+        var now = timeProvider.GetUtcNow();
+        if (lease.Value is LeaseFound { Lease: var held } && !held.IsExpired(now) && !context.LocalVms.ContainsKey(held.OwnerVmId))
+        {
+            logger.LogDebug("Volume {Volume} has checkpoint files and is leased to VM {OwnerVmName} on host {OwnerHost}; that host reports it", context.Key, held.OwnerVmName, held.HostName);
+            return;
+        }
+
+        if (_chainErrors.ShouldLog($"{context.Key}|orphan-children"))
+        {
+            logger.LogError(
+                "Volume {Volume} has checkpoint differencing files that no VM on this host is using: {Files}. Its .vhdx is a stale parent; detach, resize and delete are refused. Manual intervention needed: find the VM or checkpoint that owns them and merge or delete it. The agent never touches these files.",
+                context.Key, string.Join(", ", context.Children));
+        }
     }
 
     private static bool IsInPool(VolumeContext context, VirtualMachine vm, out string vmPool)
@@ -665,9 +818,10 @@ public sealed class VolumeReconciler(
         context.DiskFile is { } file ? SafeLength(file) : null,
         context.VirtualSizeBytes,
         context.Attachments
-            .Select(a => new VolumeAttachment(a.Vm.Id, a.Vm.Name, a.Vm.State, a.Disk.Path, a.Disk.ControllerNumber, a.Disk.ControllerLocation, a.Disk.ControllerVmbusId))
+            .Select(a => new VolumeAttachment(a.Vm.Id, a.Vm.Name, a.Vm.State, a.Disk.Path, a.Disk.ControllerNumber, a.Disk.ControllerLocation, a.Disk.ControllerVmbusId, a.Chain))
             .ToList(),
-        LeaseSnapshot.From(lease, timeProvider.GetUtcNow()));
+        LeaseSnapshot.From(lease, timeProvider.GetUtcNow()),
+        context.Children);
 
     private static long? SafeLength(FileInfo file)
     {

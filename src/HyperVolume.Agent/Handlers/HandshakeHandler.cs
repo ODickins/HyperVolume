@@ -1,4 +1,5 @@
 using HyperVolume.Agent.Hosting;
+using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Reconciliation;
 using HyperVolume.Agent.Storage;
@@ -50,11 +51,28 @@ public sealed class HandshakeHandler(IVhdRootState vhdRoot, IVolumeInventory inv
                 // Only the caller's own disks, and only from its own pool.
                 var disks = snapshot.AttachedTo(caller.VmId)
                     .Where(x => x.Volume.Pool == pool.Name)
-                    .Select(x => new AttachedDisk(x.Volume.Pool, x.Volume.Name, x.Attachment.Path, x.Attachment.ControllerNumber, x.Attachment.ControllerLocation, x.Attachment.ControllerVmbusId))
+                    .Select(x => new AttachedDisk(
+                        x.Volume.Pool,
+                        x.Volume.Name,
+                        x.Volume.Path,
+                        x.Attachment.ControllerNumber,
+                        x.Attachment.ControllerLocation,
+                        x.Attachment.ControllerVmbusId,
+                        x.Attachment.Path,
+                        x.Attachment.InCheckpointChain))
                     .OrderBy(d => d.ControllerNumber)
                     .ThenBy(d => d.ControllerLocation)
                     .ToList();
-                return Response(caller, inventoryReady: true, details, disks);
+                // Every HyperVolume disk on the caller takes a slot, whatever its pool.
+                var managed = snapshot.AttachedTo(caller.VmId).Count();
+                return Response(caller, inventoryReady: true, details, disks) with
+                {
+                    ScsiControllerCount = vm.Scsi?.ControllerCount,
+                    ScsiFreeSlots = vm.Scsi?.FreeSlots,
+                    ManagedAttachedCount = managed,
+                    MaxManagedVolumes = vm.Scsi is { } scsi ? managed + scsi.FreeSlots : null,
+                    Warnings = Warnings(vm),
+                };
 
             default:
                 return Response(caller, inventoryReady: false, pool: null, []);
@@ -72,6 +90,30 @@ public sealed class HandshakeHandler(IVhdRootState vhdRoot, IVolumeInventory inv
         Pool = pool,
         AttachedDisks = disks,
     };
+
+    /// <summary>Checkpoint conditions on the calling VM, from the latest inventory.</summary>
+    internal static IReadOnlyList<HandshakeWarning> Warnings(VmSnapshot vm)
+    {
+        var warnings = new List<HandshakeWarning>();
+        if (vm.Checkpoints is not { } checkpoints)
+        {
+            return warnings;
+        }
+
+        if (checkpoints.Type != CheckpointType.Disabled)
+        {
+            warnings.Add(new HandshakeWarning(HandshakeWarningCode.CheckpointsEnabled,
+                $"VM {vm.VmName}'s checkpoint type is {checkpoints.Type}. A checkpoint (including a backup's recovery checkpoint) chains HyperVolume disks and blocks volume operations until merged. On the host: Set-VM -Name '{vm.VmName}' -CheckpointType Disabled"));
+        }
+
+        if (checkpoints.Count > 0)
+        {
+            warnings.Add(new HandshakeWarning(HandshakeWarningCode.HasCheckpoints,
+                $"VM {vm.VmName} has {checkpoints.Count} checkpoint(s); attaching volumes is refused until they are merged or deleted."));
+        }
+
+        return warnings;
+    }
 
     private static double ToGB(long bytes) => Math.Round(bytes / (double)PoolQuota.BytesPerGB, 2);
 }

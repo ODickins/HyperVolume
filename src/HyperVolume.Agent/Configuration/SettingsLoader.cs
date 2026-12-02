@@ -54,7 +54,8 @@ public static class SettingsLoader
                 configuration.GetSection(LoggingOptions.SectionName).Get<LoggingOptions>() ?? new LoggingOptions(),
                 configuration.GetSection(LeasesOptions.SectionName).Get<LeasesOptions>() ?? new LeasesOptions(),
                 configuration.GetSection(ReconcilerOptions.SectionName).Get<ReconcilerOptions>() ?? new ReconcilerOptions(),
-                configuration.GetSection(PoolsOptions.SectionName).Get<PoolsOptions>() ?? new PoolsOptions());
+                configuration.GetSection(PoolsOptions.SectionName).Get<PoolsOptions>() ?? new PoolsOptions(),
+                configuration.GetSection(CapacityOptions.SectionName).Get<CapacityOptions>() ?? new CapacityOptions());
         }
         catch (InvalidOperationException ex)
         {

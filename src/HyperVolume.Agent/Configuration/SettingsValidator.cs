@@ -53,6 +53,11 @@ public static class SettingsValidator
         }
 
         ValidateLeasesAndReconciler(settings.Leases, settings.Reconciler, errors);
+        if (settings.Capacity.ReservePercent is < 0 or > CapacityOptions.MaxReservePercent)
+        {
+            errors.Add($"Capacity:ReservePercent must be between 0 and {CapacityOptions.MaxReservePercent} (got {settings.Capacity.ReservePercent}).");
+        }
+
         errors.AddRange(PoolsOptionsValidator.Validate(settings.Pools));
         return errors;
     }

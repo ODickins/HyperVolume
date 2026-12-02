@@ -43,6 +43,12 @@ public sealed class AgentRequestJsonConverter : JsonConverter<AgentRequest>
             case DeleteVolumeRequest delete:
                 JsonSerializer.Serialize(writer, delete, ProtocolJsonContext.Default.DeleteVolumeRequest);
                 break;
+            case CapacityRequest capacity:
+                JsonSerializer.Serialize(writer, capacity, ProtocolJsonContext.Default.CapacityRequest);
+                break;
+            case ListVolumesRequest list:
+                JsonSerializer.Serialize(writer, list, ProtocolJsonContext.Default.ListVolumesRequest);
+                break;
             default:
                 throw new JsonException("Cannot serialise an empty AgentRequest.");
         }
@@ -88,6 +94,12 @@ public sealed class AgentResponseJsonConverter : JsonConverter<AgentResponse>
                 break;
             case VolumeDeletedResponse deleted:
                 JsonSerializer.Serialize(writer, deleted, ProtocolJsonContext.Default.VolumeDeletedResponse);
+                break;
+            case CapacityResponse capacity:
+                JsonSerializer.Serialize(writer, capacity, ProtocolJsonContext.Default.CapacityResponse);
+                break;
+            case VolumeListResponse list:
+                JsonSerializer.Serialize(writer, list, ProtocolJsonContext.Default.VolumeListResponse);
                 break;
             case ErrorResponse error:
                 JsonSerializer.Serialize(writer, error, ProtocolJsonContext.Default.ErrorResponse);

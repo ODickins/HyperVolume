@@ -243,6 +243,10 @@ public static class ConfigureCommand
                 [nameof(PoolsOptions.AllowImplicit)] = defaults.Pools.AllowImplicit,
                 [nameof(PoolsOptions.Overrides)] = new JsonArray(),
             },
+            [CapacityOptions.SectionName] = new JsonObject
+            {
+                [nameof(CapacityOptions.ReservePercent)] = defaults.Capacity.ReservePercent,
+            },
         };
     }
 

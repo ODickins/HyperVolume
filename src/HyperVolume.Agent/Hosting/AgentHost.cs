@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
 using HyperVolume.Agent.HyperV;
@@ -133,8 +134,15 @@ public static class AgentHost
         services.AddSingleton<IVolumeInventory>(sp => sp.GetRequiredService<VolumeInventory>());
         services.AddHostedService<VolumeReconciler>();
 
+        services.AddSingleton(loaded.Settings.Capacity);
+        services.AddSingleton<IDiskSpaceProbe, Win32DiskSpaceProbe>();
+        services.AddSingleton<PoolCapacity>();
+        services.AddSingleton<CallerPools>();
+
         services.AddSingleton<HandshakeHandler>();
         services.AddSingleton<VolumeRequestHandler>();
+        services.AddSingleton<CheckpointInspector>();
+        services.AddSingleton<PoolRequestHandler>();
         services.AddSingleton<RequestDispatcher>();
         services.AddSingleton(ConnectionLimits.Default);
         services.AddSingleton<ConnectionSession>();

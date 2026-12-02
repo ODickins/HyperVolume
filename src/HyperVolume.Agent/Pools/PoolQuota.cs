@@ -5,7 +5,11 @@ namespace HyperVolume.Agent.Pools;
 /// <summary>The allocation fits. <see cref="RemainingBytes"/> is what's left afterwards, or null for an unlimited pool.</summary>
 public sealed record AllocationAllowed(long? RemainingBytes);
 
-public sealed record QuotaExceeded(long QuotaBytes, long UsedBytes, long RequestedBytes);
+public sealed record QuotaExceeded(long QuotaBytes, long UsedBytes, long RequestedBytes)
+{
+    /// <summary>What's left of the quota before this request (never negative).</summary>
+    public long RemainingBytes => Math.Max(0, QuotaBytes - UsedBytes);
+}
 
 /// <summary>The pool has a quota but its usage isn't fully known (no inventory yet, or a disk's size couldn't be read).</summary>
 public sealed record QuotaUsageUnknown(string Reason);

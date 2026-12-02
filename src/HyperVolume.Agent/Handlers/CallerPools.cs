@@ -1,0 +1,50 @@
+using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Reconciliation;
+using HyperVolume.Agent.Storage;
+using HyperVolume.Protocol;
+
+namespace HyperVolume.Agent.Handlers;
+
+/// <summary>The caller's pool and its folder (which exists).</summary>
+public sealed record CallerPool(Guid VmId, PoolInfo Pool, string PoolPath);
+
+public union CallerPoolResult(CallerPool, ErrorResponse);
+
+/// <summary>
+/// The prelude every pool-scoped request shares: the caller's pool from the inventory (by the socket's VM ID only),
+/// then the VHDX root available, then the pool folder ensured. Unknown caller → <c>notReady</c>; refused →
+/// <c>poolRefused</c>; root down → <c>vhdRootUnavailable</c>.
+/// </summary>
+public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoot, PoolFolders poolFolders)
+{
+    public CallerPoolResult Resolve(CallerContext caller)
+    {
+        PoolInfo pool;
+        switch (inventory.Current?.Vms.GetValueOrDefault(caller.VmId)?.Assignment.Value)
+        {
+            case null:
+                return Error(ErrorCode.NotReady, "The agent's inventory doesn't include this VM yet; retry shortly.");
+            case PoolRefused refused:
+                return Error(ErrorCode.PoolRefused, refused.Message);
+            case PoolAssigned assigned:
+                pool = assigned.Pool;
+                break;
+            default:
+                return Error(ErrorCode.InternalError, "Unexpected pool assignment.");
+        }
+
+        if (vhdRoot.RequireAvailable().Value is VhdRootUnavailable unavailable)
+        {
+            return unavailable.ToProtocolError().ToResponse();
+        }
+
+        return poolFolders.Ensure(pool).Value switch
+        {
+            PoolFolderReady ready => new CallerPool(caller.VmId, pool, ready.Path),
+            PoolFolderUnavailable folderUnavailable => Error(ErrorCode.VhdRootUnavailable, folderUnavailable.Reason),
+            _ => Error(ErrorCode.InternalError, "Unexpected pool folder result."),
+        };
+    }
+
+    private static ErrorResponse Error(ErrorCode code, string message) => new() { Code = code, Message = message };
+}

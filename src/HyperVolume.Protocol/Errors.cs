@@ -68,6 +68,25 @@ public enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("controllerUnresolved")]
     ControllerUnresolved,
+
+    /// <summary>The CSV has no free space beyond the reserve (<c>Capacity:ReservePercent</c>).</summary>
+    [JsonStringEnumMemberName("insufficientSpace")]
+    InsufficientSpace,
+
+    /// <summary><c>listVolumes</c>: the <c>startingToken</c> isn't one the agent issued.</summary>
+    [JsonStringEnumMemberName("invalidToken")]
+    InvalidToken,
+
+    /// <summary>
+    /// A Hyper-V checkpoint has chained the volume (it is attached through an <c>.avhdx</c>, or a child <c>.avhdx</c> exists).
+    /// Retry: refused until the checkpoint is merged or deleted. The message names the VM and the chain.
+    /// </summary>
+    [JsonStringEnumMemberName("inCheckpointChain")]
+    InCheckpointChain,
+
+    /// <summary>The calling VM has checkpoints, so a disk attached now would be chained when they're applied. Retry once they're gone.</summary>
+    [JsonStringEnumMemberName("vmHasCheckpoints")]
+    VmHasCheckpoints,
 }
 
 /// <summary>A message that could not be decoded or processed.</summary>

@@ -1,4 +1,6 @@
 using System.Globalization;
+using HyperVolume.Agent.Checkpoints;
+using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Leases;
 using HyperVolume.Agent.Pools;
@@ -24,7 +26,8 @@ public sealed class VolumeRequestHandler(
     PoolLocks poolLocks,
     PoolQuotaLock poolQuotaLock,
     VmLocks vmLocks,
-    VirtualDiskSizeCache sizes,
+    PoolCapacity capacity,
+    CapacityOptions capacityOptions,
     TimeProvider timeProvider,
     ILogger<VolumeRequestHandler> logger)
 {
@@ -44,9 +47,10 @@ public sealed class VolumeRequestHandler(
 
     private union MachineLookup(HostMachines, ErrorResponse);
 
-    private sealed record NoQuotaLock;
+    private union QuotaLockResult(IDisposable, ErrorResponse);
 
-    private union QuotaLockResult(IDisposable, NoQuotaLock, ErrorResponse);
+    private readonly CallerPools _callerPools = new(inventory, vhdRoot, poolFolders);
+    private readonly CheckpointInspector _checkpoints = new(hyperV);
 
     public async Task<AgentResponse> CreateAsync(CreateVolumeRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
@@ -65,7 +69,8 @@ public sealed class VolumeRequestHandler(
         using var volumeLock = await volumeLocks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
         using var poolLock = await poolLocks.AcquireAsync(target.Pool.Name, cancellationToken).ConfigureAwait(false);
 
-        // Quota pools: hold the cross-host lock from the existence check to the end of the create.
+        // Hold the cross-host pool lock from the existence check to the end of the create, so the usage and space
+        // checked are still true when the file appears.
         var quotaLock = await LockQuotaAsync(target, cancellationToken).ConfigureAwait(false);
         if (quotaLock.Value is ErrorResponse busy)
         {
@@ -89,7 +94,7 @@ public sealed class VolumeRequestHandler(
             }
         }
 
-        if (await CheckQuotaAsync(target, size, cancellationToken).ConfigureAwait(false) is { } quotaError)
+        if (await CheckSpaceAsync(target, size, cancellationToken).ConfigureAwait(false) is { } quotaError)
         {
             return quotaError;
         }
@@ -127,6 +132,19 @@ public sealed class VolumeRequestHandler(
         if (lookup.Value is not HostMachines { Me: var me, All: var machines })
         {
             return ErrorOf(lookup);
+        }
+
+        // A chained volume's .vhdx is a stale parent: attaching it anywhere would lose (or corrupt) the checkpoint's data.
+        if (await RefuseIfChainedAsync(target, machines, "attach", cancellationToken).ConfigureAwait(false) is { } chained)
+        {
+            return chained;
+        }
+
+        // A checkpoint taken (or applied) later would chain the disk; refuse while the VM has any, retry once merged.
+        if (me.Checkpoints is { Count: > 0 } checkpoints)
+        {
+            logger.LogWarning("Refused to attach volume {Volume} to VM {VmName} ({VmId}): the VM has {Count} checkpoint(s)", target.Key, me.Name, me.Id, checkpoints.Count);
+            return new VmHasCheckpoints(me.Name, checkpoints.Count).ToProtocolError();
         }
 
         var existing = me.Disks.FirstOrDefault(d => VolumeFiles.PathsEqual(d.Path, target.DiskPath));
@@ -183,7 +201,7 @@ public sealed class VolumeRequestHandler(
             case NoFreeScsiSlot noSlot:
                 await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
                 return Error(ErrorCode.NoFreeSlot,
-                    $"VM {me.Name} has no free SCSI location on its {noSlot.ControllerCount} controller(s); add a SCSI controller or detach a disk.");
+                    $"VM {me.Name} has no free SCSI location: {noSlot.ControllerCount} controller(s), {noSlot.AttachedCount} device(s) attached. The agent never adds controllers; detach a disk or add a SCSI controller to the VM.");
 
             case HyperVError error:
                 logger.LogError("Could not attach volume {Volume} to VM {VmName} ({VmId}): {Error}", target.Key, me.Name, me.Id, error.Message);
@@ -210,6 +228,12 @@ public sealed class VolumeRequestHandler(
         if (lookup.Value is not HostMachines { Me: var me })
         {
             return ErrorOf(lookup);
+        }
+
+        // Through a checkpoint chain the caller has an .avhdx: removing it would lose the data in it. Never; and keep the lease.
+        if (await RefuseIfChainedAsync(target, [me], "detach", cancellationToken).ConfigureAwait(false) is { } chained)
+        {
+            return chained;
         }
 
         // Only ever the caller's own attachments; another VM's are never touched.
@@ -261,6 +285,19 @@ public sealed class VolumeRequestHandler(
             return NotFound(target);
         }
 
+        var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
+        if (lookup.Value is not HostMachines { All: var machines })
+        {
+            return ErrorOf(lookup);
+        }
+
+        // Growing a parent under a checkpoint breaks the chain. Checked first: the chained VM holds the lease, but the
+        // reason that matters is the chain.
+        if (await RefuseIfChainedAsync(target, machines, "resize", cancellationToken).ConfigureAwait(false) is { } chained)
+        {
+            return chained;
+        }
+
         // Only while free or the caller's: never touch a disk another VM (here or on another host) has.
         var now = timeProvider.GetUtcNow();
         switch ((await leases.ReadAsync(target.Key, cancellationToken).ConfigureAwait(false)).Value)
@@ -273,12 +310,6 @@ public sealed class VolumeRequestHandler(
                 return Error(ErrorCode.NotReady, $"The lease file of {target.Key} is busy ({contended.Reason}); retry.");
             case LeaseRootUnavailable unavailable:
                 return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
-        }
-
-        var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
-        if (lookup.Value is not HostMachines { All: var machines })
-        {
-            return ErrorOf(lookup);
         }
 
         if (machines.FirstOrDefault(vm => vm.Id != caller.VmId && !vm.IsOff
@@ -311,7 +342,7 @@ public sealed class VolumeRequestHandler(
         }
 
         using var quotaHandle = quotaLock.Value as IDisposable;
-        if (await CheckQuotaAsync(target, size - current.VirtualSizeBytes, cancellationToken).ConfigureAwait(false) is { } quotaError)
+        if (await CheckSpaceAsync(target, size - current.VirtualSizeBytes, cancellationToken).ConfigureAwait(false) is { } quotaError)
         {
             return quotaError;
         }
@@ -351,6 +382,19 @@ public sealed class VolumeRequestHandler(
             return new VolumeDeletedResponse { Pool = target.Pool.Name, Name = target.Key.Name, Deleted = false };
         }
 
+        var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
+        if (lookup.Value is not HostMachines { All: var machines })
+        {
+            return ErrorOf(lookup);
+        }
+
+        // A checkpoint file descending from it (attached or not) would be left without its parent. Checked first: it's
+        // the reason that needs a human, even when a chained VM also holds the lease.
+        if (await RefuseIfChainedAsync(target, machines, "delete", cancellationToken).ConfigureAwait(false) is { } chained)
+        {
+            return chained;
+        }
+
         var now = timeProvider.GetUtcNow();
         switch ((await leases.ReadAsync(target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
@@ -363,12 +407,6 @@ public sealed class VolumeRequestHandler(
                 return Error(ErrorCode.NotReady, $"The lease file of {target.Key} is busy ({contended.Reason}); retry.");
             case LeaseRootUnavailable unavailable:
                 return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
-        }
-
-        var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
-        if (lookup.Value is not HostMachines { All: var machines })
-        {
-            return ErrorOf(lookup);
         }
 
         // Any VM here, even one that's off: its configuration still points at the file.
@@ -420,89 +458,90 @@ public sealed class VolumeRequestHandler(
             return Error(ErrorCode.InvalidArgument, $"'{name}' is not a valid volume name: {invalid.Reason}.");
         }
 
-        var vm = inventory.Current?.Vms.GetValueOrDefault(caller.VmId);
-        PoolInfo pool;
-        switch (vm?.Assignment.Value)
+        return _callerPools.Resolve(caller).Value switch
         {
-            case null:
-                return Error(ErrorCode.NotReady, "The agent's inventory doesn't include this VM yet; retry shortly.");
-            case PoolRefused refused:
-                return Error(ErrorCode.PoolRefused, refused.Message);
-            case PoolAssigned assigned:
-                pool = assigned.Pool;
-                break;
-            default:
-                return Error(ErrorCode.InternalError, "Unexpected pool assignment.");
-        }
-
-        if (vhdRoot.RequireAvailable().Value is VhdRootUnavailable unavailable)
-        {
-            return unavailable.ToProtocolError().ToResponse();
-        }
-
-        switch (poolFolders.Ensure(pool).Value)
-        {
-            case PoolFolderReady ready:
-                var key = new VolumeKey(pool.Name, name!);
-                return new Target(caller.VmId, pool, ready.Path, key, Path.Combine(ready.Path, VolumeFiles.DiskFileName(key.Name)));
-            case PoolFolderUnavailable folderUnavailable:
-                return Error(ErrorCode.VhdRootUnavailable, folderUnavailable.Reason);
-            default:
-                return Error(ErrorCode.InternalError, "Unexpected pool folder result.");
-        }
+            CallerPool cp => new Target(cp.VmId, cp.Pool, cp.PoolPath, new VolumeKey(cp.Pool.Name, name!),
+                Path.Combine(cp.PoolPath, VolumeFiles.DiskFileName(name!))),
+            ErrorResponse error => error,
+            _ => Error(ErrorCode.InternalError, "Unexpected request state."),
+        };
     }
 
     /// <summary>
-    /// The cross-host <see cref="PoolQuotaLock"/> for pools with a quota (no quota: nothing to protect, no lock, no I/O).
-    /// Returns the handle to dispose (null when not needed) or a <c>notReady</c> error when another host holds it.
+    /// The cross-host <see cref="PoolQuotaLock"/>, for every pool (quota or not: the CSV space check needs it too).
+    /// Returns the handle to dispose or a <c>notReady</c> error when another host holds it.
     /// </summary>
-    private async Task<QuotaLockResult> LockQuotaAsync(Target target, CancellationToken cancellationToken)
-    {
-        if (target.Pool.QuotaGB is null)
-        {
-            return new NoQuotaLock();
-        }
-
-        return (await poolQuotaLock.AcquireAsync(target.PoolPath, cancellationToken).ConfigureAwait(false)).Value switch
+    private async Task<QuotaLockResult> LockQuotaAsync(Target target, CancellationToken cancellationToken) =>
+        (await poolQuotaLock.AcquireAsync(target.PoolPath, cancellationToken).ConfigureAwait(false)).Value switch
         {
             PoolQuotaLockHeld held => new QuotaLockResult(held.Handle),
             PoolQuotaLockBusy busy => Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}': {busy.Reason}."),
             _ => Error(ErrorCode.InternalError, "Unexpected quota lock result."),
         };
+
+    /// <summary>
+    /// Quota (against the pool's live usage: every valid VHDX in the folder now, not the last snapshot) and CSV space
+    /// beyond the reserve. Call under the pool locks. Null = allowed.
+    /// </summary>
+    private async Task<ErrorResponse?> CheckSpaceAsync(Target target, long additionalBytes, CancellationToken cancellationToken)
+    {
+        CsvSpace space;
+        switch (capacity.MeasureSpace(target.PoolPath).Value)
+        {
+            case CsvSpace measured:
+                space = measured;
+                break;
+            case DiskSpaceUnavailable unavailable:
+                logger.LogError("Free space of pool {Pool} can't be read: {Reason}", target.Pool.Name, unavailable.Reason);
+                return Error(ErrorCode.NotReady, $"The free space of pool '{target.Pool.Name}' can't be read ({unavailable.Reason}); retry later.");
+            default:
+                return Error(ErrorCode.InternalError, "Unexpected disk space result.");
+        }
+
+        long? quotaBytes = target.Pool.QuotaGB * PoolQuota.BytesPerGB;
+        long used = 0;
+        if (quotaBytes is not null)
+        {
+            switch ((await capacity.MeasureUsageAsync(target.PoolPath, cancellationToken).ConfigureAwait(false)).Value)
+            {
+                case PoolUsageNow now:
+                    used = now.VirtualBytes;
+                    break;
+                case PoolUsageUnknown unknown:
+                    return Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}' usage is unknown ({unknown.Reason}); retry later.");
+            }
+        }
+
+        switch (PoolCapacity.Check(space, quotaBytes, used, additionalBytes).Value)
+        {
+            case QuotaExceeded exceeded:
+                return Error(ErrorCode.QuotaExceeded, string.Create(CultureInfo.InvariantCulture,
+                    $"Pool '{target.Pool.Name}' quota exceeded: requested {exceeded.RequestedBytes} bytes, {exceeded.RemainingBytes} remaining of {exceeded.QuotaBytes}."));
+            case InsufficientSpace insufficient:
+                logger.LogWarning("Refused {Bytes} bytes in pool {Pool}: the CSV has no space beyond the {Percent}% reserve", additionalBytes, target.Pool.Name, capacityOptions.ReservePercent);
+                return Error(ErrorCode.InsufficientSpace, string.Create(CultureInfo.InvariantCulture,
+                    $"No space for {insufficient.RequestedBytes} bytes: {insufficient.AvailableBytes} bytes available on the volume beyond the {capacityOptions.ReservePercent}% reserve."));
+            default:
+                return null;
+        }
     }
 
-    /// <summary>Quota check against the pool's live usage (every valid VHDX in the folder now), not the last snapshot.</summary>
-    private async Task<ErrorResponse?> CheckQuotaAsync(Target target, long additionalBytes, CancellationToken cancellationToken)
+    /// <summary>
+    /// <c>inCheckpointChain</c> when the volume is chained: through a disk attached to one of <paramref name="machines"/>,
+    /// or, for every action but detach, a checkpoint file beside it. Detach looks only at the caller's own disks.
+    /// </summary>
+    private async Task<ErrorResponse?> RefuseIfChainedAsync(Target target, IReadOnlyList<VirtualMachine> machines, string action, CancellationToken cancellationToken)
     {
-        if (target.Pool.QuotaGB is not { } quotaGB)
+        var root = Path.GetDirectoryName(target.PoolPath) ?? target.PoolPath;
+        Guid? onlyVm = action == "detach" ? target.VmId : null;
+        if ((await _checkpoints.CheckAsync(root, target.Key, machines, cancellationToken, onlyVm).ConfigureAwait(false)).Value is not InCheckpointChain chained)
         {
             return null;
         }
 
-        long used = 0;
-        foreach (var file in new DirectoryInfo(target.PoolPath).EnumerateFiles("*" + VolumeFiles.DiskExtension))
-        {
-            if (VolumeFiles.Parse(file.Name) is not { Kind: VolumeFileKind.Disk, Name: not null })
-            {
-                continue;
-            }
-
-            switch ((await sizes.GetAsync(file.FullName, file.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false)).Value)
-            {
-                case VirtualDiskSize size:
-                    used += size.VirtualSizeBytes;
-                    break;
-                case HyperVError error:
-                    return Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}' usage is unknown ({file.Name}: {error.Message}); retry later.");
-            }
-        }
-
-        return PoolQuota.Check(quotaGB * PoolQuota.BytesPerGB, used, additionalBytes).Value switch
-        {
-            QuotaExceeded exceeded => Error(ErrorCode.QuotaExceeded, string.Create(CultureInfo.InvariantCulture,
-                $"Pool '{target.Pool.Name}' quota is {quotaGB} GiB; {exceeded.UsedBytes} bytes are used and {exceeded.RequestedBytes} more were requested.")),
-            _ => null,
-        };
+        logger.LogWarning("Refused to {Action} volume {Volume} for VM {VmId}: it is in a checkpoint chain ({Chain})",
+            action, target.Key, target.VmId, string.Join(" -> ", chained.ChainPaths));
+        return chained.ToProtocolError();
     }
 
     /// <summary>This host's VMs right now (not the last snapshot), and the caller among them.</summary>

@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Pools;
@@ -46,6 +47,9 @@ public sealed class FakeHyperVHost : IHyperVHost
 
     public List<(Guid VmId, AttachedVirtualDisk Disk)> Removed { get; } = [];
 
+    /// <summary>Removals of checkpoint disks that the fake refused (should never happen).</summary>
+    public List<(Guid VmId, AttachedVirtualDisk Disk)> RemoveRefusals { get; } = [];
+
     public string? QueryError { get; set; }
 
     public string? RemoveError { get; set; }
@@ -74,6 +78,41 @@ public sealed class FakeHyperVHost : IHyperVHost
             : new VirtualDiskSize(VirtualSizes.GetValueOrDefault(path, DefaultVirtualSize)));
     }
 
+    /// <summary>Differencing disks: child path → parent path (case-insensitive). Anything else is a dynamic disk.</summary>
+    public Dictionary<string, string> Parents { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public int InfoQueries { get; private set; }
+
+    /// <summary>Checkpoints per VM; VMs not listed have none, with checkpoints Disabled.</summary>
+    public Dictionary<Guid, VmCheckpoints> Checkpoints { get; } = [];
+
+    public Task<VirtualDiskInfoResult> GetVirtualDiskInfoAsync(string path, CancellationToken cancellationToken)
+    {
+        InfoQueries++;
+        if (SizeErrors.Contains(path))
+        {
+            return Task.FromResult<VirtualDiskInfoResult>(new HyperVError("disk info unavailable (test)"));
+        }
+
+        var size = VirtualSizes.GetValueOrDefault(path, DefaultVirtualSize);
+        return Task.FromResult<VirtualDiskInfoResult>(Parents.TryGetValue(path, out var parent)
+            ? new VirtualDiskInfo(path, VirtualDiskType.Differencing, parent, size)
+            : new VirtualDiskInfo(path, VirtualDiskType.Dynamic, null, size));
+    }
+
+    /// <summary>Replaces a VM's disks (e.g. a checkpoint taken or merged), keeping everything else.</summary>
+    public void SetDisks(Guid vmId, params AttachedVirtualDisk[] disks)
+    {
+        var index = _vms.FindIndex(v => v.Id == vmId);
+        _vms[index] = _vms[index] with { Disks = disks };
+    }
+
+    public void SetState(Guid vmId, VmState state)
+    {
+        var index = _vms.FindIndex(v => v.Id == vmId);
+        _vms[index] = _vms[index] with { State = state, EnabledState = state == VmState.Off ? (ushort)3 : (ushort)2 };
+    }
+
     public static AttachedVirtualDisk Disk(string path, int controller = 0, int location = 1) =>
         new(path, controller, location, new DiskWmiReference($"disk-{location}", $"drive-{location}"), ControllerVmbusIdFor(controller));
 
@@ -96,7 +135,9 @@ public sealed class FakeHyperVHost : IHyperVHost
     public async Task<VirtualMachineQueryResult> GetVirtualMachinesAsync(CancellationToken cancellationToken)
     {
         VmQueries++;
-        VirtualMachineQueryResult result = QueryError is { } error ? new HyperVError(error) : new VirtualMachineList([.. _vms]);
+        VirtualMachineQueryResult result = QueryError is { } error
+            ? new HyperVError(error)
+            : new VirtualMachineList([.. _vms.Select(vm => vm with { Scsi = SlotUsageOf(vm), Checkpoints = Checkpoints.GetValueOrDefault(vm.Id, VmCheckpoints.None) })]);
         if (AfterNextVmQuery is { } hook)
         {
             AfterNextVmQuery = null;
@@ -111,6 +152,13 @@ public sealed class FakeHyperVHost : IHyperVHost
         if (RemoveError is { } error)
         {
             return Task.FromResult<DiskRemovalResult>(new HyperVError(error));
+        }
+
+        // Same guard as CimHyperVHost: removing a checkpoint disk loses its data. Recorded so tests can prove nobody asked.
+        if (CheckpointFiles.IsCheckpointDiskPath(disk.Path))
+        {
+            RemoveRefusals.Add((vmId, disk));
+            return Task.FromResult<DiskRemovalResult>(new HyperVError($"Refusing to remove checkpoint disk {disk.Path} (test)"));
         }
 
         var index = _vms.FindIndex(v => v.Id == vmId);
@@ -162,38 +210,52 @@ public sealed class FakeHyperVHost : IHyperVHost
         return new VirtualDiskCreated(path, sizeBytes);
     }
 
-    public Task<DiskAttachResult> AttachDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
+    /// <summary>Delay between scanning for a free slot and taking it (like the real WMI round trips), to expose races.</summary>
+    public TimeSpan AttachDelay { get; set; }
+
+    private HashSet<(int Controller, int Location)> Occupied(VirtualMachine vm) =>
+        vm.Disks.Select(d => (d.ControllerNumber, d.ControllerLocation))
+            .Concat(OtherDevices.GetValueOrDefault(vm.Id) ?? [])
+            .Where(o => o.Item1 < ControllersPerVm && o.Item2 < LocationsPerController)
+            .ToHashSet();
+
+    /// <summary>Slot usage as the real host reports it: devices on existing controllers.</summary>
+    public ScsiSlotUsage SlotUsageOf(VirtualMachine vm) => new(ControllersPerVm, Occupied(vm).Count);
+
+    public async Task<DiskAttachResult> AttachDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
     {
         if (AttachError is { } error)
         {
-            return Task.FromResult<DiskAttachResult>(new HyperVError(error));
+            return new HyperVError(error);
         }
 
-        var index = _vms.FindIndex(v => v.Id == vmId);
-        var vm = _vms[index];
-        var occupied = vm.Disks.Select(d => (d.ControllerNumber, d.ControllerLocation))
-            .Concat(OtherDevices.GetValueOrDefault(vmId) ?? [])
-            .ToHashSet();
+        var occupied = Occupied(Get(vmId));
         for (var controller = 0; controller < ControllersPerVm; controller++)
         {
             for (var location = 0; location < LocationsPerController; location++)
             {
                 if (!occupied.Contains((controller, location)))
                 {
+                    if (AttachDelay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(AttachDelay, cancellationToken);
+                    }
+
                     var disk = Disk(path, controller, location);
                     if (UnresolvableControllers.Contains(controller))
                     {
                         disk = disk with { ControllerVmbusId = null };
                     }
 
-                    _vms[index] = vm with { Disks = [.. vm.Disks, disk] };
+                    var index = _vms.FindIndex(v => v.Id == vmId);
+                    _vms[index] = _vms[index] with { Disks = [.. _vms[index].Disks, disk] };
                     Attached.Add((vmId, disk));
-                    return Task.FromResult<DiskAttachResult>(MisreportAttach is { } misreport ? misreport(disk) : disk);
+                    return MisreportAttach is { } misreport ? misreport(disk) : disk;
                 }
             }
         }
 
-        return Task.FromResult<DiskAttachResult>(new NoFreeScsiSlot(ControllersPerVm));
+        return new NoFreeScsiSlot(ControllersPerVm, occupied.Count);
     }
 
     public Task<DiskResizeResult> ResizeVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken)
@@ -212,6 +274,21 @@ public sealed class FakeHyperVHost : IHyperVHost
 
         return Task.FromResult<DiskResizeResult>(new VirtualDiskResized(path, sizeBytes));
     }
+}
+
+/// <summary>A volume of settable size and free space (default 1 TiB with 500 GiB free).</summary>
+public sealed class FakeDiskSpace : IDiskSpaceProbe
+{
+    public const long GiB = 1024L * 1024 * 1024;
+
+    public long TotalBytes { get; set; } = 1024 * GiB;
+
+    public long FreeBytes { get; set; } = 500 * GiB;
+
+    public string? Error { get; set; }
+
+    public DiskSpaceResult Measure(string path) =>
+        Error is { } error ? new DiskSpaceUnavailable(error) : new DiskSpace(TotalBytes, FreeBytes);
 }
 
 /// <summary>Creates pool folders without the restricted ACL (which would lock the test runner out of its own temp folder).</summary>

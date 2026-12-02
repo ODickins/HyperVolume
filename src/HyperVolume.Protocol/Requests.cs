@@ -82,4 +82,12 @@ public sealed record DeleteVolumeRequest
 
 /// <summary>Every request a guest can send to the agent.</summary>
 [JsonConverter(typeof(AgentRequestJsonConverter))]
-public union AgentRequest(HandshakeRequest, CreateVolumeRequest, AttachVolumeRequest, DetachVolumeRequest, ResizeVolumeRequest, DeleteVolumeRequest);
+public union AgentRequest(
+    HandshakeRequest,
+    CreateVolumeRequest,
+    AttachVolumeRequest,
+    DetachVolumeRequest,
+    ResizeVolumeRequest,
+    DeleteVolumeRequest,
+    CapacityRequest,
+    ListVolumesRequest);

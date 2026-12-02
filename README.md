@@ -109,6 +109,36 @@ A tag wins over a name pattern, which wins over the default pool. A VM with an i
 > [!NOTE]
 > Pools separate clusters from each other. Inside one pool, a compromised node could reach other volumes of the same pool, which matches Kubernetes' own model: a compromised node can already reach any volume the scheduler could place on it.
 
+## Backups and checkpoints
+
+Hyper-V checkpoints and HyperVolume don't mix. A checkpoint (including the temporary *recovery* checkpoint that host-level backup software such as Hornetsecurity VM Backup or Veeam takes) puts a differencing disk, `<name>_<GUID>.avhdx`, in front of every disk of the VM. From then on the VM writes to the `.avhdx`, and the volume's `.vhdx` is a read-only, out-of-date parent. Moving that `.vhdx` to another node, resizing it or deleting it would lose or corrupt data.
+
+**Recommended setup for Kubernetes node VMs:**
+
+1. **Turn checkpoints off** on every node VM:
+   ```powershell
+   Set-VM -Name k8s-node-1 -CheckpointType Disabled
+   ```
+2. **Exclude the node VMs from host-level backups** (or at least exclude the HyperVolume disks, if your backup product can exclude individual disks). Node VMs are cattle; rebuild them rather than restore them.
+3. **Back up the data from inside Kubernetes**, for example with [Velero](https://velero.io/) file-system backup, so backups are application-aware and independent of where a volume happens to be attached.
+
+**If a checkpoint happens anyway**, the agent detects it and plays safe:
+
+- It recognises a volume attached through an `.avhdx` (walking the chain back to the volume's `.vhdx`) and `.avhdx` files beside a volume, even when no VM has them attached.
+- Attach, detach, resize and delete of that volume are refused with `inCheckpointChain`, and attaching to a VM that has any checkpoint is refused with `vmHasCheckpoints`. Both are retryable: the CSI driver keeps retrying until the chain is gone.
+- The VM keeps the volume's lease while it has the volume through a chain, so no other node can attach the stale `.vhdx`. A VM that is off keeps the disk attached (removing an `.avhdx` would lose its data), and the agent logs an Error every 10 minutes asking for a human.
+- The agent **never removes, merges, deletes or modifies an `.avhdx`**. Nothing is lost.
+
+Backup software normally merges its recovery checkpoint within minutes, and everything resumes on its own. If a chain gets stuck (a backup job crashed, someone took a manual checkpoint):
+
+```powershell
+Get-VMSnapshot -VMName k8s-node-1                      # what's there (recovery checkpoints included)
+Remove-VMSnapshot -VMName k8s-node-1 -Name <name>      # deleting a checkpoint merges it into the parent
+Get-VMHardDiskDrive -VMName k8s-node-1                 # the HyperVolume disks should point at <name>.vhdx again
+```
+
+If an `.avhdx` is left behind with no VM or checkpoint (the agent logs it as an orphan), merge it by hand with `Merge-VHD -Path <file>.avhdx -DestinationPath <name>.vhdx` while nothing has either file open, after checking that it really belongs to that volume. The agent logs an Information line when a volume is out of the chain, and normal handling resumes.
+
 ## Status
 
 | Component | Status |
@@ -127,7 +157,7 @@ A tag wins over a name pattern, which wins over the default pool. A VM with an i
 Before the CSI driver exists, you can drive the agent by hand from a Linux node VM with `socat`:
 
 ```bash
-q() { echo "$1" | socat - VSOCK-CONNECT:2:54810; }
+q() { echo "$1" | socat -t 60 - VSOCK-CONNECT:2:54810; }   # -t 60: wait for slow replies (create)
 q '{"type":"handshake"}'
 q '{"type":"createVolume","name":"pvc-test","sizeBytes":2147483648}'
 q '{"type":"attachVolume","name":"pvc-test"}'      # LUN in lsblk -S = controllerLocation

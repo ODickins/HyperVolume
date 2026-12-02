@@ -107,8 +107,22 @@ public sealed class PoolsOptions
     public IReadOnlyList<PoolOverrideOptions> EffectiveOverrides => Overrides ?? [];
 }
 
-/// <summary>Everything loaded from agent.json.</summary>
-public sealed record AgentSettings(AgentOptions Agent, LoggingOptions Logging, LeasesOptions Leases, ReconcilerOptions Reconciler, PoolsOptions Pools)
+/// <summary>The <c>Capacity</c> section of agent.json.</summary>
+public sealed class CapacityOptions
 {
-    public static AgentSettings Defaults() => new(new AgentOptions(), new LoggingOptions(), new LeasesOptions(), new ReconcilerOptions(), new PoolsOptions());
+    public const string SectionName = "Capacity";
+
+    public const int MaxReservePercent = 50;
+
+    /// <summary>
+    /// Share of the VHDX root's volume (the CSV) that HyperVolume never allocates into, so it can never fill the volume
+    /// the VMs' own disks live on. Whole percent, 0..<see cref="MaxReservePercent"/>.
+    /// </summary>
+    public int ReservePercent { get; set; } = 10;
+}
+
+/// <summary>Everything loaded from agent.json.</summary>
+public sealed record AgentSettings(AgentOptions Agent, LoggingOptions Logging, LeasesOptions Leases, ReconcilerOptions Reconciler, PoolsOptions Pools, CapacityOptions Capacity)
+{
+    public static AgentSettings Defaults() => new(new AgentOptions(), new LoggingOptions(), new LeasesOptions(), new ReconcilerOptions(), new PoolsOptions(), new CapacityOptions());
 }

@@ -131,22 +131,6 @@ public sealed partial class CimHyperVHost
             return new HyperVError($"VM {vmId} not found on this host");
         }
 
-        // Same resolver as QueryMachines, so controller numbers match the inventory.
-        var vmControllers = QueryControllers(session).ForVm(vmId);
-        var controllers = vmControllers.Select(c => c.InstanceId).ToList();
-
-        // Everything that takes a slot: disk drives (with or without media), DVD drives, anything else on the controller.
-        var occupied = session.QueryInstances(Namespace, Wql, $"SELECT * FROM {RasdClass} WHERE InstanceID LIKE 'Microsoft:{vmId}%'")
-            .Where(r => OwningVmId(r) == vmId && ParentInstanceId(r) is not null)
-            .Select(r => (Controller: ParentInstanceId(r)!, Location: int.TryParse(GetString(r, "AddressOnParent"), out var l) ? l : -1))
-            .ToList();
-
-        if (ChooseSlot(controllers, occupied) is not { } slot)
-        {
-            return new NoFreeScsiSlot(controllers.Count);
-        }
-
-        var controllerId = controllers[slot.ControllerNumber];
         var driveDefault = DefaultSetting(session, RasdClass, DiskDriveSubType);
         var diskDefault = DefaultSetting(session, SasdClass, VirtualHardDiskSubType);
         if (driveDefault is null || diskDefault is null)
@@ -154,11 +138,42 @@ public sealed partial class CimHyperVHost
             return new HyperVError("Hyper-V default disk drive / virtual hard disk settings not found");
         }
 
-        using var drive = new CimInstance(driveDefault);
-        drive.CimInstanceProperties["Parent"].Value = ObjectPath(RasdClass, controllerId);
-        drive.CimInstanceProperties["AddressOnParent"].Value = slot.Location.ToString(CultureInfo.InvariantCulture);
-        var (driveId, driveError) = AddResourceSetting(session, service, systemSettings, drive, cancellationToken);
-        driveId ??= driveError is null ? FindChildInstanceId(session, RasdClass, vmId, controllerId, slot.Location) : null;
+        // Pick a slot and add an empty drive there. Callers hold the per-VM lock, so only something outside the agent
+        // (an admin, another tool) can take the slot between the scan and the add: if the add fails, re-scan and
+        // retry once with a fresh slot choice.
+        IReadOnlyList<ScsiController> vmControllers = [];
+        (int ControllerNumber, int Location) slot = default;
+        string? driveId = null;
+        string? driveError = null;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            // Same resolver and occupancy as QueryMachines, so numbers and free-slot counts match the inventory.
+            // Only existing SCSI controllers; IDE is never considered and no controller is ever added.
+            var index = QueryControllers(session);
+            vmControllers = index.ForVm(vmId);
+            var occupancy = QueryOccupancy(session, index, $"Microsoft:{vmId}%");
+            var occupied = occupancy.Select(o => (o.Controller.InstanceId, o.Location)).ToList();
+            if (ChooseSlot([.. vmControllers.Select(c => c.InstanceId)], occupied) is not { } chosen)
+            {
+                return new NoFreeScsiSlot(vmControllers.Count, SlotUsage(vmControllers, occupancy).UsedSlots);
+            }
+
+            slot = chosen;
+            var controllerId = vmControllers[slot.ControllerNumber].InstanceId;
+            using var drive = new CimInstance(driveDefault);
+            drive.CimInstanceProperties["Parent"].Value = ObjectPath(RasdClass, controllerId);
+            drive.CimInstanceProperties["AddressOnParent"].Value = slot.Location.ToString(CultureInfo.InvariantCulture);
+            (driveId, driveError) = AddResourceSetting(session, service, systemSettings, drive, cancellationToken);
+            driveId ??= driveError is null ? FindChildInstanceId(session, RasdClass, vmId, controllerId, slot.Location) : null;
+            if (driveError is null)
+            {
+                break; // Hyper-V accepted it; never add a second drive, even if the new one can't be found.
+            }
+
+            logger.LogWarning("Adding a disk drive to VM {VmId} at SCSI {Controller}:{Location} failed (attempt {Attempt}): {Error}",
+                vmId, slot.ControllerNumber, slot.Location, attempt, driveError);
+        }
+
         if (driveError is not null || driveId is null)
         {
             return new HyperVError($"Adding a disk drive at SCSI {slot.ControllerNumber}:{slot.Location}: {driveError ?? "the new drive could not be found"}");

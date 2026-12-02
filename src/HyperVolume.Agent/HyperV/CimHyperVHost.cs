@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Volumes;
 using Microsoft.Management.Infrastructure;
 
@@ -12,6 +13,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     private const string Namespace = @"root\virtualization\v2";
     private const string Wql = "WQL";
     private const string RealizedSystemType = "Microsoft:Hyper-V:System:Realized";
+    private const string SnapshotSystemTypePrefix = "Microsoft:Hyper-V:Snapshot:";
     private const string ScsiControllerSubType = "Microsoft:Hyper-V:Synthetic SCSI Controller";
     private const string DiskDriveSubType = "Microsoft:Hyper-V:Synthetic Disk Drive";
     private const string VirtualHardDiskSubType = "Microsoft:Hyper-V:Virtual Hard Disk";
@@ -38,6 +40,12 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     public Task<DiskRemovalResult> RemoveDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken) =>
         Task.Run<DiskRemovalResult>(() =>
         {
+            if (CheckpointFiles.IsCheckpointDiskPath(disk.Path))
+            {
+                // Last line of defence: callers already refuse. The data written since the checkpoint lives in this file.
+                return new HyperVError($"Refusing to remove {disk.Path} from VM {vmId}: it is a checkpoint differencing disk; removing it would lose data.");
+            }
+
             try
             {
                 using var session = CimSession.Create(null);
@@ -82,6 +90,34 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
         controllerResolver.Index(QueryAllocations(session, "Msvm_ResourceAllocationSettingData", ScsiControllerSubType)
             .Select(c => new ScsiControllerSetting(GetString(c, "InstanceID") ?? "", GetString(c, "Address"), GetStringArray(c, "VirtualSystemIdentifiers"))));
 
+    /// <summary>
+    /// Every SCSI location in use on this host: any RASD (disk drive with or without media, DVD drive, anything) whose
+    /// controller resolves to a SCSI controller. IDE and other parents are ignored. Disks themselves (SASDs) sit in a
+    /// drive, not a location, so they aren't counted twice.
+    /// </summary>
+    private static List<(ScsiController Controller, int Location)> QueryOccupancy(CimSession session, ScsiControllerIndex controllers, string? instanceIdLike = null) =>
+        session.QueryInstances(Namespace, Wql,
+                "SELECT InstanceID, Parent, AddressOnParent FROM Msvm_ResourceAllocationSettingData"
+                + (instanceIdLike is null ? "" : $" WHERE InstanceID LIKE '{EscapeWql(instanceIdLike)}'"))
+            .Select(r => (InstanceId: GetString(r, "InstanceID"), Parent: ParentInstanceId(r), Address: GetString(r, "AddressOnParent")))
+            .Where(r => r.InstanceId is not null && r.Address is not null)
+            .Select(r => (Controller: controllers.Resolve(r.InstanceId!, r.Parent), Location: int.TryParse(r.Address, out var l) ? l : -1))
+            .Where(r => r.Controller is not null && r.Location is >= 0 and < ScsiLocationsPerController)
+            .Select(r => (r.Controller!, r.Location))
+            .ToList();
+
+    /// <summary>Slot usage of one VM from the host-wide occupancy (distinct locations on its own controllers).</summary>
+    internal static ScsiSlotUsage SlotUsage(IReadOnlyList<ScsiController> vmControllers, IEnumerable<(ScsiController Controller, int Location)> occupancy)
+    {
+        var mine = vmControllers.Select(c => c.InstanceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var used = occupancy
+            .Where(o => mine.Contains(o.Controller.InstanceId))
+            .Select(o => (Controller: o.Controller.InstanceId.ToUpperInvariant(), o.Location))
+            .Distinct()
+            .Count();
+        return new ScsiSlotUsage(vmControllers.Count, used);
+    }
+
     private List<VirtualMachine> QueryMachines(CimSession session)
     {
         // Exact class match excludes Msvm_PlannedComputerSystem (incoming live migration). The host itself is also
@@ -94,14 +130,26 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
 
         // The realized (current, not checkpoint) settings of each VM, which also carry its Notes.
         var realizedNotes = new Dictionary<Guid, string?>();
+        var checkpointTypes = new Dictionary<Guid, CheckpointType>();
         foreach (var settings in session.QueryInstances(Namespace, Wql,
-                     $"SELECT VirtualSystemIdentifier, Notes FROM Msvm_VirtualSystemSettingData WHERE VirtualSystemType = '{RealizedSystemType}'"))
+                     $"SELECT VirtualSystemIdentifier, Notes, UserSnapshotType FROM Msvm_VirtualSystemSettingData WHERE VirtualSystemType = '{RealizedSystemType}'"))
         {
             if (Guid.TryParse(GetString(settings, "VirtualSystemIdentifier"), out var id))
             {
                 realizedNotes[id] = ReadNotes(settings);
+                checkpointTypes[id] = CheckpointTypeFrom(settings.CimInstanceProperties["UserSnapshotType"]?.Value);
             }
         }
+
+        // Every checkpoint is its own settings object (VirtualSystemType Microsoft:Hyper-V:Snapshot:Realized for
+        // standard/production checkpoints, ...:Snapshot:Recovery for the ones backup software takes), whose
+        // VirtualSystemIdentifier is the VM's ID.
+        var checkpointCounts = session.QueryInstances(Namespace, Wql,
+                $"SELECT VirtualSystemIdentifier, VirtualSystemType FROM Msvm_VirtualSystemSettingData WHERE VirtualSystemType LIKE '{SnapshotSystemTypePrefix}%'")
+            .Select(s => Guid.TryParse(GetString(s, "VirtualSystemIdentifier"), out var id) ? id : Guid.Empty)
+            .Where(id => id != Guid.Empty)
+            .GroupBy(id => id)
+            .ToDictionary(g => g.Key, g => g.Count());
 
         // Settings for checkpoints share these classes; their InstanceIDs start with the checkpoint's ID, not a VM's,
         // so grouping by VM ID (in the index) drops them.
@@ -109,6 +157,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
         var drives = QueryAllocations(session, "Msvm_ResourceAllocationSettingData", DiskDriveSubType)
             .ToDictionary(d => GetString(d, "InstanceID") ?? "", StringComparer.OrdinalIgnoreCase);
         var disks = QueryAllocations(session, "Msvm_StorageAllocationSettingData", VirtualHardDiskSubType);
+        var occupancy = QueryOccupancy(session, controllers);
 
         var disksByVm = new Dictionary<Guid, List<AttachedVirtualDisk>>();
         foreach (var disk in disks)
@@ -148,10 +197,23 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                     VmStateMapper.FromEnabledState(enabledState),
                     enabledState,
                     disksByVm.TryGetValue(vm.Id, out var vmDisks) ? vmDisks : [],
-                    realizedNotes[vm.Id]);
+                    realizedNotes[vm.Id],
+                    SlotUsage(controllers.ForVm(vm.Id), occupancy),
+                    new VmCheckpoints(checkpointCounts.GetValueOrDefault(vm.Id), checkpointTypes.GetValueOrDefault(vm.Id)));
             })
             .ToList();
     }
+
+    /// <summary><c>UserSnapshotType</c>: 2 Disabled, 3 Production, 4 ProductionOnly, 5 Standard.</summary>
+    internal static CheckpointType CheckpointTypeFrom(object? value) =>
+        (value is null ? null : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)) switch
+        {
+            "2" => CheckpointType.Disabled,
+            "3" => CheckpointType.Production,
+            "4" => CheckpointType.ProductionOnly,
+            "5" => CheckpointType.Standard,
+            _ => CheckpointType.Unknown,
+        };
 
     /// <summary><c>Notes</c> is <c>string[]</c> in the v2 namespace (one entry per line); tolerate a plain string too.</summary>
     private static string? ReadNotes(CimInstance settings) => settings.CimInstanceProperties["Notes"]?.Value switch
@@ -161,8 +223,21 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
         _ => null,
     };
 
-    public Task<VirtualDiskSizeResult> GetVirtualDiskSizeAsync(string path, CancellationToken cancellationToken) =>
-        Task.Run<VirtualDiskSizeResult>(() =>
+    public async Task<VirtualDiskSizeResult> GetVirtualDiskSizeAsync(string path, CancellationToken cancellationToken) =>
+        (await GetVirtualDiskInfoAsync(path, cancellationToken).ConfigureAwait(false)).Value switch
+        {
+            VirtualDiskInfo info => new VirtualDiskSize(info.VirtualSizeBytes),
+            HyperVError error => error,
+            _ => new HyperVError($"No result reading {path}"),
+        };
+
+    /// <summary>
+    /// <c>Msvm_ImageManagementService.GetVirtualHardDiskSettingData(Path)</c> → embedded
+    /// <c>Msvm_VirtualHardDiskSettingData</c>: <c>Type</c> (2 fixed, 3 dynamic, 4 differencing), <c>ParentPath</c>,
+    /// <c>MaxInternalSize</c>. Read-only; works on attached and in-use files.
+    /// </summary>
+    public Task<VirtualDiskInfoResult> GetVirtualDiskInfoAsync(string path, CancellationToken cancellationToken) =>
+        Task.Run<VirtualDiskInfoResult>(() =>
         {
             try
             {
@@ -191,17 +266,19 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                     return new HyperVError($"GetVirtualHardDiskSettingData for {path} returned {returnValue}");
                 }
 
-                long? size = result.OutParameters["SettingData"]?.Value switch
+                var info = result.OutParameters["SettingData"]?.Value switch
                 {
-                    string embedded => ParseMaxInternalSize(embedded),
-                    CimInstance instance => instance.CimInstanceProperties["MaxInternalSize"]?.Value is { } value
-                        ? Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture)
-                        : null,
+                    string embedded => ParseDiskInfo(path, embedded),
+                    CimInstance instance => DiskInfo(
+                        path,
+                        instance.CimInstanceProperties["Type"]?.Value?.ToString(),
+                        instance.CimInstanceProperties["ParentPath"]?.Value as string,
+                        instance.CimInstanceProperties["MaxInternalSize"]?.Value?.ToString()),
                     _ => null,
                 };
 
-                return size is { } bytes
-                    ? new VirtualDiskSize(bytes)
+                return info is not null
+                    ? info
                     : new HyperVError($"GetVirtualHardDiskSettingData for {path} returned no MaxInternalSize");
             }
             catch (CimException ex)
@@ -214,23 +291,44 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     /// <c>SettingData</c> is an embedded <c>Msvm_VirtualHardDiskSettingData</c> instance in CIM-XML, e.g.
     /// <c>&lt;INSTANCE&gt;&lt;PROPERTY NAME="MaxInternalSize" TYPE="uint64"&gt;&lt;VALUE&gt;10737418240&lt;/VALUE&gt;...</c>.
     /// </summary>
-    internal static long? ParseMaxInternalSize(string embeddedInstance)
+    internal static long? ParseMaxInternalSize(string embeddedInstance) => ParseDiskInfo("", embeddedInstance)?.VirtualSizeBytes;
+
+    /// <summary>Type, ParentPath and MaxInternalSize from the embedded instance; null without a readable size.</summary>
+    internal static VirtualDiskInfo? ParseDiskInfo(string path, string embeddedInstance)
     {
         try
         {
-            var value = System.Xml.Linq.XDocument.Parse(embeddedInstance)
+            var properties = System.Xml.Linq.XDocument.Parse(embeddedInstance)
                 .Descendants()
-                .Where(e => e.Name.LocalName == "PROPERTY" && (string?)e.Attribute("NAME") == "MaxInternalSize")
-                .Select(e => e.Elements().FirstOrDefault(v => v.Name.LocalName == "VALUE")?.Value)
-                .FirstOrDefault();
-            return ulong.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var bytes) && bytes <= long.MaxValue
-                ? (long)bytes
-                : null;
+                .Where(e => e.Name.LocalName == "PROPERTY" && e.Attribute("NAME") is not null)
+                .GroupBy(e => (string)e.Attribute("NAME")!, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.First().Elements().FirstOrDefault(v => v.Name.LocalName == "VALUE")?.Value,
+                    StringComparer.OrdinalIgnoreCase);
+            return DiskInfo(path, properties.GetValueOrDefault("Type"), properties.GetValueOrDefault("ParentPath"), properties.GetValueOrDefault("MaxInternalSize"));
         }
         catch (System.Xml.XmlException)
         {
             return null;
         }
+    }
+
+    private static VirtualDiskInfo? DiskInfo(string path, string? type, string? parentPath, string? maxInternalSize)
+    {
+        if (!ulong.TryParse(maxInternalSize, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var bytes) || bytes > long.MaxValue)
+        {
+            return null;
+        }
+
+        var diskType = type switch
+        {
+            "2" => VirtualDiskType.Fixed,
+            "3" => VirtualDiskType.Dynamic,
+            "4" => VirtualDiskType.Differencing,
+            _ => VirtualDiskType.Unknown,
+        };
+        return new VirtualDiskInfo(path, diskType, string.IsNullOrWhiteSpace(parentPath) ? null : parentPath, (long)bytes);
     }
 
     private static List<CimInstance> QueryAllocations(CimSession session, string className, string subType) =>

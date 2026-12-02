@@ -3,7 +3,7 @@ using HyperVolume.Protocol;
 namespace HyperVolume.Agent.Handlers;
 
 /// <summary>Turns one request line into exactly one response. Never throws (except on shutdown cancellation).</summary>
-public sealed class RequestDispatcher(HandshakeHandler handshake, VolumeRequestHandler volumes, ILogger<RequestDispatcher> logger)
+public sealed class RequestDispatcher(HandshakeHandler handshake, VolumeRequestHandler volumes, PoolRequestHandler pools, ILogger<RequestDispatcher> logger)
 {
     public Task<AgentResponse> DispatchAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
         ProtocolCodec.DecodeRequest(line) switch
@@ -24,6 +24,8 @@ public sealed class RequestDispatcher(HandshakeHandler handshake, VolumeRequestH
                 DetachVolumeRequest detach => await volumes.DetachAsync(detach, caller, cancellationToken).ConfigureAwait(false),
                 ResizeVolumeRequest resize => await volumes.ResizeAsync(resize, caller, cancellationToken).ConfigureAwait(false),
                 DeleteVolumeRequest delete => await volumes.DeleteAsync(delete, caller, cancellationToken).ConfigureAwait(false),
+                CapacityRequest capacity => await pools.CapacityAsync(capacity, caller, cancellationToken).ConfigureAwait(false),
+                ListVolumesRequest list => await pools.ListVolumesAsync(list, caller, cancellationToken).ConfigureAwait(false),
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

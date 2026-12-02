@@ -620,6 +620,51 @@ public sealed class VolumeReconcilerTests : IDisposable
     }
 
     [Fact]
+    public async Task Handshake_ReportsScsiSlots_AndMaxManagedVolumes()
+    {
+        _hyperV.ControllersPerVm = 2;
+        var volume = NewVolume(DefaultPool, "pvc-a");
+        var me = _hyperV.AddVm("node-1", VmState.Running, DiskFor(volume, 4));
+        _hyperV.OtherDevices[me.Id] = [(0, 0), (0, 1)]; // OS disk and a DVD drive
+        await Cycle();
+
+        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(me.Id)).Value);
+
+        Assert.Equal(2, response.ScsiControllerCount);
+        Assert.Equal(128 - 3, response.ScsiFreeSlots);
+        Assert.Equal(1, response.ManagedAttachedCount);
+        Assert.Equal(1 + 125, response.MaxManagedVolumes);
+    }
+
+    [Fact]
+    public void Handshake_NotReady_HasNoSlotFigures()
+    {
+        var me = _hyperV.AddVm("node-1", VmState.Running);
+
+        var response = Assert.IsType<HandshakeResponse>(Handshake.Handle(new HandshakeRequest(), new CallerContext(me.Id)).Value);
+
+        Assert.Null(response.ScsiControllerCount);
+        Assert.Null(response.MaxManagedVolumes);
+    }
+
+    [Fact]
+    public async Task Reconciler_IgnoresTheQuotaLockFile()
+    {
+        _hyperV.AddVm("node-1", VmState.Running);
+        await Cycle(); // creates _default
+        var lockFile = Path.Combine(_root.Combine(DefaultPool), PoolQuotaLock.FileName);
+        File.WriteAllText(lockFile, "");
+        var logsBefore = _log.Entries.Count;
+
+        await Cycle();
+        await Cycle();
+
+        Assert.True(File.Exists(lockFile));
+        Assert.Empty(_inventory.Current!.Volumes);
+        Assert.DoesNotContain(_log.Entries.Skip(logsBefore), e => e.Message.Contains(PoolQuotaLock.FileName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task Inventory_DiskOnControllerWithoutVmbusId_StillAppears_WithNullId()
     {
         var volume = NewVolume(DefaultPool, "pvc-a");
