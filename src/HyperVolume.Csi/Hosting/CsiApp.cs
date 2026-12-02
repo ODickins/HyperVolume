@@ -28,8 +28,10 @@ public static class CsiApp
         builder.Services.Configure<HostOptions>(host => host.ShutdownTimeout = options.ShutdownTimeout);
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(binding);
+        builder.Services.AddSingleton<DetachedOperations>();
         builder.Services.AddHostedService<UnixSocketPreparation>();
-        builder.Services.AddGrpc();
+        builder.Services.AddHostedService<DetachedOperationsDrain>();
+        builder.Services.AddGrpc(grpc => grpc.Interceptors.Add<CallLoggingInterceptor>());
 
         var app = builder.Build();
         app.MapGrpcService<IdentityService>();

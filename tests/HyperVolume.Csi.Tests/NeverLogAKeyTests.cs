@@ -1,0 +1,145 @@
+using System.Text.RegularExpressions;
+using Csi.V1;
+using Grpc.Core;
+
+namespace HyperVolume.Csi.Tests;
+
+/// <summary>
+/// The agent's "never log a key" rule, for the driver: the agent key (read from the mounted Secret) and CSI
+/// <c>secrets</c> maps (fields marked <c>csi_secret</c>) never reach a log. A protobuf message's ToString() prints every
+/// field, secrets included, so no request or response object may be logged at all.
+/// </summary>
+public sealed partial class NeverLogAKeyTests : IDisposable
+{
+    private const string Secret = "S3CRET-6f1d0c2a9b8e4d7f";
+
+    private readonly TempFolder _folder = new();
+
+    public void Dispose() => _folder.Dispose();
+
+    [Fact]
+    public async Task SecretsInRequests_NeverReachTheLog_EvenAtTrace()
+    {
+        await using var driver = await RunningDriver.StartAsync(_folder, "node", "--log-level", "Trace");
+        var node = new Node.NodeClient(driver.Channel);
+        var controller = new Controller.ControllerClient(driver.Channel);
+
+        var stage = new NodeStageVolumeRequest { VolumeId = "s/pvc-a", StagingTargetPath = "/staging" };
+        stage.Secrets.Add("authKey", Secret);
+        var create = new CreateVolumeRequest { Name = "pvc-a" };
+        create.Secrets.Add("authKey", Secret);
+
+        await Assert.ThrowsAsync<RpcException>(() => node.NodeStageVolumeAsync(stage).ResponseAsync);
+        await Assert.ThrowsAsync<RpcException>(() => controller.CreateVolumeAsync(create).ResponseAsync);
+
+        var logged = driver.Logs.Everything;
+        Assert.Contains("/csi.v1.Node/NodeStageVolume", logged, StringComparison.Ordinal);
+        Assert.Contains("/csi.v1.Controller/CreateVolume", logged, StringComparison.Ordinal);
+        Assert.DoesNotContain(Secret[..12], logged, StringComparison.Ordinal);
+        Assert.DoesNotContain("pvc-a", logged, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheKeyFile_IsNeverRead_OrLogged_AtStartup()
+    {
+        var keyFile = _folder.File("authKey");
+        await File.WriteAllTextAsync(keyFile, Secret);
+
+        await using var driver = await RunningDriver.StartAsync(_folder, "node", "--log-level", "Trace", "--key-file", keyFile);
+
+        Assert.DoesNotContain(Secret[..12], driver.Logs.Everything, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DriverSource_NeverLogsMessagesOrSecrets()
+    {
+        var source = Path.Combine(Repo.Root().FullName, "src", "HyperVolume.Csi");
+        var files = Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            .ToList();
+        Assert.NotEmpty(files);
+
+        var offending = new List<string>();
+        foreach (var file in files)
+        {
+            var text = string.Join('\n', File.ReadLines(file).Select(l => l.TrimStart().StartsWith("//", StringComparison.Ordinal) ? string.Empty : l));
+
+            // Destructuring anywhere (Serilog-style {@...} renders whole objects), and the protobuf JSON formatter.
+            foreach (Match m in Regex.Matches(text, @"\{@|JsonFormatter"))
+            {
+                offending.Add($"{file}:{Line(text, m.Index)}: {m.Value}");
+            }
+
+            // Every logging call's arguments: no request/response objects, no secrets maps, no key material.
+            foreach (Match call in LogCall().Matches(text))
+            {
+                if (Offence(call.Groups["args"].Value) is { } offence)
+                {
+                    offending.Add($"{file}:{Line(text, call.Index)}: {offence}");
+                }
+            }
+        }
+
+        Assert.Empty(offending);
+    }
+
+    [Theory]
+    [InlineData("""logger.LogInformation("Got {Request}", request);""")]
+    [InlineData("""logger.LogDebug("Got {Request}", request.ToString());""")]
+    [InlineData("""logger.Log(level, "Secrets {S}", request.Secrets);""")]
+    [InlineData("""logger.LogWarning("Stage {Request}",\n    context, request);""")]
+    [InlineData("""logger.LogInformation("Key {Key}", key);""")]
+    [InlineData("""logger.LogInformation("Done {Response}", response);""")]
+    [InlineData("""logger.LogError("Bad {Text}", File.ReadAllText(options.KeyFile));""")]
+    [InlineData("""logger.LogInformation($"Stage {request}");""")]
+    public void TheScan_CatchesTheseLines(string line)
+    {
+        var call = LogCall().Match(line);
+        Assert.True(call.Success);
+        Assert.NotNull(Offence(call.Groups["args"].Value));
+    }
+
+    [Theory]
+    [InlineData("""logger.LogDebug("CSI {Method} OK in {ElapsedMs} ms", context.Method, ElapsedMs(started));""")]
+    [InlineData("""logger.LogInformation("Stage {VolumeId}", request.VolumeId);""")]
+    [InlineData("""logger.LogInformation("Removed a stale socket at {SocketPath}", options.SocketPath);""")]
+    [InlineData("""logger.LogWarning("--key-file is ignored in resizer mode (the \"key\" is never read)");""")]
+    public void TheScan_AllowsTheseLines(string line)
+    {
+        var call = LogCall().Match(line);
+        Assert.True(call.Success);
+        Assert.Null(Offence(call.Groups["args"].Value));
+    }
+
+    /// <summary>
+    /// Why a logging call's arguments are not allowed, or null. Message templates must be constant (an interpolated
+    /// message hides its values from this scan); the text of string literals is not inspected.
+    /// </summary>
+    private static string? Offence(string arguments)
+    {
+        if (arguments.Contains("$\"", StringComparison.Ordinal) || arguments.Contains("$@\"", StringComparison.Ordinal))
+        {
+            return "interpolated log message";
+        }
+
+        var code = StringLiteral().Replace(arguments, "\"\"");
+        return ForbiddenLogArgument().Match(code) is { Success: true } bad ? $"logs '{bad.Value}'" : null;
+    }
+
+    [GeneratedRegex(@"@?""(?:[^""\\]|\\.)*""")]
+    private static partial Regex StringLiteral();
+
+    private static int Line(string text, int index) => text.AsSpan(0, index).Count('\n') + 1;
+
+    /// <summary>A logging call up to its closing <c>);</c>, across lines.</summary>
+    [GeneratedRegex(@"\bLog(?:Trace|Debug|Information|Warning|Error|Critical)?\s*\((?<args>[^;]*)\)\s*;", RegexOptions.Singleline)]
+    private static partial Regex LogCall();
+
+    /// <summary>
+    /// A whole request or response (not a member of it: <c>request.VolumeId</c> is fine), any secrets map, any
+    /// ToString() of a message, or anything key-like.
+    /// </summary>
+    [GeneratedRegex(@"\b(?:request|response)\b(?!\.(?!ToString\b|Secrets\b)\w)|\.Secrets\b|\bsecrets?\b|\b(?:auth)?key\b|KeyFile\b|ReadAll", RegexOptions.IgnoreCase)]
+    private static partial Regex ForbiddenLogArgument();
+}
