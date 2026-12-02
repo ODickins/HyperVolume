@@ -81,6 +81,8 @@ Status: done (commits bb5e229, b806c8a, 6eb4df5 and the docs commit that adds th
 
 **Exit:** pool tests against a model of the agent's connection rules (keep-alive timing, cumulative failure close, discarded timed-out connections); client tests against the fake agent.
 
+Status: done (commits 0eba331, d9ab58d, aafc015, 23e5e2a and the docs commit that adds this line). Timeouts: create/attach/detach/resize/delete 90 s. Agent-rule notes from checking the code are in design §10.
+
 ## Stage 4 — Rule modules (pure code, no I/O)
 **Goal:** every safety decision is a pure function with a table test before any device code exists.
 
