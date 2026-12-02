@@ -33,6 +33,24 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal("/var/lib/kubelet", options.KubeletDir);
         Assert.Equal("/var/lib/kubelet/plugins/csi.hypervolume.io", options.PluginDir);
         Assert.Equal(TimeSpan.FromSeconds(110), options.ShutdownTimeout);
+        Assert.Equal(2, options.AgentClient.MaxConnections);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.AgentClient.RequestTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(90), options.AgentClient.VolumeOperationTimeout);
+    }
+
+    [LinuxFact]
+    public void AgentClientOptions_AreBound_AndRangeChecked()
+    {
+        var options = Options.Load(
+            "--mode", "node", "--key-file", _keyFile, "--agent-connections", "3", "--agent-timeout=20", "--agent-volume-timeout", "100");
+
+        Assert.Equal(3, options.AgentClient.MaxConnections);
+        Assert.Equal(TimeSpan.FromSeconds(20), options.AgentClient.RequestTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(100), options.AgentClient.VolumeOperationTimeout);
+
+        var errors = Options.Errors("--mode", "node", "--key-file", _keyFile, "--agent-connections", "4", "--agent-timeout", "0", "--agent-volume-timeout", "120");
+        Assert.Equal(3, errors.Count);
+        Assert.Contains(errors, e => e.StartsWith("--agent-connections: '4' must be a whole number from 1 to 3", StringComparison.Ordinal));
     }
 
     [LinuxFact]

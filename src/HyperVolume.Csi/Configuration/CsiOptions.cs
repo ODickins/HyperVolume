@@ -1,3 +1,4 @@
+using HyperVolume.Csi.Agent;
 using Microsoft.Extensions.Logging;
 
 namespace HyperVolume.Csi.Configuration;
@@ -33,6 +34,9 @@ public sealed record CsiOptions
 
     /// <summary>The driver's own host directory (socket, locks). Defaults to <c>&lt;kubeletDir&gt;/plugins/csi.hypervolume.io</c>.</summary>
     public required string PluginDir { get; init; }
+
+    /// <summary>Agent connection pool and request timeouts (node mode; <c>--agent-connections</c>, <c>--agent-timeout</c>, <c>--agent-volume-timeout</c>).</summary>
+    public AgentClientOptions AgentClient { get; init; } = new();
 
     /// <summary>How long SIGTERM waits for in-flight calls and detached operations (under the pod's 120 s grace period).</summary>
     public TimeSpan ShutdownTimeout { get; init; } = DefaultShutdownTimeout;

@@ -1,4 +1,5 @@
 using System.Collections;
+using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Configuration;
 using HyperVolume.Csi.Services;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -9,7 +10,8 @@ namespace HyperVolume.Csi.Hosting;
 public static class CsiApp
 {
     /// <param name="configureLogging">Tests add a capturing provider here; production passes nothing.</param>
-    public static WebApplication Build(CsiOptions options, Action<ILoggingBuilder>? configureLogging = null)
+    /// <param name="configureServices">Tests replace services here (the agent transport, the clock); production passes nothing.</param>
+    public static WebApplication Build(CsiOptions options, Action<ILoggingBuilder>? configureLogging = null, Action<IServiceCollection>? configureServices = null)
     {
         // Empty builder: no appsettings.json, no ASPNETCORE_* variables, no default URLs. Settings come only from
         // CsiOptionsLoader, and the only endpoint is the CSI socket.
@@ -32,6 +34,14 @@ public static class CsiApp
         builder.Services.AddHostedService<UnixSocketPreparation>();
         builder.Services.AddHostedService<DetachedOperationsDrain>();
         builder.Services.AddGrpc(grpc => grpc.Interceptors.Add<CallLoggingInterceptor>());
+
+        // Node mode only: the resizer never opens vsock or reads the key file.
+        if (options.Mode == CsiMode.Node)
+        {
+            builder.Services.AddAgentClient(options);
+        }
+
+        configureServices?.Invoke(builder.Services);
 
         var app = builder.Build();
         app.MapGrpcService<IdentityService>();

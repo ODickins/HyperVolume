@@ -6,6 +6,7 @@ using driver::HyperVolume.Csi.Configuration;
 using driver::HyperVolume.Csi.Hosting;
 using Grpc.Net.Client;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace HyperVolume.Csi.Tests;
@@ -122,7 +123,11 @@ public sealed class RunningDriver : IAsyncDisposable
 
     public GrpcChannel Channel { get; }
 
-    public static async Task<RunningDriver> StartAsync(TempFolder folder, string mode, params string[] extraArgs)
+    public static Task<RunningDriver> StartAsync(TempFolder folder, string mode, params string[] extraArgs) =>
+        StartAsync(folder, mode, configureServices: null, extraArgs);
+
+    /// <param name="configureServices">Replaces driver services, e.g. the agent transport (node mode).</param>
+    public static async Task<RunningDriver> StartAsync(TempFolder folder, string mode, Action<IServiceCollection>? configureServices, params string[] extraArgs)
     {
         var args = new List<string> { "--mode", mode, "--endpoint", $"unix://{folder.File("csi.sock")}" };
         if (mode == "node" && !extraArgs.Contains("--key-file"))
@@ -135,7 +140,7 @@ public sealed class RunningDriver : IAsyncDisposable
         args.AddRange(extraArgs);
         var options = Options.Load([.. args]);
         var logs = new CapturingLoggerProvider();
-        var app = CsiApp.Build(options, logging => logging.AddProvider(logs));
+        var app = CsiApp.Build(options, logging => logging.AddProvider(logs), configureServices);
         await app.StartAsync();
         return new RunningDriver(app, options.SocketPath, logs);
     }

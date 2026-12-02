@@ -1,6 +1,11 @@
+extern alias driver;
+
 using System.Text.RegularExpressions;
 using Csi.V1;
+using driver::HyperVolume.Csi.Agent;
 using Grpc.Core;
+using HyperVolume.Csi.FakeAgent;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace HyperVolume.Csi.Tests;
 
@@ -40,13 +45,38 @@ public sealed partial class NeverLogAKeyTests : IDisposable
     }
 
     [LinuxFact]
-    public async Task TheKeyFile_IsNeverRead_OrLogged_AtStartup()
+    public async Task TheKey_IsNeverLogged_AtStartup()
     {
         var keyFile = _folder.File("authKey");
         await File.WriteAllTextAsync(keyFile, Secret);
 
+        // No agent here (no vsock): the readiness loop reads the key, fails to connect and logs that.
         await using var driver = await RunningDriver.StartAsync(_folder, "node", "--log-level", "Trace", "--key-file", keyFile);
+        await AgentHarness.Eventually(() => driver.Logs.Everything.Contains("isn't ready", StringComparison.Ordinal), "the readiness loop's first attempt");
 
+        Assert.DoesNotContain(Secret[..12], driver.Logs.Everything, StringComparison.Ordinal);
+    }
+
+    [LinuxTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheKey_IsNeverLogged_TalkingToAnAgent_RightOrWrong(bool accepted)
+    {
+        var model = new FakeAgentModel(TimeProvider.System);
+        model.AddPool("team-a", accepted ? Secret : "the-agent-has-another-key");
+        model.AddVm(AgentHarness.VmA, "node-a", "team-a");
+        await using var agent = new FakeAgentServer(model, TimeProvider.System, _folder.Path);
+        var socket = agent.Listen(AgentHarness.VmA);
+        var keyFile = _folder.File("authKey");
+        await File.WriteAllTextAsync(keyFile, Secret + "\n");
+
+        await using var driver = await RunningDriver.StartAsync(
+            _folder, "node",
+            services => services.AddSingleton<IAgentTransport>(new UnixSocketAgentTransport(socket)),
+            "--log-level", "Trace", "--key-file", keyFile);
+        await AgentHarness.Eventually(() => driver.Logs.Everything.Contains(accepted ? "The agent is ready" : "refused the key", StringComparison.Ordinal), "the readiness loop's first handshake");
+
+        Assert.NotEmpty(agent.Requests);
         Assert.DoesNotContain(Secret[..12], driver.Logs.Everything, StringComparison.Ordinal);
     }
 

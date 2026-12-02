@@ -27,6 +27,9 @@ public static class CsiOptionsLoader
 
     private const int MaxShutdownTimeoutSeconds = 3600;
 
+    /// <summary>Agent timeouts stay under the sidecars' 120 s and kubelet's ~2 minute call timeouts.</summary>
+    private const int MaxAgentTimeoutSeconds = 115;
+
     private static readonly IReadOnlyDictionary<string, string> Switches = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["--mode"] = "Mode",
@@ -34,6 +37,9 @@ public static class CsiOptionsLoader
         ["--key-file"] = "KeyFile",
         ["--log-level"] = "LogLevel",
         ["--agent-port"] = "AgentPort",
+        ["--agent-connections"] = "AgentConnections",
+        ["--agent-timeout"] = "AgentTimeoutSeconds",
+        ["--agent-volume-timeout"] = "AgentVolumeTimeoutSeconds",
         ["--kubelet-dir"] = "KubeletDir",
         ["--plugin-dir"] = "PluginDir",
         ["--shutdown-timeout"] = "ShutdownTimeoutSeconds",
@@ -44,7 +50,8 @@ public static class CsiOptionsLoader
 
     public const string Usage =
         "Usage: HyperVolume.Csi --mode node|resizer [--endpoint unix:///csi/csi.sock] [--key-file <path>] " +
-        "[--log-level Information] [--agent-port 54810] [--kubelet-dir /var/lib/kubelet] [--plugin-dir <path>] " +
+        "[--log-level Information] [--agent-port 54810] [--agent-connections 2] [--agent-timeout 30] [--agent-volume-timeout 90] " +
+        "[--kubelet-dir /var/lib/kubelet] [--plugin-dir <path>] " +
         "[--shutdown-timeout <seconds>] [--config <settings.json>]";
 
     public static CsiOptionsResult Load(IReadOnlyList<string> args, IEnumerable<KeyValuePair<string, string?>> environment)
@@ -156,6 +163,13 @@ public static class CsiOptionsLoader
             ? ParseDirectory("--plugin-dir", pluginDirValue, errors)
             : $"{kubeletDir}/plugins/csi.hypervolume.io";
         var shutdownTimeout = ParseShutdownTimeout(config["ShutdownTimeoutSeconds"], errors);
+        var defaults = new Agent.AgentClientOptions();
+        var agentClient = defaults with
+        {
+            MaxConnections = ParseInt("--agent-connections", config["AgentConnections"], 1, Agent.AgentClientOptions.MaxPoolSize, defaults.MaxConnections, errors),
+            RequestTimeout = TimeSpan.FromSeconds(ParseInt("--agent-timeout", config["AgentTimeoutSeconds"], 1, MaxAgentTimeoutSeconds, (int)defaults.RequestTimeout.TotalSeconds, errors)),
+            VolumeOperationTimeout = TimeSpan.FromSeconds(ParseInt("--agent-volume-timeout", config["AgentVolumeTimeoutSeconds"], 1, MaxAgentTimeoutSeconds, (int)defaults.VolumeOperationTimeout.TotalSeconds, errors)),
+        };
 
         var keyFile = config["KeyFile"];
         var keyFileGiven = !string.IsNullOrWhiteSpace(keyFile);
@@ -189,6 +203,7 @@ public static class CsiOptionsLoader
             KubeletDir = kubeletDir,
             PluginDir = pluginDir,
             ShutdownTimeout = shutdownTimeout,
+            AgentClient = agentClient,
         };
     }
 
@@ -283,6 +298,22 @@ public static class CsiOptionsLoader
         }
 
         return path.Length > 1 ? path.TrimEnd('/') : path;
+    }
+
+    private static int ParseInt(string option, string? value, int min, int max, int defaultValue, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return defaultValue;
+        }
+
+        if (int.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number >= min && number <= max)
+        {
+            return number;
+        }
+
+        errors.Add($"{option}: '{value}' must be a whole number from {min} to {max}.");
+        return defaultValue;
     }
 
     private static TimeSpan ParseShutdownTimeout(string? value, List<string> errors)
