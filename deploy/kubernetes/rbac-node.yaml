@@ -1,0 +1,63 @@
+# ServiceAccount and RBAC for the node DaemonSet (design §8). A pod has one ServiceAccount, so every container in the
+# node pod (driver, external-provisioner, node-driver-registrar, livenessprobe) holds the union below.
+#
+# Compared with external-provisioner v6.4.1's deploy/kubernetes/rbac.yaml (the pinned sidecar):
+#   kept      persistentvolumes get/list/watch/create/patch/delete, persistentvolumeclaims get/list/watch/update,
+#             storageclasses get/list/watch, events list/watch/create/update/patch: the provisioner's core loop.
+#   kept      csinodes and nodes get/list/watch: the provisioner uses static Node/CSINode objects in
+#             --node-deployment mode, but the driver reads its own Node (orphan check: nodes get) and the
+#             design's union keeps the provisioner's non-node-deployment needs, so a flag change can't break it.
+#   omitted   volumesnapshots / volumesnapshotcontents: no snapshot support; the orphan-finalizer sweep is
+#             disabled with --snapshot-orphan-sweep-interval=0, and a PVC with a snapshot dataSource fails anyway.
+#   omitted   volumeattachments: only watched when the driver has PUBLISH_UNPUBLISH_VOLUME (attachRequired: false).
+#   omitted   the external-provisioner-cfg Role: leases (no --leader-election: one provisioner per node),
+#             csistoragecapacities, pods get, replicasets get (capacity tracking, Stage 13).
+#   never     nodes patch (no driver-side topology relabelling; see the storage-ID runbook), secrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hypervolume-csi-node
+  namespace: hypervolume-system
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: node
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hypervolume-csi-node
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: node
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "delete", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csinodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch", "list", "watch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hypervolume-csi-node
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: node
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-csi-node
+    namespace: hypervolume-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hypervolume-csi-node

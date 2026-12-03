@@ -1,0 +1,15 @@
+# kubectl apply -k deploy/kubernetes   (create the hypervolume-auth Secret first: docs/runbook.md)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - csidriver.yaml
+  - rbac-node.yaml
+  - daemonset-node.yaml
+  - storageclass-xfs.yaml
+# The driver image: change newName for your own registry and newTag for another build (./build-csi.ps1 tags
+# <registry>/hypervolume-csi:<Version> and :dev). Sidecar images are pinned by digest in daemonset-node.yaml.
+images:
+  - name: ghcr.io/odickins/hypervolume-csi
+    newName: ghcr.io/odickins/hypervolume-csi
+    newTag: 0.1.0
