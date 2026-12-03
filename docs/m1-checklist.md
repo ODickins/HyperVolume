@@ -175,7 +175,23 @@ The Stage 11 exit: the chart installs from a locally built image and passes this
 ## 8. Results
 | Item | Result | Notes |
 |---|---|---|
-| | | |
+| Setup | k3s v1.37.2+k3s1, Ubuntu 26.04.1, kernel 7.0.0-44, 1 node VM (config 12.0, 2 SCSI controllers), 1 Hyper-V host, agent 0.1.0 @ 280bb8b, image `:dev` @ 280bb8b | 2026-12-03; single node, so §3 and the cross-host path not run |
+| §1 install + registration | pass | self-check passed; vsock from pod netns (no hostNetwork); node ID = VM ID; label = storage ID; `max_volumes_per_node` 125; `/readyz` ok; 0 key fragments in logs |
+| §2 WFFC PVC + pod | pass | PV nodeAffinity = storage ID; disk at 0:0:0:2 (after the controller-order fix); xfs; identity confirmed (`vpd_pg83 t10`); `findmnt --task 1` sees both mounts |
+| §3 move to another node | not run | needs a second node VM |
+| §4 delete PVC removes VHDX | pass | PV gone; `_default` empty on the host |
+| §5 kubelet restart mid-stage | pass | `systemctl restart k3s` during stage: pod Running, data intact, one staging + one pod mount |
+| §5 driver killed between `device/delete` and `detachVolume` | pass | manual variant (driver stopped, guest teardown by hand): retry rescanned LUN 2, removed the device, detached; agent shows not attached, lease released |
+| §5 VM Off / checkpoint / interrupted mkfs | not run | need host actions |
+| §6 sysfs layout + disk identity | pass | real capture committed; identity = VPD 0x83 T10 `MSFT` + GUID mixed-endian; NAA/wwid carry 12 of 16 bytes |
+| §6 `O_EXCL` busy check | pass | `OSError: [Errno 16] Device or resource busy` while staged |
+| §6 RWOP | pass | second pod refused by the scheduler (`ReadWriteOncePod … already in-use`); publish path under `/var/lib/kubelet/pods/<uid>/volumes/kubernetes.io~csi/<pv>/mount` |
+| §6 block size | pass | `blockdev --getsize64` = 1073741824 = virtual size |
+| §6 sidecar permissions | pass | no `permission denied` in any container log |
+| §6 multipath/LVM | pass | multipathd + LVM active on the node; no holders on the HyperVolume disk |
+| §7 Helm (k3s) | pass | install; `helm upgrade --set driver.logLevel=Debug` rolled the DaemonSet with a staged volume kept mounted and data intact; uninstall kept CSIDriver, namespace, Secret; reinstall adopted the CSIDriver |
+| M2 online expansion | pass | 1 Gi → 2 Gi with the pod running: VHDX grown, guest rescan, xfs grown (`df` 1.9G) |
+| Found and fixed on the way | — | pool key locked out after the first attach (Hyper-V opens pool folder ACLs) → keys moved to `_keys` (5c4fd92); SCSI controllers numbered by InstanceID → WMI order (dc1b5ab); storage-ID change needs the runbook §6 relabel (as documented) plus a new step for a stale old-root unstage (280bb8b) |
 
 When everything passes, mark Stage 9 done (and, with section 7 on both clusters, Stage 11) in [`csi-implementation-plan.md`](csi-implementation-plan.md) (remove
 "owner's M1 checklist pending") and move the verified facts into CLAUDE.md (and switch `--disk-identity` to `strict`
