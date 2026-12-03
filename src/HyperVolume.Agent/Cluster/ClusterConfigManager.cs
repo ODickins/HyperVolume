@@ -156,7 +156,7 @@ public sealed class ClusterConfigManager(
                 return false;
             }
 
-            content = File.ReadAllBytes(path);
+            content = ReadBriefly(path);
             _readProblem = null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -323,6 +323,31 @@ public sealed class ClusterConfigManager(
         finally
         {
             TryDelete(temp);
+        }
+    }
+
+    /// <summary>Delays between read attempts of an existing cluster.json that can't be opened right now.</summary>
+    internal static readonly TimeSpan[] ReadRetryDelays = [TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(400)];
+
+    /// <summary>
+    /// Reads the file, retrying briefly (under a second in all) while it exists but can't be opened: a file just created
+    /// by another host is often held for a moment by an antivirus or backup scanner (a sharing violation or access
+    /// denied). Without the retry a host would start with no settings until the next poll. Other errors, and the last
+    /// attempt's, are thrown to the caller.
+    /// </summary>
+    private static byte[] ReadBriefly(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return File.ReadAllBytes(path);
+            }
+            catch (Exception ex) when (ex is IOException and not FileNotFoundException and not DirectoryNotFoundException or UnauthorizedAccessException
+                && attempt < ReadRetryDelays.Length)
+            {
+                Thread.Sleep(ReadRetryDelays[attempt] * (0.5 + Random.Shared.NextDouble() / 2));
+            }
         }
     }
 

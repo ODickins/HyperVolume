@@ -165,6 +165,28 @@ public sealed class ClusterConfigManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task SharedFileHeldBrieflyByAScanner_IsStillAppliedAtStartup()
+    {
+        // A file another host just created is often opened for a moment by an antivirus or backup scanner; startup must
+        // not give up at once and run with no settings until the next poll (seen on Windows CI in the seeding race).
+        WriteShared(Cluster(ttl: 300, renew: 60));
+        var expected = ClusterSettingsLoader.HashOf(File.ReadAllBytes(SharedPath));
+        using var agent = NewAgent();
+        var held = new FileStream(SharedPath, FileMode.Open, FileAccess.Read, FileShare.None);
+        var release = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(150));
+            await held.DisposeAsync();
+        });
+
+        await agent.StartAsync();
+        await release;
+
+        Assert.Equal(expected, agent.Manager.Current.Hash);
+        Assert.Equal(ClusterConfigSource.Shared, agent.Manager.Current.Source);
+    }
+
+    [Fact]
     public async Task ExistingClusterJson_IsNeverOverwrittenBySeeding_AndLocalSectionsAreIgnoredWithOneWarning()
     {
         WriteShared(Cluster(ttl: 300, renew: 60));
