@@ -211,7 +211,7 @@ The Stage 11 exit: the chart installs from a locally built image and passes this
 | Setup | k3s v1.37.2+k3s1, Ubuntu 26.04.1, kernel 7.0.0-44, 1 node VM (config 12.0, 2 SCSI controllers), 1 Hyper-V host, agent 0.1.0 @ 280bb8b, image `:dev` @ 280bb8b | 2026-12-03; single node, so §3 and the cross-host path not run |
 | §1 install + registration | pass | self-check passed; vsock from pod netns (no hostNetwork); node ID = VM ID; label = storage ID; `max_volumes_per_node` 125; `/readyz` ok; 0 key fragments in logs |
 | §2 WFFC PVC + pod | pass | PV nodeAffinity = storage ID; disk at 0:0:0:2 (after the controller-order fix); xfs; identity confirmed (`vpd_pg83 t10`); `findmnt --task 1` sees both mounts |
-| §3 move to another node | not run | needs a second node VM |
+| §3 move to another node | pass (same host) | second node VM `setup2` (k3s agent, 1 SCSI controller → `max_volumes_per_node` 61) registered with the same storage ID; `setup` cordoned, pod recreated: Ready on `setup2` in 4 s, original marker and checksum, disk at LUN 2 on `setup2`'s controller, identity confirmed; `getVolume` from `setup` shows the lease owned by `setup2`'s VM, `attachedToCaller: false`, and `setup` has no disk. Cross-host path: §3b |
 | §3b live migration between hosts | not run | needs a second host on the same CSV |
 | §4 delete PVC removes VHDX | pass | PV gone; `_default` empty on the host |
 | §5 kubelet restart mid-stage | pass | `systemctl restart k3s` during stage: pod Running, data intact, one staging + one pod mount |
