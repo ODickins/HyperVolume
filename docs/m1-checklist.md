@@ -1,0 +1,158 @@
+# M1 checklist (owner, real Hyper-V)
+
+The exit criteria of Stage 9 (design §15, M1) and the "verify on a real host" items M1 depends on. Run it on a
+**kubeadm** cluster (and optionally k3s) whose Linux nodes are VMs on two or more Hyper-V hosts sharing one CSV.
+Record each result (pass/fail, notes, log excerpts) in the Stage 9 pull request.
+
+Host-side commands: elevated PowerShell on a Hyper-V host (`$agent = 'C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe'`).
+Node-side: bash as root on a node VM (`ssh <node>`, `sudo -i`). Cluster-side: bash with `kubectl`.
+
+```bash
+NS=hypervolume-system; DS=hypervolume-csi-node
+drv() { kubectl -n "$NS" get pod -l app.kubernetes.io/name=hypervolume-csi --field-selector spec.nodeName="$1" -o name; }
+pvof() { kubectl get pvc "$1" -o jsonpath='{.spec.volumeName}'; }
+```
+
+## 0. Setup
+- [ ] Cluster: Kubernetes ≥ 1.35, ≥ 2 Linux worker VMs on **different** hosts, checkpoints disabled on every node VM
+  (`Get-VM | Select Name, CheckpointType`), agent installed on every host, same VHDX root.
+- [ ] Image built and reachable: `./build-csi.ps1 -Registry <registry> -Push` (or imported on every node); the
+  image set in `deploy/kubernetes/kustomization.yaml`.
+- [ ] Install per [`runbook.md`](runbook.md) §1 (Secret from `auth show-key`, `kubectl apply -k deploy/kubernetes`).
+- [ ] Record: Kubernetes version (`kubectl version`), node kernels (`uname -r`), distro, Hyper-V host OS build,
+  agent version (`(Get-Item $agent).VersionInfo.ProductVersion`), image digest
+  (`kubectl -n $NS get pod -o jsonpath='{..imageID}'`).
+
+## 1. Install and registration
+- [ ] **Self-check on a real kubelet**: driver log on every node has `Startup self-check passed`
+  (`kubectl -n $NS logs ds/$DS -c hypervolume-csi | grep -i self-check`). On k3s too, if tested.
+- [ ] **vsock from the pod network namespace**: the driver log shows the agent ready (no repeating
+  `Can't connect to the agent`), i.e. the AF_VSOCK connect to CID 2 works without `hostNetwork`. If it doesn't,
+  record the kernel, retry with `hostNetwork: true`, and note it for the chart.
+- [ ] `kubectl get csinode -o custom-columns='NODE:.metadata.name,ID:.spec.drivers[*].nodeID,KEYS:.spec.drivers[*].topologyKeys'`:
+  node ID = the VM ID (`(Get-VM <vm>).Id` on its host), key `csi.hypervolume.io/storage`.
+- [ ] `kubectl get nodes -L csi.hypervolume.io/storage` = `& $agent storage show` on every host.
+- [ ] `kubectl -n $NS get pods`: 4/4 Running, no restarts after 10 minutes (the provisioner exits if NodeGetInfo
+  fails at its start; it should not have to).
+- [ ] The key never appears in any log (the key goes to `grep` through a pipe, never onto a command line):
+  `kubectl -n $NS logs -l app.kubernetes.io/name=hypervolume-csi --all-containers --tail=-1 | grep -c -F -f <(kubectl -n $NS get secret hypervolume-auth -o jsonpath='{.data.authKey}' | base64 -d | cut -c1-8)` → `0`.
+
+## 2. WFFC PVC binds, pod writes data
+```bash
+kubectl apply -f deploy/kubernetes/examples/pvc.yaml
+kubectl get pvc hypervolume-test                        # Pending: WaitForFirstConsumer
+kubectl apply -f deploy/kubernetes/examples/pod.yaml
+kubectl wait --for=condition=Ready pod/hypervolume-test --timeout=3m
+kubectl get pvc hypervolume-test                        # Bound
+kubectl logs hypervolume-test                           # marker (time, hostname) + df: xfs ~1 GiB
+kubectl exec hypervolume-test -- sh -c 'dd if=/dev/urandom of=/data/blob bs=1M count=64 && sync && md5sum /data/blob' | tee /tmp/hv-md5
+N1=$(kubectl get pod hypervolume-test -o jsonpath='{.spec.nodeName}'); echo "$N1"
+```
+- [ ] The PV's `nodeAffinity` requires `csi.hypervolume.io/storage=<storage ID>`
+  (`kubectl get pv $(pvof hypervolume-test) -o jsonpath='{.spec.nodeAffinity}'`).
+- [ ] Host: `& $agent volume show --name <pv>`: lease owner = `N1`'s VM, attached on its host, no chain.
+- [ ] Node `N1`: `lsblk -o NAME,HCTL,SIZE,FSTYPE,MOUNTPOINTS` shows the disk at `*:0:0:<location>` with xfs, mounted
+  under `/var/lib/kubelet/plugins/kubernetes.io/csi/csi.hypervolume.io/…/globalmount` and the pod's volume dir.
+- [ ] **`findmnt --task 1` from the hostPID pod** sees the host's mounts:
+  `kubectl -n $NS exec $(drv $N1) -c hypervolume-csi -- findmnt --task 1 -n -o TARGET,SOURCE | grep csi.hypervolume.io`
+  lists the staging and publish mounts.
+
+## 3. The pod moves to another node, data intact
+```bash
+kubectl cordon "$N1"
+kubectl delete pod hypervolume-test --wait=true
+kubectl apply -f deploy/kubernetes/examples/pod.yaml
+kubectl wait --for=condition=Ready pod/hypervolume-test --timeout=5m
+N2=$(kubectl get pod hypervolume-test -o jsonpath='{.spec.nodeName}'); echo "$N2"      # ≠ N1
+kubectl logs hypervolume-test                           # the ORIGINAL marker (written on N1)
+kubectl exec hypervolume-test -- md5sum /data/blob      # = /tmp/hv-md5
+kubectl uncordon "$N1"
+```
+- [ ] Same marker and checksum; `volume show` now names `N2`'s VM; `N1` no longer has the disk (`lsblk` on `N1`).
+- [ ] If `N2` is on a different host than `N1`: the lease moved hosts (the cross-host path).
+
+## 4. Deleting the PVC removes the VHDX
+```bash
+kubectl delete pod hypervolume-test --wait=true
+kubectl delete pvc hypervolume-test
+kubectl get pv | grep csi.hypervolume.io               # gone within a minute
+```
+- [ ] Host: `Test-Path <pool folder>\<pv>.vhdx` → `False`; `& $agent volume show --name <pv>` → exit 1 (not found).
+- [ ] Every node's provisioner logged the DeleteVolume (distributed delete fan-out; all OK, no errors left).
+
+## 5. Fault tests
+Start each with a fresh PVC + pod (`kubectl apply -f deploy/kubernetes/examples/pvc.yaml -f deploy/kubernetes/examples/pod.yaml`)
+unless stated, and end with the pod Running and the data intact, or cleanly deleted.
+
+- [ ] **Kubelet restart mid-stage.** Delete the pod and create it again on a node; while `kubectl get pod -w` shows
+  `ContainerCreating`, on that node `systemctl restart kubelet` (k3s: `systemctl restart k3s-agent`). Expected: the pod
+  becomes Running; one staging mount (`findmnt -S /dev/<dev>`: one `globalmount` + one pod mount); no orphan Warning in
+  the driver log after 6 minutes. Repeat with the restart **while the pod is terminating** (orphaned bind mount case):
+  the unpublish completes after kubelet is back.
+- [ ] **VM Off.** With the pod Running on `N1`: on its host `Stop-VM -Name <N1 vm> -TurnOff`. Expected: the agent
+  detaches the disk from the Off VM and releases the lease within `Reconciler:IntervalSeconds` (`volume show`). Then
+  `kubectl delete pod hypervolume-test --force --grace-period=0` and recreate it: it runs on another node with the
+  data intact. Start `N1` again: no stale mount, no orphan Warning on `N1`.
+- [ ] **Checkpoint between NodeStage attempts.** Make the first NodeStage fail retryably (e.g. stop the agent on the
+  node's host: `Stop-Service HyperVolumeAgent`), create the pod, then take a checkpoint of the node VM
+  (`Set-VM <vm> -CheckpointType Standard; Checkpoint-VM <vm>`), start the agent. Expected: NodeStage refuses with a
+  checkpoint error (`inCheckpointChain` / `vmHasCheckpoints` → `FailedPrecondition`) and **never** detaches or touches
+  the `.avhdx`; the driver and agent warn about checkpoints. Clean up: delete the checkpoint (merge) with
+  `Remove-VMCheckpoint`, `Set-VM <vm> -CheckpointType Disabled`; the pod then runs.
+- [ ] **Driver killed between `device/delete` and `detachVolume`.** On a node with the pod Running, delete the pod
+  and, as soon as the unstage starts (driver log `NodeUnstage` for the volume), kill the driver on the node:
+  `pkill -9 -f /usr/local/bin/hypervolume-csi`. (**Not** `kill 1` inside the container: with `hostPID` PID 1 is the
+  node's init.) The window is
+  small: if it's missed, repeat, or instead run the guest step by hand on the node (`echo 1 > /sys/block/<dev>/device/delete`
+  while the driver is stopped). Expected: after the driver restarts, kubelet retries NodeUnstage, which rescans, finds
+  the disk gone from the guest, calls `detachVolume` and succeeds; `volume show` shows it detached; the PVC can be
+  used on another node.
+- [ ] **Interrupted mkfs** (optional for M1, design §15): power off the node VM during the first NodeStage of a new
+  volume (a large PVC makes mkfs longer); after restart NodeStage refuses with the interrupted-mkfs message; the
+  runbook §5 recovers it.
+
+## 6. "Verify on a real host" items (from CLAUDE.md and the design)
+Each item: run the command, record the output in the PR, and tick it if it matches the expectation.
+
+- [ ] **vsock handshake from the guest** (CLAUDE.md "Agent client"): already covered by §1 (the readiness loop
+  connects to CID 2, sends `handshake`, reads the reply). Also note what the driver logs when the agent is stopped
+  (`Stop-Service HyperVolumeAgent`): connection refused/reset, back-off, ready again after `Start-Service`.
+- [ ] **sysfs layout** (Guest disk lookup): on a node with 2+ HyperVolume disks attached, run `tools/capture-sysfs.sh`
+  (v2, also captures `vpd_pg83`/`vpd_pg80`/`wwid`/`by-id`) and commit the tarball to
+  `tests/HyperVolume.Csi.Tests/Fixtures/sysfs-captured/` (un-skips `CapturedSysfs_EveryScsiDiskIsFoundByItsControllerAndLun`).
+  Check storvsc addresses are always `N:0:0:<lun>` and the targeted scan (`echo "0 0 <lun>" > /sys/class/scsi_host/hostN/scan`)
+  makes a hot-attached disk appear.
+- [ ] **Disk identity encoding**: from the capture and `Get-VHD <path> | Select DiskIdentifier` (and the agent's
+  `virtualDiskId` in the driver's NodeStage log), find which guest source (`vpd_pg83` designator, serial, `wwid`, by-id)
+  holds the VHDX's disk ID and in which encoding, and that it is stable across detach/attach. Until then the driver
+  runs `--disk-identity warn`; record any `disk identity` Warnings from NodeStage.
+- [ ] **`O_EXCL` busy check**: with a volume staged (mounted only in the host namespace), the driver's busy check sees it:
+  ```bash
+  kubectl -n $NS exec $(drv <node>) -c hypervolume-csi -- python3 -c "import os; os.open('/dev/<dev>', os.O_RDONLY|os.O_EXCL)"
+  ```
+  → `OSError: [Errno 16] Device or resource busy`. (python3 is in the image as an xfsprogs dependency.) After the pod
+  and its staging mount are gone, the same open succeeds.
+- [ ] **`findmnt --task 1`** (Mounter): §2's check; also `findmnt --task 1 -J --list -o TARGET,SOURCE,MAJ:MIN,FSTYPE,OPTIONS,PROPAGATION`
+  parses (no error) on the real node.
+- [ ] **RWOP with the real kubelet layout** (`NodePublishRules`): create a `ReadWriteOncePod` PVC
+  (`accessModes: ["ReadWriteOncePod"]`) and two pods using it on the same node. Expected: the second pod is refused
+  by the scheduler/kubelet (`FailedPrecondition` from NodePublish if it gets that far); the publish targets are under
+  `/var/lib/kubelet/pods/<uid>/volumes/kubernetes.io~csi/<pv>/mount`, as the rule assumes.
+- [ ] **udev transient busy**: during NodeStage of a new disk, record whether the driver logs a busy device
+  (`Aborted`) right after attach (udev/blkid probing the new disk) and that kubelet's retry succeeds within seconds.
+- [ ] **Guest block size = `virtualSizeBytes`** (design §16): NodeStage succeeds (it refuses a size mismatch);
+  `blockdev --getsize64 /dev/<dev>` = `volume show`'s virtual size.
+- [ ] **Socket permissions with the hardened sidecars**: registrar, provisioner and livenessprobe run as root with
+  all capabilities dropped and a read-only root filesystem; they must still reach `/csi/csi.sock` and the registration
+  directory (no `permission denied` in their logs).
+- [ ] **multipath/LVM** (if the distro runs multipathd or LVM auto-activation): a HyperVolume disk isn't claimed
+  (`ls /sys/block/<dev>/holders` empty).
+
+## 7. Results
+| Item | Result | Notes |
+|---|---|---|
+| | | |
+
+When everything passes, mark Stage 9 done in [`csi-implementation-plan.md`](csi-implementation-plan.md) (remove
+"owner's M1 checklist pending") and move the verified facts into CLAUDE.md (and switch `--disk-identity` to `strict`
+once the encoding is known).

@@ -161,6 +161,8 @@ Status: done (commits 91c8b57, 5951865, the CI and test-fix commits after them a
 
 **Exit:** the M1 checklist passes; results recorded in the PR.
 
+Status: done **except the owner's M1 checklist, which is pending** ([`m1-checklist.md`](m1-checklist.md)). Image: `src/HyperVolume.Csi/Dockerfile` (self-contained single-file on digest-pinned `debian:bookworm-slim`, user 65532; pinned mkfs options checked against bookworm's xfsprogs 6.1: no change), `build-csi.ps1`; manifests `deploy/kubernetes/` (kustomize; kubeconform 1.35 + 1.37 in CI's `manifests` job); [`runbook.md`](runbook.md). Pinned: Kubernetes ≥ 1.35; external-provisioner v6.4.1, node-driver-registrar v2.18.1, livenessprobe v2.20.1, external-resizer v2.3.1 (digests in `requirements.md`). Checked here with Docker only (no cluster): `--help`, both modes answer Identity/capabilities over the socket, resizer as non-root, node mode's self-check and vsock attempt.
+
 ## Stage 10 — Robustness (M2)
 **Goal:** expansion, stats, ext4, observability and the fault-injection suite.
 
@@ -212,4 +214,4 @@ Status: done (commits 91c8b57, 5951865, the CI and test-fix commits after them a
 - ~~**Orphan check**~~ decided 2026-12-03: report only (log + metric; Node event in M2).
 - ~~**Disk identity check**~~ decided 2026-12-03: yes; the agent returns `virtualDiskId`, the guest checks it (policy default `warn` until verified on a real host).
 - ~~**CreateVolume topology mismatch**~~ decided 2026-12-03: `ResourceExhausted` (reschedule), not `FailedPrecondition`. ~~**mountOptions**~~: allow-list (`Rules/MountFlagRules.cs`).
-- **Minimum Kubernetes and sidecar versions:** pinned and recorded in Stage 9.
+- ~~**Minimum Kubernetes and sidecar versions**~~ pinned in Stage 9 (2026-12-03): Kubernetes ≥ 1.35, sidecars in `requirements.md`.
