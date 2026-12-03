@@ -1,10 +1,9 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Threading.Channels;
 using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Hosting;
 using HyperVolume.Protocol;
-using k8s;
-using k8s.Models;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -128,17 +127,17 @@ public sealed class NodeEvents(INodeEventSink sink, CsiMetrics metrics, NodeEven
 }
 
 /// <summary>
-/// <see cref="INodeEventSink"/> through the official KubernetesClient with the in-cluster config: a core/v1 Warning
-/// <c>Event</c> in <c>default</c> (where Node events live, as kubelet's do), involving the Node (its UID read once with
-/// <c>nodes get</c>), source/reporting component <c>csi.hypervolume.io</c>. RBAC: <c>events create</c> (node ServiceAccount).
+/// <see cref="INodeEventSink"/> through the driver's own in-cluster client (<see cref="KubernetesApi"/>): a core/v1
+/// Warning <c>Event</c> in <c>default</c> (where Node events live, as kubelet's do), involving the Node (its UID read once
+/// with <c>nodes get</c>), source/reporting component <c>csi.hypervolume.io</c>. RBAC: <c>nodes get</c>, <c>events
+/// create</c> (node ServiceAccount).
 /// </summary>
-public sealed class KubernetesNodeEvents(string? nodeName) : INodeEventSink, IDisposable
+public sealed class KubernetesNodeEvents(string? nodeName, KubernetesApi api) : INodeEventSink
 {
     public const string Component = "csi.hypervolume.io";
     public const string EventNamespace = "default";
+    public const int MaxMessageLength = 1024;
 
-    private readonly Lock _gate = new();
-    private Kubernetes? _client;
     private string? _nodeUid;
 
     public async Task<NodeEventResult> SendAsync(NodeEvent nodeEvent, DateTimeOffset now, CancellationToken cancellationToken)
@@ -148,49 +147,47 @@ public sealed class KubernetesNodeEvents(string? nodeName) : INodeEventSink, IDi
             return new NodeEventsDisabled("no node name (set NODE_NAME from the downward API, or --node-name)");
         }
 
-        if (!KubernetesClientConfiguration.IsInCluster())
+        if (api.NotInClusterReason is { } notInCluster)
         {
-            return new NodeEventsDisabled("not running in a Kubernetes pod (no service account token)");
+            return new NodeEventsDisabled(notInCluster);
         }
 
-        try
+        if (_nodeUid is null)
         {
-            var client = Client();
-            _nodeUid ??= (await client.CoreV1.ReadNodeAsync(nodeName, cancellationToken: cancellationToken).ConfigureAwait(false)).Metadata?.Uid;
-            await client.CoreV1.CreateNamespacedEventAsync(Build(nodeName, _nodeUid, nodeEvent, now), EventNamespace, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return new NodeEventSent();
+            switch ((await api.GetNodeAsync(nodeName, cancellationToken).ConfigureAwait(false)).Value)
+            {
+                case KubernetesNode node:
+                    _nodeUid = node.Metadata?.Uid;
+                    break;
+                case KubernetesApiFailure failure:
+                    return new NodeEventFailed(failure.Reason);
+            }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+
+        return (await api.CreateEventAsync(Build(nodeName, _nodeUid, nodeEvent, now), cancellationToken).ConfigureAwait(false)).Value switch
         {
-            return new NodeEventFailed(ex.Message);
-        }
+            KubernetesApiFailure failure => new NodeEventFailed(failure.Reason),
+            _ => new NodeEventSent(),
+        };
     }
 
     /// <summary>The Event object (pure; tested).</summary>
-    public static Corev1Event Build(string nodeName, string? nodeUid, NodeEvent nodeEvent, DateTimeOffset now) => new()
+    public static KubernetesEvent Build(string nodeName, string? nodeUid, NodeEvent nodeEvent, DateTimeOffset now)
     {
-        Metadata = new V1ObjectMeta { GenerateName = $"{nodeName}.hypervolume.", NamespaceProperty = EventNamespace },
-        InvolvedObject = new V1ObjectReference { ApiVersion = "v1", Kind = "Node", Name = nodeName, Uid = nodeUid },
-        Reason = nodeEvent.Reason,
-        Message = nodeEvent.Message.Length > 1024 ? nodeEvent.Message[..1021] + "..." : nodeEvent.Message,
-        Type = "Warning",
-        Source = new V1EventSource { Component = Component, Host = nodeName },
-        ReportingComponent = Component,
-        ReportingInstance = nodeName,
-        FirstTimestamp = now.UtcDateTime,
-        LastTimestamp = now.UtcDateTime,
-        Count = 1,
-    };
-
-    private Kubernetes Client()
-    {
-        lock (_gate)
-        {
-            return _client ??= new Kubernetes(KubernetesClientConfiguration.InClusterConfig());
-        }
+        var timestamp = now.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        return new KubernetesEvent(
+            Metadata: new KubernetesEventMeta($"{nodeName}.hypervolume.", EventNamespace),
+            InvolvedObject: new KubernetesObjectReference("v1", "Node", nodeName, nodeUid),
+            Reason: nodeEvent.Reason,
+            Message: nodeEvent.Message.Length > MaxMessageLength ? nodeEvent.Message[..(MaxMessageLength - 3)] + "..." : nodeEvent.Message,
+            Type: "Warning",
+            Source: new KubernetesEventSource(Component, nodeName),
+            ReportingComponent: Component,
+            ReportingInstance: nodeName,
+            FirstTimestamp: timestamp,
+            LastTimestamp: timestamp,
+            Count: 1);
     }
-
-    public void Dispose() => _client?.Dispose();
 }
 
 /// <summary>

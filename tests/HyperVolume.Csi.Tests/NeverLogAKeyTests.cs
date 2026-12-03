@@ -126,6 +126,11 @@ public sealed partial class NeverLogAKeyTests : IDisposable
     [InlineData("""logger.LogInformation("Done {Response}", response);""")]
     [InlineData("""logger.LogError("Bad {Text}", File.ReadAllText(options.KeyFile));""")]
     [InlineData("""logger.LogInformation($"Stage {request}");""")]
+    [InlineData("""logger.LogDebug("Token {Token}", token);""")]
+    [InlineData("""logger.LogDebug("Token {Token}", _token);""")]
+    [InlineData("""logger.LogWarning("Read {Text}", File.ReadAllText(TokenPath));""")]
+    [InlineData("""logger.LogDebug("Header {H}", request.Headers.Authorization);""")]
+    [InlineData("""logger.LogDebug("Header {H}", bearer);""")]
     public void TheScan_CatchesTheseLines(string line)
     {
         var call = LogCall().Match(line);
@@ -138,6 +143,7 @@ public sealed partial class NeverLogAKeyTests : IDisposable
     [InlineData("""logger.LogInformation("Stage {VolumeId}", request.VolumeId);""")]
     [InlineData("""logger.LogInformation("Removed a stale socket at {SocketPath}", options.SocketPath);""")]
     [InlineData("""logger.LogWarning("--key-file is ignored in resizer mode (the \"key\" is never read)");""")]
+    [InlineData("""logger.LogWarning("Orphan check skipped: {Reason}", failed.Reason, cancellationToken);""")]
     public void TheScan_AllowsTheseLines(string line)
     {
         var call = LogCall().Match(line);
@@ -171,8 +177,9 @@ public sealed partial class NeverLogAKeyTests : IDisposable
 
     /// <summary>
     /// A whole request or response (not a member of it: <c>request.VolumeId</c> is fine), any secrets map, any
-    /// ToString() of a message, or anything key-like.
+    /// ToString() of a message, anything key-like, or the Kubernetes service account token (<c>token</c>, <c>_token</c>,
+    /// <c>TokenPath</c>, bearer/Authorization; a <c>cancellationToken</c> is fine).
     /// </summary>
-    [GeneratedRegex(@"\b(?:request|response)\b(?!\.(?!ToString\b|Secrets\b)\w)|\.Secrets\b|\bsecrets?\b|\b(?:auth)?key\b|KeyFile\b|ReadAll", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:request|response)\b(?!\.(?!ToString\b|Secrets\b)\w)|\.Secrets\b|\bsecrets?\b|\b(?:auth)?key\b|KeyFile\b|ReadAll|(?<![a-z])token|\bbearer\b|\bAuthorization\b", RegexOptions.IgnoreCase)]
     private static partial Regex ForbiddenLogArgument();
 }

@@ -68,7 +68,9 @@ public static class StagingServiceCollectionExtensions
         // Startup self-check (design §3) and the orphan report (§12; report only).
         // Node events (design §12): throttled, sent in the background; the watcher turns handshakes into events.
         services.TryAddSingleton(NodeEventOptions.Default);
-        services.TryAddSingleton<INodeEventSink>(new KubernetesNodeEvents(options.NodeName));
+        // One in-cluster API client (decided once at startup) for the events and the orphan check's Node reads.
+        services.TryAddSingleton(sp => KubernetesApi.InCluster(sp.GetRequiredService<TimeProvider>()));
+        services.TryAddSingleton<INodeEventSink>(sp => new KubernetesNodeEvents(options.NodeName, sp.GetRequiredService<KubernetesApi>()));
         services.AddSingleton(sp => new NodeEvents(
             sp.GetRequiredService<INodeEventSink>(),
             sp.GetRequiredService<CsiMetrics>(),
@@ -87,7 +89,7 @@ public static class StagingServiceCollectionExtensions
         services.AddSingleton<IReadinessCheck>(sp => sp.GetRequiredService<NodeReadiness>());
         services.AddHostedService<NodeStateMetrics>();
         services.TryAddSingleton(OrphanCheckOptions.Default);
-        services.AddSingleton<INodeVolumesSource>(new KubernetesNodeVolumes(options.NodeName));
+        services.TryAddSingleton<INodeVolumesSource>(sp => new KubernetesNodeVolumes(options.NodeName, sp.GetRequiredService<KubernetesApi>()));
         services.AddSingleton(sp => new OrphanCheck(
             sp.GetRequiredService<AgentHandshakeCache>(),
             sp.GetRequiredService<INodeVolumesSource>(),

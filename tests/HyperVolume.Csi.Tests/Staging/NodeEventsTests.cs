@@ -84,21 +84,22 @@ public sealed class NodeEventsTests : IAsyncLifetime
         var now = new DateTimeOffset(2026, 12, 3, 10, 0, 0, TimeSpan.Zero);
         var built = KubernetesNodeEvents.Build("node-1", "uid-1", new NodeEvent(NodeEventReasons.StorageIdChanged, new string('m', 2000)), now);
 
-        Assert.Equal("default", built.Metadata.NamespaceProperty);
+        Assert.Equal("default", built.Metadata.Namespace);
         Assert.Equal("node-1.hypervolume.", built.Metadata.GenerateName);
         Assert.Equal(("v1", "Node", "node-1", "uid-1"), (built.InvolvedObject.ApiVersion, built.InvolvedObject.Kind, built.InvolvedObject.Name, built.InvolvedObject.Uid));
         Assert.Equal(("Warning", "StorageIdChanged"), (built.Type, built.Reason));
         Assert.Equal(("csi.hypervolume.io", "node-1"), (built.Source.Component, built.Source.Host));
         Assert.Equal(("csi.hypervolume.io", "node-1"), (built.ReportingComponent, built.ReportingInstance));
         Assert.Equal(1024, built.Message.Length);
-        Assert.Equal(now.UtcDateTime, built.FirstTimestamp);
+        Assert.Equal(("2026-12-03T10:00:00Z", "2026-12-03T10:00:00Z", 1), (built.FirstTimestamp, built.LastTimestamp, built.Count));
     }
 
     [LinuxFact]
     public async Task KubernetesSink_OutsideACluster_IsDisabled()
     {
-        Assert.IsType<NodeEventsDisabled>((await new KubernetesNodeEvents(null).SendAsync(new NodeEvent("R", "m"), DateTimeOffset.UtcNow, CancellationToken.None)).Value);
-        Assert.IsType<NodeEventsDisabled>((await new KubernetesNodeEvents("node-1").SendAsync(new NodeEvent("R", "m"), DateTimeOffset.UtcNow, CancellationToken.None)).Value);
+        using var api = KubernetesApi.InCluster(null, null, "/nonexistent/token", "/nonexistent/ca.crt", TimeProvider.System);
+        Assert.IsType<NodeEventsDisabled>((await new KubernetesNodeEvents(null, api).SendAsync(new NodeEvent("R", "m"), DateTimeOffset.UtcNow, CancellationToken.None)).Value);
+        Assert.IsType<NodeEventsDisabled>((await new KubernetesNodeEvents("node-1", api).SendAsync(new NodeEvent("R", "m"), DateTimeOffset.UtcNow, CancellationToken.None)).Value);
     }
 }
 

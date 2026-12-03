@@ -170,6 +170,10 @@ public sealed class OrphanCheckTests : IAsyncLifetime
     }
 
     [LinuxFact]
-    public void OutsideACluster_TheKubernetesSourceSaysSo() =>
-        Assert.IsType<NotInCluster>(new KubernetesNodeVolumes(null).GetVolumesInUseAsync(CancellationToken.None).Result.Value);
+    public async Task OutsideACluster_TheKubernetesSourceSaysSo()
+    {
+        using var api = KubernetesApi.InCluster(null, null, "/nonexistent/token", "/nonexistent/ca.crt", TimeProvider.System);
+        Assert.IsType<NotInCluster>((await new KubernetesNodeVolumes(null, api).GetVolumesInUseAsync(CancellationToken.None)).Value);
+        Assert.IsType<NotInCluster>((await new KubernetesNodeVolumes("node-1", api).GetVolumesInUseAsync(CancellationToken.None)).Value);
+    }
 }

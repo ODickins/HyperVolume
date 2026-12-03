@@ -3,7 +3,6 @@ using HyperVolume.Csi.Devices;
 using HyperVolume.Csi.Hosting;
 using HyperVolume.Csi.Rules;
 using HyperVolume.Csi.Services;
-using k8s;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -27,15 +26,12 @@ public interface INodeVolumesSource
 }
 
 /// <summary>
-/// <see cref="INodeVolumesSource"/> through the official KubernetesClient with the in-cluster config (the pod's service
-/// account; RBAC <c>nodes get</c>, already in the node ServiceAccount's union, design §8). <c>NODE_NAME</c> comes from
-/// the downward API (<c>--node-name</c> / <c>NODE_NAME</c>).
+/// <see cref="INodeVolumesSource"/> through the driver's own in-cluster client (<see cref="KubernetesApi"/>: the pod's
+/// service account; RBAC <c>nodes get</c>, already in the node ServiceAccount's union, design §8). <c>NODE_NAME</c> comes
+/// from the downward API (<c>--node-name</c> / <c>NODE_NAME</c>).
 /// </summary>
-public sealed class KubernetesNodeVolumes(string? nodeName) : INodeVolumesSource, IDisposable
+public sealed class KubernetesNodeVolumes(string? nodeName, KubernetesApi api) : INodeVolumesSource
 {
-    private readonly Lock _gate = new();
-    private Kubernetes? _client;
-
     public async Task<NodeVolumesResult> GetVolumesInUseAsync(CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(nodeName))
@@ -43,31 +39,18 @@ public sealed class KubernetesNodeVolumes(string? nodeName) : INodeVolumesSource
             return new NotInCluster("no node name (set NODE_NAME from the downward API, or --node-name)");
         }
 
-        if (!KubernetesClientConfiguration.IsInCluster())
+        if (api.NotInClusterReason is { } notInCluster)
         {
-            return new NotInCluster("not running in a Kubernetes pod (no service account token)");
+            return new NotInCluster(notInCluster);
         }
 
-        try
+        return (await api.GetNodeAsync(nodeName, cancellationToken).ConfigureAwait(false)).Value switch
         {
-            var node = await Client().CoreV1.ReadNodeAsync(nodeName, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return new VolumesInUse((node.Status?.VolumesInUse ?? []).ToHashSet(StringComparer.Ordinal));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            return new NodeLookupFailed($"reading Node {nodeName} failed: {ex.Message}");
-        }
+            KubernetesNode node => new VolumesInUse((node.Status?.VolumesInUse ?? []).ToHashSet(StringComparer.Ordinal)),
+            KubernetesApiFailure failure => new NodeLookupFailed($"reading Node {nodeName} failed: {failure.Reason}"),
+            _ => throw new InvalidOperationException(),
+        };
     }
-
-    private Kubernetes Client()
-    {
-        lock (_gate)
-        {
-            return _client ??= new Kubernetes(KubernetesClientConfiguration.InClusterConfig());
-        }
-    }
-
-    public void Dispose() => _client?.Dispose();
 }
 
 /// <summary>Timing of the orphan check: after <see cref="InitialDelay"/>, then every <see cref="Interval"/>.</summary>
