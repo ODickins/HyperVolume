@@ -22,6 +22,13 @@ public sealed record CachedHandshake(HandshakeResponse Handshake, DateTimeOffset
     public IReadOnlyList<HandshakeWarning> Warnings => Handshake.Warnings;
 }
 
+/// <summary>
+/// The node's storage ID is no longer the one it had when the driver first saw one (design §12: a real change, non-null to
+/// different; null/unavailable is only "not ready"). Kept until the storage ID returns to <see cref="Original"/> or the
+/// driver restarts (the runbook deletes the plugin pod after relabelling the node).
+/// </summary>
+public sealed record StorageIdChange(Guid Original, Guid Current, DateTimeOffset SeenAtUtc);
+
 /// <summary>Whether the node plugin can serve volume calls now, and why not.</summary>
 public sealed record AgentReadiness(bool IsReady, string Reason, DateTimeOffset CheckedAtUtc);
 
@@ -35,6 +42,32 @@ public sealed class AgentHandshakeCache
     private CachedHandshake? _current;
     private Rules.AgentFailure? _lastFailure;
     private AgentReadiness _readiness = new(false, "No handshake with the agent yet.", DateTimeOffset.MinValue);
+    private Guid? _originalStorageId;
+    private StorageIdChange? _storageIdChange;
+
+    /// <summary>The first storage ID a handshake reported in this process (the node's topology label was registered with it).</summary>
+    public Guid? OriginalStorageId
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _originalStorageId;
+            }
+        }
+    }
+
+    /// <summary>Non-null while the storage ID differs from <see cref="OriginalStorageId"/> (design §12).</summary>
+    public StorageIdChange? StorageIdChange
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _storageIdChange;
+            }
+        }
+    }
 
     /// <summary>The last successful handshake (it may be older than the last attempt: see <see cref="Readiness"/>).</summary>
     public CachedHandshake? Current
@@ -96,6 +129,14 @@ public sealed class AgentHandshakeCache
             {
                 case HandshakeResponse handshake:
                     _current = new CachedHandshake(handshake, now);
+                    if (handshake.StorageId is { } storageId)
+                    {
+                        _originalStorageId ??= storageId;
+                        _storageIdChange = storageId == _originalStorageId
+                            ? null
+                            : _storageIdChange is { } known && known.Current == storageId ? known : new StorageIdChange(_originalStorageId.Value, storageId, now);
+                    }
+
                     _readiness = handshake switch
                     {
                         { InventoryReady: false } => new(false, "The agent's inventory doesn't include this VM yet.", now),

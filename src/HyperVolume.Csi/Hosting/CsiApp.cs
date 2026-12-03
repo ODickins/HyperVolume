@@ -25,6 +25,11 @@ public static class CsiApp
         {
             kestrel.AddServerHeader = false;
             kestrel.ListenUnixSocket(binding.BindPath, listen => listen.Protocols = HttpProtocols.Http2);
+            if (options.HttpPort != 0)
+            {
+                // /readyz and /metrics (HttpEndpoints), on the pod network; HTTP/1.1 for kubelet probes and Prometheus.
+                kestrel.ListenAnyIP(options.HttpPort, listen => listen.Protocols = HttpProtocols.Http1);
+            }
         });
 
         ConfigureLogging(builder.Logging, options.LogLevel);
@@ -36,6 +41,9 @@ public static class CsiApp
         builder.Services.AddSingleton<DetachedOperations>();
         builder.Services.AddHostedService<UnixSocketPreparation>();
         builder.Services.AddHostedService<DetachedOperationsDrain>();
+        builder.Services.AddMetrics();
+        builder.Services.AddSingleton(sp => new CsiMetrics(sp.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+        builder.Services.AddSingleton(sp => new PrometheusExporter(sp.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
         builder.Services.AddGrpc(grpc => grpc.Interceptors.Add<CallLoggingInterceptor>());
 
         // Node mode only: the resizer never opens vsock or reads the key file.
@@ -50,6 +58,10 @@ public static class CsiApp
         configureServices?.Invoke(builder.Services);
 
         var app = builder.Build();
+
+        // The exporter listens from the start, so nothing recorded before the first scrape is missed.
+        app.Services.GetRequiredService<PrometheusExporter>();
+        app.UseHttpEndpoints(options.HttpPort);
         app.MapGrpcService<IdentityService>();
         switch (options.Mode)
         {
@@ -96,8 +108,8 @@ public static class CsiApp
         await using var app = Build(options);
         var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("HyperVolume.Csi");
         logger.LogInformation(
-            "HyperVolume CSI {Version} starting in {Mode} mode on {SocketPath}",
-            PluginInfo.VendorVersion, options.Mode, options.SocketPath);
+            "HyperVolume CSI {Version} starting in {Mode} mode on {SocketPath}, /readyz and /metrics: {Http}",
+            PluginInfo.VendorVersion, options.Mode, options.SocketPath, options.HttpPort == 0 ? "off (--http-port 0)" : "port " + options.HttpPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (options.KeyFileIgnored)
         {
             logger.LogWarning("--key-file is ignored in resizer mode (the resizer never talks to the agent)");

@@ -1,6 +1,7 @@
 extern alias driver;
 
 using driver::HyperVolume.Csi.Devices;
+using driver::HyperVolume.Csi.Hosting;
 using driver::HyperVolume.Csi.Rules;
 using driver::HyperVolume.Csi.Staging;
 using HyperVolume.Protocol;

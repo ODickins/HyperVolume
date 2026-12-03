@@ -55,4 +55,9 @@ public sealed record CsiOptions
     /// from the downward API): the orphan check reads this Node's <c>status.volumesInUse</c>. Null → orphan check disabled.
     /// </summary>
     public string? NodeName { get; init; }
+
+    public const int DefaultHttpPort = 9811;
+
+    /// <summary>The <c>/readyz</c> and <c>/metrics</c> port on the pod's network (<c>--http-port</c>, default 9811; 0 = off).</summary>
+    public int HttpPort { get; init; } = DefaultHttpPort;
 }

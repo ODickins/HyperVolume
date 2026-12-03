@@ -40,6 +40,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(DiskIdentityPolicy.Warn, options.DiskIdentity);
         Assert.Equal(1, options.MaxVolumesHeadroom);
         Assert.Null(options.NodeName);
+        Assert.Equal(9811, options.HttpPort);
     }
 
     [LinuxFact]
@@ -194,6 +195,8 @@ public sealed class OptionsTests : IDisposable
     [InlineData("--plugin-dir", "plugins")]
     [InlineData("--disk-identity", "loose")]
     [InlineData("--max-volumes-headroom", "65")]
+    [InlineData("--http-port", "65536")]
+    [InlineData("--http-port", "-1")]
     public void BadValues_AreReported(string option, string value)
     {
         var error = Assert.Single(Options.Errors("--mode", "resizer", option, value));

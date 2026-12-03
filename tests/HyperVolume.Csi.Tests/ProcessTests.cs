@@ -80,6 +80,12 @@ public sealed class ProcessTests : IDisposable
             info.Environment.Remove(name);
         }
 
+        // Tests run in parallel: no shared /readyz port unless a test asks for one.
+        if (!args.Contains("--http-port"))
+        {
+            info.Environment["HYPERVOLUME_CSI_HTTPPORT"] = "0";
+        }
+
         return Process.Start(info)!;
     }
 

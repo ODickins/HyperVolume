@@ -1,6 +1,7 @@
 using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Configuration;
 using HyperVolume.Csi.Devices;
+using HyperVolume.Csi.Hosting;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
@@ -67,7 +68,9 @@ public static class StagingServiceCollectionExtensions
         services.AddSingleton<SelfCheckState>();
         services.AddHostedService(sp => new SelfCheckService(
             sp.GetRequiredService<StartupSelfCheck>(), options, sp.GetRequiredService<SelfCheckState>(), sp.GetRequiredService<ILogger<SelfCheckService>>()));
-        services.AddSingleton<CsiMetrics>();
+        services.AddSingleton<NodeReadiness>();
+        services.AddSingleton<IReadinessCheck>(sp => sp.GetRequiredService<NodeReadiness>());
+        services.AddHostedService<NodeStateMetrics>();
         services.TryAddSingleton(OrphanCheckOptions.Default);
         services.AddSingleton<INodeVolumesSource>(new KubernetesNodeVolumes(options.NodeName));
         services.AddSingleton(sp => new OrphanCheck(

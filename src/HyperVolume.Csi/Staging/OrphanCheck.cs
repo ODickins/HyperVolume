@@ -1,6 +1,6 @@
-using System.Diagnostics.Metrics;
 using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Devices;
+using HyperVolume.Csi.Hosting;
 using HyperVolume.Csi.Rules;
 using HyperVolume.Csi.Services;
 using k8s;
@@ -68,32 +68,6 @@ public sealed class KubernetesNodeVolumes(string? nodeName) : INodeVolumesSource
     }
 
     public void Dispose() => _client?.Dispose();
-}
-
-/// <summary>
-/// The driver's metrics (System.Diagnostics.Metrics, meter <c>HyperVolume.Csi</c>). Nothing exports them yet: the
-/// <c>/metrics</c> endpoint is M2 (Stage 10); a dotnet-counters / OpenTelemetry listener can read them meanwhile.
-/// </summary>
-public sealed class CsiMetrics : IDisposable
-{
-    public const string MeterName = "HyperVolume.Csi";
-
-    private readonly Meter _meter = new(MeterName);
-    private long _orphans;
-
-    public CsiMetrics()
-    {
-        OrphansReported = _meter.CreateCounter<long>("hypervolume.csi.orphan_volumes.reported", description: "Orphaned volumes reported (one per volume per check)");
-        _meter.CreateObservableGauge("hypervolume.csi.orphan_volumes", () => Interlocked.Read(ref _orphans), description: "Orphaned volumes found by the last check");
-    }
-
-    public Counter<long> OrphansReported { get; }
-
-    public long CurrentOrphans => Interlocked.Read(ref _orphans);
-
-    public void SetOrphans(long count) => Interlocked.Exchange(ref _orphans, count);
-
-    public void Dispose() => _meter.Dispose();
 }
 
 /// <summary>Timing of the orphan check: after <see cref="InitialDelay"/>, then every <see cref="Interval"/>.</summary>

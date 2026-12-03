@@ -137,12 +137,26 @@ public sealed class RunningDriver : IAsyncDisposable
             args.AddRange(["--key-file", keyFile]);
         }
 
+        // Tests run in parallel: no shared /readyz port unless a test asks for one (FreeTcpPort).
+        if (!extraArgs.Contains("--http-port"))
+        {
+            args.AddRange(["--http-port", "0"]);
+        }
+
         args.AddRange(extraArgs);
         var options = Options.Load([.. args]);
         var logs = new CapturingLoggerProvider();
         var app = CsiApp.Build(options, logging => logging.AddProvider(logs), configureServices);
         await app.StartAsync();
         return new RunningDriver(app, options.SocketPath, logs);
+    }
+
+    /// <summary>A TCP port nothing listens on right now (for a test's <c>--http-port</c>).</summary>
+    public static int FreeTcpPort()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     public static GrpcChannel ChannelTo(string socketPath)
