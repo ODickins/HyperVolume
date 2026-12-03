@@ -184,7 +184,8 @@ The Stage 11 exit: the chart installs from a locally built image and passes this
 | §5 driver killed between `device/delete` and `detachVolume` | pass | manual variant (driver stopped, guest teardown by hand): retry rescanned LUN 2, removed the device, detached; agent shows not attached, lease released |
 | §5 agent stopped | pass | guest connect gives `ETIMEDOUT` (errno 110), not refused; NodeStage `Unavailable` before any attach, back-off; `/readyz` 503; recovers when the agent is back |
 | §5 checkpoint between NodeStage attempts | pass | agent stopped → Checkpoint-VM (Standard) → agent started: NodeStage `Aborted` `vmHasCheckpoints`, nothing attached; two `CheckpointWarning` Node events (`hasCheckpoints`, `checkpointsEnabled` with the `Set-VM` fix) and handshake warnings; after `Remove-VMCheckpoint` + `-CheckpointType Disabled` the pod ran within ~60 s, data intact, warnings cleared |
-| §5 VM Off / interrupted mkfs | not run | need host actions |
+| §5 VM Off | pass (single node) | `Stop-VM -TurnOff`: the reconciler detached the disk "because the VM is off" and released the lease (~25 s); `volume show` = nothing holds it. After `Start-VM`, kubelet re-staged by itself: pod Running ~15 s after boot, data intact, disk back at 0:0:0:2, one staging + one pod mount, no orphan Warning or `OrphanedVolume` event after 7 min, `/readyz` ok. The move-to-another-node part needs a second node |
+| §5 interrupted mkfs | not run | optional |
 | §6 sysfs layout + disk identity | pass | real capture committed; identity = VPD 0x83 T10 `MSFT` + GUID mixed-endian; NAA/wwid carry 12 of 16 bytes |
 | §6 `O_EXCL` busy check | pass | `OSError: [Errno 16] Device or resource busy` while staged |
 | §6 RWOP | pass | second pod refused by the scheduler (`ReadWriteOncePod … already in-use`); publish path under `/var/lib/kubelet/pods/<uid>/volumes/kubernetes.io~csi/<pv>/mount` |
