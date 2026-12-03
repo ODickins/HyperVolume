@@ -592,6 +592,22 @@ public sealed class AuthCommandTests : IDisposable
     }
 }
 
+/// <summary>
+/// Skipped unless the test process is elevated: the restricted ACL (SYSTEM + Administrators) only lets a
+/// process write into the folder with an unfiltered Administrators token, exactly like the agent service.
+/// </summary>
+public sealed class ElevatedFactAttribute : FactAttribute
+{
+    public ElevatedFactAttribute()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        {
+            Skip = "Needs an elevated (administrator) test run: the restricted pool-folder ACL denies a filtered token.";
+        }
+    }
+}
+
 /// <summary>Real Windows ACLs: these need Windows (PlatformNotSupportedException elsewhere).</summary>
 public sealed class PoolKeyAclWindowsTests : IDisposable
 {
@@ -599,7 +615,7 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    [Fact]
+    [ElevatedFact]
     public void KeyFile_InheritsTheRestrictedPoolFolderAcl_AndAnExtraReaderIsReported()
     {
         var pool = _temp.Combine("pool");
