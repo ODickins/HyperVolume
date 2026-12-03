@@ -18,14 +18,17 @@ public sealed class ShutdownTests : IDisposable
     [LinuxFact]
     public async Task Stop_WaitsForADetachedOperation()
     {
-        await using var driver = await RunningDriver.StartAsync(_folder, "node");
+        // A bounded shutdown timeout, so a failure here can't hold the run for the default 110 s.
+        await using var driver = await RunningDriver.StartAsync(_folder, "node", "--shutdown-timeout", "30");
         var operation = new TaskCompletionSource();
         _ = driver.App.Services.GetRequiredService<DetachedOperations>().Track(operation.Task);
 
         var stopping = driver.App.StopAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
+
+        // Node mode stops several hosted services before the drain starts: wait for its log line, not a fixed time.
+        await AgentHarness.Eventually(
+            () => driver.Logs.Entries.Any(e => e.Contains("Waiting for 1 detached operation", StringComparison.Ordinal)), "the drain to start");
         Assert.False(stopping.IsCompleted);
-        Assert.Contains(driver.Logs.Entries, e => e.Contains("Waiting for 1 detached operation", StringComparison.Ordinal));
 
         operation.SetResult();
         await stopping.WaitAsync(TimeSpan.FromSeconds(10));
