@@ -1,0 +1,63 @@
+{{- if and .Values.metrics.prometheusRule.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+{{- $rule := .Values.metrics.prometheusRule }}
+# The alerts suggested in docs/runbook.md §8 (each annotation names the runbook section). Needs the driver's /metrics
+# scraped (metrics.podMonitor, or your own scrape config) with a "pod" label.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: hypervolume-csi
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hypervolume-csi.labels" . | nindent 4 }}
+    {{- with $rule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: hypervolume-csi
+      rules:
+        - alert: HyperVolumeCsiNotReady
+          expr: hypervolume_csi_ready == 0
+          for: {{ $rule.notReadyFor }}
+          labels:
+            severity: {{ $rule.severity }}
+          annotations:
+            summary: HyperVolume node plugin {{ "{{ $labels.pod }}" }} is not ready
+            description: /readyz fails (agent not ready, self-check failed or storage ID changed); new volumes can't be staged on this node. Runbook §8 (readiness) and §1 step 4.
+        - alert: HyperVolumeCsiStorageIdChanged
+          expr: hypervolume_csi_storage_id_changed == 1
+          labels:
+            severity: critical
+          annotations:
+            summary: Storage ID changed under {{ "{{ $labels.pod }}" }}
+            description: The node's storage ID changed since the driver started; old-root volumes can't be unstaged. Runbook §6.
+        - alert: HyperVolumeCsiOrphanVolumes
+          expr: hypervolume_csi_orphan_volumes > 0
+          labels:
+            severity: {{ $rule.severity }}
+          annotations:
+            summary: "{{ "{{ $value }}" }} orphaned HyperVolume volume(s) on {{ "{{ $labels.pod }}" }}"
+            description: Disks attached to the node VM that nothing uses. Runbook §3.
+        - alert: HyperVolumeCsiHandshakeWarnings
+          expr: hypervolume_csi_handshake_warnings > 0
+          labels:
+            severity: {{ $rule.severity }}
+          annotations:
+            summary: HyperVolume agent warning {{ "{{ $labels.code }}" }} on {{ "{{ $labels.pod }}" }}
+            description: The agent reports checkpoints on the node VM or another host with a different configuration or storage ID. Runbook §8 (events).
+        - alert: HyperVolumeCsiNoFreeScsiSlots
+          expr: hypervolume_csi_scsi_free_slots == 0
+          labels:
+            severity: critical
+          annotations:
+            summary: No free SCSI slot on the node VM of {{ "{{ $labels.pod }}" }}
+            description: New volumes can't attach to this node; add a SCSI controller to the VM. Runbook §8 (events).
+        - alert: HyperVolumeCsiAgentErrors
+          expr: sum by (namespace, pod) (rate(hypervolume_csi_agent_request_duration_seconds_count{result!="ok"}[10m])) > {{ $rule.agentErrorRate }}
+          for: {{ $rule.agentErrorsFor }}
+          labels:
+            severity: {{ $rule.severity }}
+          annotations:
+            summary: HyperVolume agent requests failing from {{ "{{ $labels.pod }}" }}
+            description: More than {{ $rule.agentErrorRate }} agent requests per second didn't return ok; the result label names the error. Runbook §1 step 4 table.
+{{- end }}

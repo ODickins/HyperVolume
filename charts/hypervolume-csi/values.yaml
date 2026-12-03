@@ -1,0 +1,290 @@
+# HyperVolume CSI driver chart. Every value is documented here and in README.md; values.schema.json checks types and
+# ranges. The defaults render the same objects as deploy/kubernetes (test/chart/check-equivalence.sh).
+#
+# One release per cluster: the CSIDriver, the ClusterRoles and the StorageClasses are cluster-scoped and have fixed
+# names, and so do the namespaced objects (runbooks refer to them). Install into hypervolume-system.
+
+# -- kubelet's root directory on the nodes (kubelet --root-dir). Every host path that depends on it follows:
+# the driver's --kubelet-dir, the kubelet-dir hostPath (Bidirectional), the plugin directory and the registration
+# directory below (unless set), and the registrar's --kubelet-registration-path. kubeadm and k3s (not rootless)
+# use /var/lib/kubelet; see values.k3s.yaml.
+kubeletDir: /var/lib/kubelet
+
+# -- The driver's own host directory (its CSI socket csi.sock, and locks/ for the per-volume flocks).
+# Empty = <kubeletDir>/plugins/csi.hypervolume.io (kubelet finds the socket through the registrar either way).
+# Set it only when it must live elsewhere; the driver then gets --plugin-dir, and a path outside kubeletDir is
+# also mounted into the driver container at the same path.
+pluginDir: ""
+
+# -- kubelet's plugin registration directory. Empty = <kubeletDir>/plugins_registry.
+registrationDir: ""
+
+namespace:
+  # -- Create the release namespace as part of the release, with the Pod Security Admission "privileged" labels and
+  # helm.sh/resource-policy: keep (uninstall leaves it, with the Secret in it). Default false: the install steps
+  # create the namespace before the chart, because the hypervolume-auth Secret has to exist first (NOTES.txt). Don't
+  # combine true with --create-namespace or an existing namespace (Helm refuses to adopt it).
+  create: false
+
+# -- The driver image (both the node DaemonSet and the resizer Deployment). Built with ./build-csi.ps1, which tags
+# <registry>/hypervolume-csi:<Version> and :dev. Rendered as <registry>/<repository>:<tag>[@<digest>].
+image:
+  # -- Registry and namespace (no trailing slash). Until the release pipeline (Stage 12) publishes images, nothing is
+  # on ghcr.io/odickins: set your own registry, or import the image on every node.
+  registry: ghcr.io/odickins
+  repository: hypervolume-csi
+  # -- Empty = the chart's appVersion (the product Version).
+  tag: ""
+  # -- Optional, e.g. sha256:0123…; appended after the tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# -- Pull secrets for every pod (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace),
+# e.g. [{name: my-registry}].
+imagePullSecrets: []
+
+auth:
+  # -- The Secret that holds the pool key (created by you from the agent's `auth show-key`; NOTES.txt and
+  # docs/runbook.md). The chart never creates it and never takes the key as a value: setting anything else under
+  # auth (auth.key, auth.authKey, …) fails the render.
+  existingSecret: hypervolume-auth
+  # -- The key in that Secret that holds the pool key. The driver reads /etc/hypervolume/auth/<secretKey>.
+  secretKey: authKey
+
+csiDriver:
+  # -- CSIDriver spec.storageCapacity. Leave false: capacity tracking comes with Stage 13 (the provisioner isn't
+  # started with --enable-capacity, so true would make the scheduler wait for CSIStorageCapacity objects that never
+  # appear). The CSIDriver carries helm.sh/resource-policy: keep (uninstall leaves it: kubelet needs it to unmount).
+  storageCapacity: false
+
+# Options of the hypervolume-csi binary (CLAUDE.md "CSI driver", Options). Rendered as explicit arguments.
+driver:
+  # -- --log-level, both modes: Trace, Debug, Information, Warning, Error, Critical.
+  logLevel: Information
+  # -- --http-port, both modes: /readyz and /metrics. 1-65535 (0, the driver's "off", isn't allowed: the readiness
+  # probes use it).
+  httpPort: 9811
+  agent:
+    # -- --agent-port: the agent's Hyper-V socket (vsock) port. Must match the agent's ListenerPort.
+    port: 54810
+    # -- --agent-connections: connection pool size per node, 1-3.
+    connections: 2
+    # -- --agent-timeout (s, 1-115): handshake, getVolume, capacity and other short requests.
+    timeoutSeconds: 30
+    # -- --agent-volume-timeout (s, 1-115): create, attach, detach, resize, delete.
+    volumeTimeoutSeconds: 90
+  # -- --disk-identity: NodeStage's disk identity check, off | warn | strict (warn until verified on a real host).
+  diskIdentity: warn
+  # -- --max-volumes-headroom (0-64): SCSI slots kept back from max_volumes_per_node.
+  maxVolumesHeadroom: 1
+  # -- --shutdown-timeout (s): how long SIGTERM waits for in-flight operations. Must be below
+  # node.terminationGracePeriodSeconds.
+  shutdownTimeoutSeconds: 110
+
+# The node plugin DaemonSet: driver (--mode node, privileged, holds the key) + external-provisioner
+# (--node-deployment) + node-driver-registrar + livenessprobe.
+node:
+  # -- Run the node pod in the host network namespace (with dnsPolicy ClusterFirstWithHostNet). Off by default:
+  # vsock isn't network-namespaced, so the pod network should work; this is the escape hatch if the driver logs
+  # "Can't connect to the agent" while `socat - VSOCK-CONNECT:2:<agent port>` works on the node. With it, the ports
+  # below (driver.httpPort and the node.*.port values) are host ports: pick ones free on every node.
+  hostNetwork: false
+  # -- Lets in-flight stage/unstage and detached agent operations finish on SIGTERM. Must exceed
+  # driver.shutdownTimeoutSeconds.
+  terminationGracePeriodSeconds: 120
+  priorityClassName: system-node-critical
+  # -- DaemonSet updateStrategy.rollingUpdate.maxUnavailable.
+  maxUnavailable: 1
+  # -- Linux nodes only (the driver is Linux-only).
+  nodeSelector:
+    kubernetes.io/os: linux
+  affinity: {}
+  # -- Every node, tainted or not: a node without the plugin can't unstage the volumes it has.
+  tolerations:
+    - operator: Exists
+  # -- Extra annotations / labels on the node pods (the selector labels can't be changed).
+  podAnnotations: {}
+  podLabels: {}
+  driver:
+    # -- The driver container (node mode). mkfs and the other tools run in its cgroup.
+    resources:
+      requests:
+        cpu: 20m
+        memory: 96Mi
+      limits:
+        memory: 512Mi
+    # -- httpGet /readyz on driver.httpPort. Not ready never restarts anything.
+    readinessProbe:
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
+    # -- httpGet /healthz on the livenessprobe sidecar (CSI Probe = process health only).
+    livenessProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 5
+  provisioner:
+    image:
+      registry: registry.k8s.io
+      repository: sig-storage/csi-provisioner
+      tag: v6.4.1
+      digest: sha256:9e76a2c599ffd7a66f08feeb62ddec61e3545eaa442f8f8f6a495569c0b06829
+      pullPolicy: IfNotPresent
+    # -- --timeout: at least 70s (design §2); also bounds its startup NodeGetInfo (which waits up to 60 s).
+    timeout: 120s
+    # -- --http-endpoint=:<port> (/metrics).
+    port: 9810
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 256Mi
+  registrar:
+    image:
+      registry: registry.k8s.io
+      repository: sig-storage/csi-node-driver-registrar
+      tag: v2.18.1
+      digest: sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5
+      pullPolicy: IfNotPresent
+    # -- --http-endpoint=:<port> (/healthz, its own liveness probe).
+    port: 9809
+    livenessProbe:
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 5
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 64Mi
+  livenessProbe:
+    image:
+      registry: registry.k8s.io
+      repository: sig-storage/livenessprobe
+      tag: v2.20.1
+      digest: sha256:d06ac4f9242654f278d9c8a4e343b0516542bfc614218d469959c6428765e97f
+      pullPolicy: IfNotPresent
+    # -- --http-endpoint=:<port> (/healthz: the driver container's liveness probe).
+    port: 9808
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 64Mi
+
+# The resizer Deployment: driver (--mode resizer, key-less) + external-resizer in trivial mode, both non-root.
+resizer:
+  # -- Without it, PVC expansion requests stay pending (nothing raises the PV's capacity).
+  enabled: true
+  # -- Replicas; with leaderElection only one is active.
+  replicas: 1
+  priorityClassName: ""
+  nodeSelector:
+    kubernetes.io/os: linux
+  affinity: {}
+  tolerations: []
+  podAnnotations: {}
+  podLabels: {}
+  driver:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+      limits:
+        memory: 128Mi
+    # -- httpGet /readyz on driver.httpPort (always ok once the socket is served).
+    readinessProbe:
+      periodSeconds: 10
+      timeoutSeconds: 3
+    livenessProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 20
+      timeoutSeconds: 3
+      failureThreshold: 3
+  externalResizer:
+    image:
+      registry: registry.k8s.io
+      repository: sig-storage/csi-resizer
+      tag: v2.3.1
+      digest: sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc
+      pullPolicy: IfNotPresent
+    # -- --leader-election (lease in the release namespace; its Role is rendered only when true). Needed for more
+    # than one replica.
+    leaderElection: true
+    # -- --handle-volume-inuse-error. false: trivial mode has no ControllerExpandVolume to fail "in use", so no Pod
+    # informer (the RBAC keeps pods get/list/watch either way).
+    handleVolumeInuseError: false
+    # -- --timeout.
+    timeout: 120s
+    # -- --http-endpoint=:<port> (/metrics, /healthz/leader-election).
+    port: 9812
+    # -- httpGet /healthz/leader-election.
+    livenessProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 20
+      timeoutSeconds: 10
+      failureThreshold: 3
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 256Mi
+
+# StorageClasses. Always provisioner csi.hypervolume.io, volumeBindingMode WaitForFirstConsumer (distributed
+# provisioning creates the volume on the pod's node; Immediate would never provision) and one parameter,
+# csi.storage.k8s.io/fstype: the driver accepts no parameters of its own.
+#
+# mountOptions go through the driver's allow-list (NodeStage refuses anything else with InvalidArgument), one option per
+# entry: noatime, nodiratime, relatime, lazytime, discard, nodiscard, nosuid, nodev, noexec; xfs also logbsize=
+# (16k-256k), logbufs= (2-8), allocsize= (power of two, 4 KiB-1 GiB); ext4 also commit= (1-300),
+# data=ordered|writeback|journal, errors=remount-ro|panic. Conflicting pairs (noatime + relatime, discard + nodiscard,
+# one option twice with different values) and nouuid are refused. The schema checks the names; the driver the values.
+storageClasses:
+  xfs:
+    enabled: true
+    name: hypervolume-xfs
+    # -- Annotate it storageclass.kubernetes.io/is-default-class: "true".
+    isDefault: false
+    # -- Delete or Retain.
+    reclaimPolicy: Delete
+    # -- Online growth (needs resizer.enabled). Volumes never shrink.
+    allowVolumeExpansion: true
+    mountOptions: []
+  ext4:
+    enabled: false
+    name: hypervolume-ext4
+    isDefault: false
+    reclaimPolicy: Delete
+    allowVolumeExpansion: true
+    mountOptions: []
+
+metrics:
+  # A Prometheus Operator PodMonitor for the driver's /metrics (port "http", both pods) and, with sidecars, the
+  # provisioner's and the resizer's. Rendered only when the cluster has the monitoring.coreos.com/v1 PodMonitor API
+  # (with `helm template`, pass --api-versions monitoring.coreos.com/v1/PodMonitor); NOTES.txt warns otherwise.
+  podMonitor:
+    enabled: false
+    # -- Also scrape external-provisioner's and external-resizer's /metrics.
+    sidecars: true
+    interval: 30s
+    scrapeTimeout: 10s
+    # -- Extra labels, e.g. the one your Prometheus selects PodMonitors by (release: kube-prometheus-stack).
+    labels: {}
+  # A PrometheusRule with the runbook's alerts (docs/runbook.md §8). Rendered only when the cluster has the
+  # monitoring.coreos.com/v1 PrometheusRule API (helm template: --api-versions monitoring.coreos.com/v1/PrometheusRule).
+  prometheusRule:
+    enabled: false
+    labels: {}
+    # -- HyperVolumeCsiNotReady fires after the driver has been not ready this long.
+    notReadyFor: 10m
+    # -- HyperVolumeCsiAgentErrors: per-pod rate of agent requests whose result isn't ok, per second, over 10m.
+    agentErrorRate: 0.1
+    agentErrorsFor: 15m
+    # -- Severity label for every alert except StorageIdChanged and NoFreeScsiSlots (always critical).
+    severity: warning

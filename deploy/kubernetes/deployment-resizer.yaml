@@ -5,6 +5,7 @@
 #
 # One replica with leader election (a second replica during a rollout waits for the lease). Verified locally with
 # test/resizer/run-resizer-startup.sh: the pinned external-resizer selects trivial mode against this driver.
+# The Helm chart (charts/hypervolume-csi) is the source of truth; CI checks this file against its default render.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,6 +49,7 @@ spec:
             - --mode=resizer
             - --endpoint=unix:///csi/csi.sock
             - --http-port=9811
+            - --log-level=Information
           ports:
             - name: http
               containerPort: 9811

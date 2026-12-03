@@ -1,0 +1,18 @@
+# k3s preset: helm install hypervolume-csi charts/hypervolume-csi -n hypervolume-system -f charts/hypervolume-csi/values.k3s.yaml
+#
+# k3s runs kubelet with the upstream default root directory, /var/lib/kubelet, so the defaults already fit a standard
+# (rootful) k3s server or agent. The exceptions:
+#   - k3s started with --kubelet-arg=root-dir=<dir>: set kubeletDir to that <dir>;
+#   - rootless k3s (~/.rancher/k3s/agent/kubelet): not supported by this driver (it needs root, hostPID and
+#     Bidirectional mount propagation).
+# Check on a node: `ps -o args= -C kubelet,k3s | tr ' ' '\n' | grep root-dir` (no output = the default) or
+# `ls /var/lib/kubelet/pods`.
+kubeletDir: /var/lib/kubelet
+# Some k3s installs move kubelet under the k3s data directory with --kubelet-arg=root-dir=...; for that layout:
+# kubeletDir: /var/lib/rancher/k3s/agent/kubelet
+
+storageClasses:
+  xfs:
+    # k3s ships local-path as the default StorageClass; set this (and remove local-path's
+    # storageclass.kubernetes.io/is-default-class annotation) to make hypervolume-xfs the default instead.
+    isDefault: false

@@ -1,0 +1,32 @@
+{{- if and .Values.metrics.podMonitor.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
+{{- $monitor := .Values.metrics.podMonitor }}
+# Prometheus Operator PodMonitor: the driver's /metrics (port "http") in the node and resizer pods and, with sidecars,
+# external-provisioner's (port "provisioner") and external-resizer's (port "resizer"). A pod without a port yields no
+# target for that endpoint. Metric names: docs/runbook.md §8.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: hypervolume-csi
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hypervolume-csi.labels" . | nindent 4 }}
+    {{- with $monitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hypervolume-csi
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  podMetricsEndpoints:
+    {{- $ports := list "http" }}
+    {{- if $monitor.sidecars }}{{ $ports = list "http" "provisioner" "resizer" }}{{ end }}
+    {{- range $ports }}
+    - port: {{ . }}
+      path: /metrics
+      interval: {{ $monitor.interval }}
+      scrapeTimeout: {{ $monitor.scrapeTimeout }}
+    {{- end }}
+{{- end }}

@@ -9,6 +9,9 @@
 #
 # Images: the driver tag is set in kustomization.yaml (`images:`); sidecars are pinned by tag and digest
 # (docs/requirements.md lists the versions; bump them together with the digests).
+#
+# The Helm chart (charts/hypervolume-csi) is the source of truth: change it first, then this file; CI fails when the
+# chart's default render and these manifests differ (test/chart/check-equivalence.sh).
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -57,6 +60,15 @@ spec:
             - --key-file=/etc/hypervolume/auth/authKey
             - --kubelet-dir=/var/lib/kubelet
             - --http-port=9811
+            # The driver's defaults, spelled out (the Helm chart's values; CLAUDE.md "CSI driver", Options).
+            - --log-level=Information
+            - --agent-port=54810
+            - --agent-connections=2
+            - --agent-timeout=30
+            - --agent-volume-timeout=90
+            - --disk-identity=warn
+            - --max-volumes-headroom=1
+            - --shutdown-timeout=110
           env:
             # The orphan check reads this Node's status.volumesInUse.
             - name: NODE_NAME

@@ -1,0 +1,1245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "hypervolume-csi values",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "description": "Helm's global values (unused)."
+    },
+    "kubeletDir": {
+      "type": "string",
+      "pattern": "^(/[^/\\s]+)+/?$",
+      "description": "kubelet's root directory (absolute path)."
+    },
+    "pluginDir": {
+      "anyOf": [
+        {
+          "const": ""
+        },
+        {
+          "type": "string",
+          "pattern": "^(/[^/\\s]+)+/?$"
+        }
+      ],
+      "description": "Empty = <kubeletDir>/plugins/csi.hypervolume.io."
+    },
+    "registrationDir": {
+      "anyOf": [
+        {
+          "const": ""
+        },
+        {
+          "type": "string",
+          "pattern": "^(/[^/\\s]+)+/?$"
+        }
+      ],
+      "description": "Empty = <kubeletDir>/plugins_registry."
+    },
+    "namespace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "create"
+      ],
+      "properties": {
+        "create": {
+          "type": "boolean"
+        }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The driver image; an empty tag means the chart's appVersion.",
+      "required": [
+        "registry",
+        "repository",
+        "tag",
+        "digest",
+        "pullPolicy"
+      ],
+      "properties": {
+        "registry": {
+          "type": "string",
+          "pattern": "^$|^[^/\\s]+(/[^/\\s]+)*$",
+          "description": "Registry and namespace, no trailing slash (may be empty)."
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z0-9]+([._/-][a-z0-9]+)*$"
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^$|^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^$|^sha256:[a-f0-9]{64}$"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "required": [
+        "existingSecret",
+        "secretKey"
+      ],
+      "description": "Only existingSecret and secretKey; anything else (a key value) fails the render with an explanation.",
+      "properties": {
+        "existingSecret": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"
+        },
+        "secretKey": {
+          "type": "string",
+          "pattern": "^[-._a-zA-Z0-9]+$"
+        }
+      }
+    },
+    "csiDriver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "storageCapacity"
+      ],
+      "properties": {
+        "storageCapacity": {
+          "type": "boolean"
+        }
+      }
+    },
+    "driver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "logLevel",
+        "httpPort",
+        "agent",
+        "diskIdentity",
+        "maxVolumesHeadroom",
+        "shutdownTimeoutSeconds"
+      ],
+      "properties": {
+        "logLevel": {
+          "enum": [
+            "Trace",
+            "Debug",
+            "Information",
+            "Warning",
+            "Error",
+            "Critical"
+          ]
+        },
+        "httpPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "--http-port: /readyz and /metrics."
+        },
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "port",
+            "connections",
+            "timeoutSeconds",
+            "volumeTimeoutSeconds"
+          ],
+          "properties": {
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295,
+              "description": "--agent-port (vsock port)."
+            },
+            "connections": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 115
+            },
+            "volumeTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 115
+            }
+          }
+        },
+        "diskIdentity": {
+          "enum": [
+            "off",
+            "warn",
+            "strict"
+          ]
+        },
+        "maxVolumesHeadroom": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "shutdownTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hostNetwork",
+        "terminationGracePeriodSeconds",
+        "priorityClassName",
+        "maxUnavailable",
+        "nodeSelector",
+        "affinity",
+        "tolerations",
+        "podAnnotations",
+        "podLabels",
+        "driver",
+        "provisioner",
+        "registrar",
+        "livenessProbe"
+      ],
+      "properties": {
+        "hostNetwork": {
+          "type": "boolean"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "maxUnavailable": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9]+%$"
+            }
+          ]
+        },
+        "nodeSelector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "podAnnotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "podLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "app.kubernetes.io/name",
+                "app.kubernetes.io/component",
+                "app.kubernetes.io/part-of"
+              ]
+            }
+          },
+          "description": "Extra pod labels; the chart's own labels can't be overridden."
+        },
+        "driver": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "resources",
+            "readinessProbe",
+            "livenessProbe"
+          ],
+          "properties": {
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            },
+            "readinessProbe": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Probe timing (the httpGet part is fixed).",
+              "properties": {
+                "initialDelaySeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "periodSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "failureThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "successThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "livenessProbe": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Probe timing (the httpGet part is fixed).",
+              "properties": {
+                "initialDelaySeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "periodSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "failureThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "successThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        },
+        "provisioner": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "timeout",
+            "port",
+            "resources"
+          ],
+          "properties": {
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "external-provisioner.",
+              "required": [
+                "registry",
+                "repository",
+                "tag",
+                "digest",
+                "pullPolicy"
+              ],
+              "properties": {
+                "registry": {
+                  "type": "string",
+                  "pattern": "^$|^[^/\\s]+(/[^/\\s]+)*$",
+                  "description": "Registry and namespace, no trailing slash (may be empty)."
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9]+([._/-][a-z0-9]+)*$"
+                },
+                "tag": {
+                  "type": "string",
+                  "pattern": "^$|^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^$|^sha256:[a-f0-9]{64}$"
+                },
+                "pullPolicy": {
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                }
+              }
+            },
+            "timeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$",
+              "description": "--timeout, at least 70s."
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "--http-endpoint port."
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "registrar": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "port",
+            "livenessProbe",
+            "resources"
+          ],
+          "properties": {
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "node-driver-registrar.",
+              "required": [
+                "registry",
+                "repository",
+                "tag",
+                "digest",
+                "pullPolicy"
+              ],
+              "properties": {
+                "registry": {
+                  "type": "string",
+                  "pattern": "^$|^[^/\\s]+(/[^/\\s]+)*$",
+                  "description": "Registry and namespace, no trailing slash (may be empty)."
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9]+([._/-][a-z0-9]+)*$"
+                },
+                "tag": {
+                  "type": "string",
+                  "pattern": "^$|^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^$|^sha256:[a-f0-9]{64}$"
+                },
+                "pullPolicy": {
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                }
+              }
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "--http-endpoint port."
+            },
+            "livenessProbe": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Probe timing (the httpGet part is fixed).",
+              "properties": {
+                "initialDelaySeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "periodSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "failureThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "successThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "livenessProbe": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "port",
+            "resources"
+          ],
+          "properties": {
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "livenessprobe.",
+              "required": [
+                "registry",
+                "repository",
+                "tag",
+                "digest",
+                "pullPolicy"
+              ],
+              "properties": {
+                "registry": {
+                  "type": "string",
+                  "pattern": "^$|^[^/\\s]+(/[^/\\s]+)*$",
+                  "description": "Registry and namespace, no trailing slash (may be empty)."
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9]+([._/-][a-z0-9]+)*$"
+                },
+                "tag": {
+                  "type": "string",
+                  "pattern": "^$|^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^$|^sha256:[a-f0-9]{64}$"
+                },
+                "pullPolicy": {
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                }
+              }
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "--http-endpoint port."
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "resizer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "replicas",
+        "priorityClassName",
+        "nodeSelector",
+        "affinity",
+        "tolerations",
+        "podAnnotations",
+        "podLabels",
+        "driver",
+        "externalResizer"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "nodeSelector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "podAnnotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "podLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "app.kubernetes.io/name",
+                "app.kubernetes.io/component",
+                "app.kubernetes.io/part-of"
+              ]
+            }
+          },
+          "description": "Extra pod labels; the chart's own labels can't be overridden."
+        },
+        "driver": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "resources",
+            "readinessProbe",
+            "livenessProbe"
+          ],
+          "properties": {
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            },
+            "readinessProbe": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Probe timing (the httpGet part is fixed).",
+              "properties": {
+                "initialDelaySeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "periodSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "failureThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "successThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "livenessProbe": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Probe timing (the httpGet part is fixed).",
+              "properties": {
+                "initialDelaySeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "periodSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "failureThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "successThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        },
+        "externalResizer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "leaderElection",
+            "handleVolumeInuseError",
+            "timeout",
+            "port",
+            "livenessProbe",
+            "resources"
+          ],
+          "properties": {
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "external-resizer.",
+              "required": [
+                "registry",
+                "repository",
+                "tag",
+                "digest",
+                "pullPolicy"
+              ],
+              "properties": {
+                "registry": {
+                  "type": "string",
+                  "pattern": "^$|^[^/\\s]+(/[^/\\s]+)*$",
+                  "description": "Registry and namespace, no trailing slash (may be empty)."
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9]+([._/-][a-z0-9]+)*$"
+                },
+                "tag": {
+                  "type": "string",
+                  "pattern": "^$|^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^$|^sha256:[a-f0-9]{64}$"
+                },
+                "pullPolicy": {
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                }
+              }
+            },
+            "leaderElection": {
+              "type": "boolean"
+            },
+            "handleVolumeInuseError": {
+              "type": "boolean"
+            },
+            "timeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "--http-endpoint port."
+            },
+            "livenessProbe": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Probe timing (the httpGet part is fixed).",
+              "properties": {
+                "initialDelaySeconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "periodSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "failureThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "successThreshold": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "storageClasses": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "xfs",
+        "ext4"
+      ],
+      "properties": {
+        "xfs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "name",
+            "isDefault",
+            "reclaimPolicy",
+            "allowVolumeExpansion",
+            "mountOptions"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+              "description": "StorageClass name."
+            },
+            "isDefault": {
+              "type": "boolean"
+            },
+            "reclaimPolicy": {
+              "enum": [
+                "Delete",
+                "Retain"
+              ]
+            },
+            "allowVolumeExpansion": {
+              "type": "boolean"
+            },
+            "mountOptions": {
+              "type": "array",
+              "uniqueItems": true,
+              "description": "One option per entry, from the driver's xfs allow-list (the driver checks the values).",
+              "items": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "noatime",
+                      "nodiratime",
+                      "relatime",
+                      "lazytime",
+                      "discard",
+                      "nodiscard",
+                      "nosuid",
+                      "nodev",
+                      "noexec"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(logbsize|logbufs|allocsize)=[0-9]+[kKmMgG]?$"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "ext4": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "name",
+            "isDefault",
+            "reclaimPolicy",
+            "allowVolumeExpansion",
+            "mountOptions"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+              "description": "StorageClass name."
+            },
+            "isDefault": {
+              "type": "boolean"
+            },
+            "reclaimPolicy": {
+              "enum": [
+                "Delete",
+                "Retain"
+              ]
+            },
+            "allowVolumeExpansion": {
+              "type": "boolean"
+            },
+            "mountOptions": {
+              "type": "array",
+              "uniqueItems": true,
+              "description": "One option per entry, from the driver's ext4 allow-list (the driver checks the values).",
+              "items": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "noatime",
+                      "nodiratime",
+                      "relatime",
+                      "lazytime",
+                      "discard",
+                      "nodiscard",
+                      "nosuid",
+                      "nodev",
+                      "noexec"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(commit=[0-9]+|data=(ordered|writeback|journal)|errors=(remount-ro|panic))$"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "podMonitor",
+        "prometheusRule"
+      ],
+      "properties": {
+        "podMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "sidecars",
+            "interval",
+            "scrapeTimeout",
+            "labels"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "sidecars": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "scrapeTimeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "prometheusRule": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "labels",
+            "notReadyFor",
+            "agentErrorRate",
+            "agentErrorsFor",
+            "severity"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "notReadyFor": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "agentErrorRate": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "agentErrorsFor": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "severity": {
+              "type": "string",
+              "pattern": "^[a-z]+$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

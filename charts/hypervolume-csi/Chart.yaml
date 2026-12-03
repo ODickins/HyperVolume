@@ -1,0 +1,17 @@
+apiVersion: v2
+name: hypervolume-csi
+description: >-
+  HyperVolume CSI driver: persistent volumes as VHDX files on a Hyper-V Cluster Shared Volume, hot-attached to the
+  Kubernetes node VMs by the HyperVolume agent on each Hyper-V host.
+type: application
+# version and appVersion are the product Version in Directory.Build.props (checked by test/chart/check-chart.sh).
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.35.0-0"
+keywords:
+  - csi
+  - storage
+  - hyper-v
+  - vhdx
+sources:
+  - https://github.com/ODickins/HyperVolume

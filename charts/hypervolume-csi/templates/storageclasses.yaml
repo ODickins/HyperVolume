@@ -1,0 +1,31 @@
+{{- /*
+WaitForFirstConsumer always: the external-provisioner on the pod's node creates the volume (distributed provisioning),
+so it lands on that node's storage segment. The only parameter is the filesystem; the driver accepts none of its own
+(anything else fails CreateVolume with InvalidArgument).
+*/}}
+{{- range $fs := list "xfs" "ext4" }}
+{{- $class := index $.Values.storageClasses $fs }}
+{{- if $class.enabled }}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ $class.name }}
+  labels:
+    {{- include "hypervolume-csi.labels" $ | nindent 4 }}
+  {{- if $class.isDefault }}
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+  {{- end }}
+provisioner: csi.hypervolume.io
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: {{ $class.allowVolumeExpansion }}
+reclaimPolicy: {{ $class.reclaimPolicy }}
+{{- with $class.mountOptions }}
+mountOptions:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+parameters:
+  csi.storage.k8s.io/fstype: {{ $fs }}
+{{- end }}
+{{- end }}

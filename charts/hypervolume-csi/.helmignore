@@ -1,0 +1,7 @@
+# chart-testing / CI values files are not part of the packaged chart.
+ci/
+.git/
+*.swp
+*.bak
+*.tmp
+*~

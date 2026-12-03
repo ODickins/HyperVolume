@@ -1,0 +1,58 @@
+{{- $labels := include "hypervolume-csi.componentLabels" (dict "ctx" . "component" "node") }}
+# ServiceAccount and RBAC for the node DaemonSet (design §8). A pod has one ServiceAccount, so every container in the
+# node pod (driver, external-provisioner, node-driver-registrar, livenessprobe) holds the union below.
+#
+# Compared with external-provisioner v6.4.1's deploy/kubernetes/rbac.yaml (the pinned sidecar; CI diffs it:
+# test/chart/check-chart.sh):
+#   kept      persistentvolumes get/list/watch/create/patch/delete, persistentvolumeclaims get/list/watch/update,
+#             storageclasses get/list/watch, events list/watch/create/update/patch: the provisioner's core loop.
+#   kept      csinodes and nodes get/list/watch (the driver reads its own Node: orphan check, Node events).
+#   omitted   volumesnapshots / volumesnapshotcontents (no snapshots; --snapshot-orphan-sweep-interval=0),
+#             volumeattachments (attachRequired: false), the external-provisioner-cfg Role (no leader election in
+#             --node-deployment mode; capacity tracking comes with Stage 13).
+#   never     nodes patch, secrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hypervolume-csi-node
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hypervolume-csi-node
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "delete", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csinodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch", "list", "watch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hypervolume-csi-node
+  labels:
+    {{- $labels | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-csi-node
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hypervolume-csi-node
