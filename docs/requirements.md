@@ -100,8 +100,10 @@ Verify every download against the checksum the project publishes (Go: go.dev/dl 
 ### Device-layer test tools (Linux)
 ```bash
 # Root-only device tests (loop devices, mkfs, mount): no root or sudo on the machine, only Docker (user in the
-# docker group) and the loop kernel module. Pulls mcr.microsoft.com/dotnet/sdk:11.0 and installs xfsprogs,
-# e2fsprogs and util-linux inside a --privileged container, which is removed afterwards.
+# docker group) and the loop kernel module. Pulls mcr.microsoft.com/dotnet/sdk:11.0-alpine (pinned by digest, the
+# driver image's build stage) and installs Alpine's xfsprogs, e2fsprogs and util-linux inside a --privileged container,
+# which is removed afterwards: the driver image's musl libc and tool versions (the pinned xfs options need xfsprogs
+# >= 6.13, so a distro's older xfsprogs won't do). test/sanity/run-sanity-in-container.sh uses the same container.
 tools/run-root-tests.sh
 
 # Real sysfs capture (run by the owner inside a Linux VM on Hyper-V with a few SCSI data disks attached; read-only,
@@ -124,10 +126,20 @@ bash capture-sysfs.sh            # writes ./hypervolume-sysfs-capture.tar.gz
 | `livenessprobe` | v2.20.1 | `sha256:d06ac4f9242654f278d9c8a4e343b0516542bfc614218d469959c6428765e97f` | `--http-endpoint` (`--health-port` is deprecated) |
 | `csi-resizer` | v2.3.1 | `sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc` | Stage 10 (`deploy/kubernetes/deployment-resizer.yaml`; flags checked against `--help`: `--csi-address`, `--leader-election`, `--timeout`, `--handle-volume-inuse-error`, `--http-endpoint`) |
 
-- **Driver image base:** `debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e`
-  (index digest; xfsprogs 6.1.0, e2fsprogs 1.47.0, util-linux 2.38.1). Build stage `mcr.microsoft.com/dotnet/sdk:11.0`
-  (tag). Bump the base digest deliberately (security updates) and re-run the image checks (runbook / M1 checklist).
+- **Driver image base:** `alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf`
+  (3.24.4, multi-arch index digest, pinned 2026-12-03; musl 1.2.6, xfsprogs 7.0.1, e2fsprogs 1.47.4, util-linux 2.42.3).
+  Build stage `mcr.microsoft.com/dotnet/sdk:11.0-alpine@sha256:52556c0fb9d0f609ae9aeab9efeeba96f4acc2f7038f7696f2235ccbdbb8e290`
+  (index digest; publishes self-contained `linux-musl-x64`; a musl build host so Native AOT can follow; `gcompat` runs
+  Grpc.Tools' glibc protoc). Packages: `xfsprogs` `e2fsprogs` `e2fsprogs-extra` (resize2fs) `blkid` `wipefs` `findmnt`
+  `mount` `umount` `util-linux-misc` (blockdev) `libgcc` `libstdc++` `ca-certificates` `libssl3`, plus `xfs_growfs`
+  alone from `xfsprogs-extra` (the package drags in python3). No python, no ICU. ~58.6 MB compressed / ~74 MB rootfs
+  (Debian was ~112 MB / ~222 MB). A Dockerfile RUN step fails the build if any driver tool, resolved in the driver's
+  order `/usr/sbin:/usr/bin:/sbin:/bin`, is missing or a BusyBox applet. **Bumping the base** (deliberately, for
+  security updates) can bring a newer xfsprogs/e2fsprogs whose mkfs turns on new features by default: compare
+  `xfs_db -r -c version` and `dumpe2fs -h` "Filesystem features" of filesystems made with `MkfsOptions` before and
+  after (identical required; pin any new default-on feature off in `Devices/Formatter.cs`), and bump the SDK image in
+  the Dockerfile, `tools/run-root-tests.sh` and `test/sanity/run-sanity-in-container.sh` together.
 
 ## Runtime requirements (not development tools)
 - **Hyper-V hosts (agent):** Windows Server with the Hyper-V role; the VHDX root on a Cluster Shared Volume (or a local folder on a standalone host); host clocks in sync (domain time or NTP). The MSI installs the service and registers the Hyper-V socket service GUID.
-- **Kubernetes node VMs (CSI):** Linux VMs on those hosts, with at least one SCSI controller and checkpoints disabled (`Set-VM -CheckpointType Disabled`). Supported distributions: kubeadm and k3s. Kubernetes ≥ 1.35 (above); guest kernel ≥ 5.10. The CSI image carries its own `xfsprogs` (6.1; the options need ≥ 5.19), `e2fsprogs` (1.47.0) and `util-linux`. The pinned mkfs options need guest kernel ≥ 5.10 (xfs `bigtime`/`inobtcount`).
+- **Kubernetes node VMs (CSI):** Linux VMs on those hosts, with at least one SCSI controller and checkpoints disabled (`Set-VM -CheckpointType Disabled`). Supported distributions: kubeadm and k3s. Kubernetes ≥ 1.35 (above); guest kernel ≥ 5.10. The CSI image carries its own `xfsprogs` (7.0.1; the options need ≥ 6.13), `e2fsprogs` (1.47.4) and `util-linux` (2.42.3). The pinned mkfs options need guest kernel ≥ 5.10 (xfs `bigtime`/`inobtcount`); every newer default-on feature is pinned off (xfs `rmapbt`, `nrext64` 5.19, `exchange` 6.10, `parent` 6.12, `metadir` 6.13; ext4 `orphan_file` 5.15, `metadata_csum_seed`), and the on-disk features were compared identical to bookworm's xfsprogs 6.1 / e2fsprogs 1.47.0 output (2026-12-03). Not yet mounted on a real 5.10 kernel: the feature flags are all ones 5.10 supports.

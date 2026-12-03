@@ -161,9 +161,11 @@ Each item: run the command, record the output in the PR, and tick it if it match
   the driver now defaults to `--disk-identity strict`: a NodeStage refused with `disk identity` means a real mismatch or a missing ID.
 - [ ] **`O_EXCL` busy check**: with a volume staged (mounted only in the host namespace), the driver's busy check sees it:
   ```bash
-  kubectl -n $NS exec $(drv <node>) -c hypervolume-csi -- python3 -c "import os; os.open('/dev/<dev>', os.O_RDONLY|os.O_EXCL)"
+  # on the node itself (the Alpine image has no python3); O_EXCL on a block device is a kernel-wide claim, so the
+  # host sees what the driver's busy check sees
+  sudo python3 -c "import os; os.open('/dev/<dev>', os.O_RDONLY|os.O_EXCL)"
   ```
-  → `OSError: [Errno 16] Device or resource busy`. (python3 is in the image as an xfsprogs dependency.) After the pod
+  → `OSError: [Errno 16] Device or resource busy`. After the pod
   and its staging mount are gone, the same open succeeds.
 - [ ] **`findmnt --task 1`** (Mounter): §2's check; also `findmnt --task 1 -J --list -o TARGET,SOURCE,MAJ:MIN,FSTYPE,OPTIONS,PROPAGATION`
   parses (no error) on the real node.

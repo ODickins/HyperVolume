@@ -196,7 +196,10 @@ public sealed class FormatterTests : IDisposable
         var (tool, arguments) = Assert.Single(_exec.Calls);
         Assert.Equal(KnownTools.MkfsXfs, tool);
         Assert.Equal(
-            ["-K", "-m", "crc=1,finobt=1,reflink=1,rmapbt=0,bigtime=1,inobtcount=1", "-i", "sparse=1,nrext64=0", "-n", "ftype=1", Dev],
+            [
+                "-K", "-m", "crc=1,finobt=1,reflink=1,rmapbt=0,bigtime=1,inobtcount=1,metadir=0",
+                "-i", "sparse=1,nrext64=0,exchange=0", "-n", "ftype=1,parent=0", Dev,
+            ],
             arguments);
         Assert.DoesNotContain("-f", arguments);
     }
@@ -207,7 +210,7 @@ public sealed class FormatterTests : IDisposable
         Assert.Equal(new Formatted("ext4"), (await _formatter.FormatAsync(Dev, "ext4", CancellationToken.None)).Value);
         var (tool, arguments) = Assert.Single(_exec.Calls);
         Assert.Equal(KnownTools.MkfsExt4, tool);
-        Assert.Equal(["-b", "4096", "-E", "nodiscard", "-O", "^orphan_file", Dev], arguments);
+        Assert.Equal(["-b", "4096", "-E", "nodiscard", "-O", "^orphan_file,^metadata_csum_seed", Dev], arguments);
         Assert.DoesNotContain("-F", arguments);
     }
 

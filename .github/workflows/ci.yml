@@ -46,48 +46,35 @@ jobs:
           path: artifacts/test-results
           if-no-files-found: ignore
 
-  # Root on the runner (passwordless sudo): the RequiresRoot tests (loop devices, mkfs, mount) and csi-sanity against
-  # the real driver with the fake agent (test/sanity/run-sanity.sh).
+  # Root in a privileged container (the runner's Docker): the RequiresRoot tests (loop devices, mkfs, mount) and
+  # csi-sanity against the real driver with the fake agent (test/sanity/run-sanity.sh).
   root:
     name: Root tests and csi-sanity
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-      # Only to build csi-sanity: kubernetes-csi/csi-test publishes no binaries.
+      # Only to build csi-sanity: kubernetes-csi/csi-test publishes no binaries. Static (CGO_ENABLED=0): it runs in the
+      # Alpine test container below.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache: false
-      - name: Install csi-sanity v5.6.0
+      - name: Build csi-sanity v5.6.0
         run: |
-          go install github.com/kubernetes-csi/csi-test/v5/cmd/csi-sanity@v5.6.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Install xfsprogs, e2fsprogs, util-linux
-        run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xfsprogs e2fsprogs util-linux
+          CGO_ENABLED=0 GOBIN="$RUNNER_TEMP/bin" go install github.com/kubernetes-csi/csi-test/v5/cmd/csi-sanity@v5.6.0
           sudo modprobe loop || true
-          echo "tools: $(mkfs.xfs -V) | $(findmnt --version) | kernel $(uname -r)"
-      # Built as the runner user; only the runs use root (nothing restores as root).
-      - name: Build
-        run: |
-          dotnet build tests/HyperVolume.Csi.Tests
-          dotnet build tests/HyperVolume.Csi.FakeAgent -c Release
-          dotnet build tests/HyperVolume.Csi.SanityHost -c Release
+          echo "kernel $(uname -r)"
+      # Both run in a privileged mcr.microsoft.com/dotnet/sdk:11.0-alpine container (pinned in the scripts) with
+      # Alpine's xfsprogs/e2fsprogs/util-linux: the driver image's musl libc and tool versions (the pinned xfs mkfs
+      # options need xfsprogs >= 6.13; the runner's apt has 6.6).
       - name: RequiresRoot tests
         run: |
-          sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
-            dotnet test tests/HyperVolume.Csi.Tests --no-build --filter Category=RequiresRoot \
-            --logger "trx;LogFileName=RequiresRoot.trx" --logger "console;verbosity=normal" --results-directory artifacts/test-results
+          tools/run-root-tests.sh --logger "trx;LogFileName=RequiresRoot.trx" --logger "console;verbosity=normal" \
+            --results-directory /results
       - name: csi-sanity
         if: success() || failure()
-        run: |
-          sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
-            test/sanity/run-sanity.sh --no-build --results artifacts/sanity
+        run: CSI_SANITY="$RUNNER_TEMP/bin/csi-sanity" test/sanity/run-sanity-in-container.sh
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -97,6 +84,26 @@ jobs:
             artifacts/test-results
             artifacts/sanity
           if-no-files-found: ignore
+
+  # The driver image (src/HyperVolume.Csi/Dockerfile), built locally and never pushed: the build itself fails if a
+  # driver tool is missing or a BusyBox applet; then the resizer startup check runs the image (non-root, read-only).
+  image:
+    name: Driver image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          rc=0
+          docker buildx build --platform linux/amd64 -f src/HyperVolume.Csi/Dockerfile --progress plain \
+            --build-arg VERSION=0.0.0-ci --build-arg REVISION="$GITHUB_SHA" -t hypervolume-csi:ci --load . \
+            > "$RUNNER_TEMP/build.log" 2>&1 || rc=$?
+          grep 'tool check: ' "$RUNNER_TEMP/build.log" | grep -v ' RUN ' || true
+          if [ "$rc" -ne 0 ]; then tail -60 "$RUNNER_TEMP/build.log"; exit "$rc"; fi
+          docker images hypervolume-csi:ci
+      - name: Resizer startup (image)
+        run: test/resizer/run-resizer-startup.sh --image hypervolume-csi:ci
 
   # The plain-YAML deploy (deploy/kubernetes): every file and the kustomize output, strict, against the oldest
   # supported Kubernetes minor and the latest (docs/requirements.md). kubectl is preinstalled on the runner. That these

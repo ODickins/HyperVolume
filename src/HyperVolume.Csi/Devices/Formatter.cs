@@ -13,21 +13,28 @@ namespace HyperVolume.Csi.Devices;
 public static class MkfsOptions
 {
     /// <summary>
-    /// xfs (xfsprogs ≥ 5.19 for <c>nrext64</c>): <c>-K</c> no discard pass (a fresh VHDX reads zeros; discarding a
-    /// large one is slow); v5 format with CRCs; <c>finobt</c>, <c>reflink</c>, <c>bigtime</c> (y2038), <c>inobtcount</c>
-    /// on (kernel ≥ 5.10); <c>rmapbt</c> off and <c>nrext64</c> off (newer xfsprogs turn these on by default; nrext64
-    /// needs kernel ≥ 5.19); sparse inodes and <c>ftype</c> (overlayfs) on.
+    /// xfs (needs xfsprogs ≥ 6.13 for <c>metadir</c>/<c>exchange</c>/<c>parent</c>; the image has 7.0.1): <c>-K</c> no
+    /// discard pass (a fresh VHDX reads zeros; discarding a large one is slow); v5 format with CRCs; <c>finobt</c>,
+    /// <c>reflink</c>, <c>bigtime</c> (y2038), <c>inobtcount</c> on (kernel ≥ 5.10); off, because newer xfsprogs turn
+    /// them on by default and kernel 5.10 can't mount them: <c>rmapbt</c>, <c>nrext64</c> (kernel ≥ 5.19),
+    /// <c>exchange</c> (≥ 6.10), <c>parent</c> (≥ 6.12; xfsprogs 7.0 turns both on), <c>metadir</c> (≥ 6.13); sparse
+    /// inodes and <c>ftype</c> (overlayfs) on. Matches xfsprogs' own <c>lts_5.10.conf</c> apart from bigtime/inobtcount.
     /// </summary>
     public static IReadOnlyList<string> Xfs { get; } =
-        ["-K", "-m", "crc=1,finobt=1,reflink=1,rmapbt=0,bigtime=1,inobtcount=1", "-i", "sparse=1,nrext64=0", "-n", "ftype=1"];
+        [
+            "-K", "-m", "crc=1,finobt=1,reflink=1,rmapbt=0,bigtime=1,inobtcount=1,metadir=0",
+            "-i", "sparse=1,nrext64=0,exchange=0", "-n", "ftype=1,parent=0",
+        ];
 
     /// <summary>
     /// ext4 (e2fsprogs ≥ 1.47; M2, enabled through <c>FileSystems.Enabled</c>): 4 KiB blocks whatever the size (mke2fs
     /// picks 1 KiB blocks under 512 MiB, which a volume that is grown later would keep for ever); no discard pass (like
     /// xfs <c>-K</c>); <c>orphan_file</c> off (e2fsprogs 1.47 turns it on by default; it needs kernel ≥ 5.15 and
-    /// e2fsck ≥ 1.47).
+    /// e2fsck ≥ 1.47); <c>metadata_csum_seed</c> off (Alpine's e2fsprogs 1.47.4 turns it on; kernel 5.10 could mount it,
+    /// but e2fsprogs before 1.43 couldn't check it, and it keeps the format identical to the one first verified).
     /// </summary>
-    public static IReadOnlyList<string> Ext4 { get; } = ["-b", "4096", "-E", "nodiscard", "-O", "^orphan_file"];
+    public static IReadOnlyList<string> Ext4 { get; } =
+        ["-b", "4096", "-E", "nodiscard", "-O", "^orphan_file,^metadata_csum_seed"];
 
     /// <summary>The tool and its arguments for <paramref name="fsType"/>, or null for a filesystem we don't make.</summary>
     public static (string Tool, IReadOnlyList<string> Arguments)? For(string fsType, string devicePath) => fsType switch

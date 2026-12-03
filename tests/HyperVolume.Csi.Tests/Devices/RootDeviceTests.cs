@@ -93,6 +93,13 @@ public sealed class RootDeviceTests : IDisposable
     {
         using var loop = new LoopDevice();
         Assert.IsType<Formatted>((await _formatter.FormatAsync(loop.Path, "xfs", CancellationToken.None)).Value);
+        // Features a newer xfsprogs turns on by default that kernel 5.10 can't mount are pinned off (MkfsOptions).
+        var features = Tool.Run("xfs_db", "-r", "-c", "version", loop.Path);
+        foreach (var feature in new[] { "RMAPBT", "NREXT64", "EXCHANGE", "PARENT", "METADIR" })
+        {
+            Assert.DoesNotContain(feature, features, StringComparison.Ordinal);
+        }
+
         var staging = loop.Directory("staging");
         var target = loop.Directory("target");
 
@@ -127,7 +134,9 @@ public sealed class RootDeviceTests : IDisposable
     {
         using var loop = new LoopDevice();
         Assert.Equal(new Formatted("ext4"), (await _formatter.FormatAsync(loop.Path, "ext4", CancellationToken.None)).Value);
-        Assert.DoesNotContain("orphan_file", Tool.Run("dumpe2fs", "-h", loop.Path), StringComparison.Ordinal);
+        var features = Tool.Run("dumpe2fs", "-h", loop.Path);
+        Assert.DoesNotContain("orphan_file", features, StringComparison.Ordinal);
+        Assert.DoesNotContain("metadata_csum_seed", features, StringComparison.Ordinal);
 
         var staging = loop.Directory("staging");
         Assert.IsType<MountDone>((await _mounter.MountAsync(loop.Path, staging, "ext4", [], CancellationToken.None)).Value);

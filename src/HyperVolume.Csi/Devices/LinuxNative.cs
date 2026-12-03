@@ -188,7 +188,8 @@ internal static partial class LinuxNative
     public const int EIO = 5;
 
     /// <summary>
-    /// glibc's <c>struct statvfs</c> on 64-bit Linux (x86-64 and arm64: every field 64-bit, then six reserved ints).
+    /// <c>struct statvfs</c> on 64-bit Linux (x86-64 and arm64), glibc and musl alike: eleven 64-bit fields, then 24
+    /// bytes glibc calls six spare ints and musl <c>f_type</c> + five reserved ints (112 bytes, same offsets).
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct StatVfs
@@ -239,7 +240,9 @@ internal static partial class LinuxNative
     [LibraryImport("libc", EntryPoint = "ioctl", SetLastError = true)]
     private static partial int Ioctl(int fd, ulong request, ref ulong value);
 
-    [LibraryImport("libc", EntryPoint = "pread64", SetLastError = true)]
+    // pread, not pread64: musl (the Alpine image) has no pread64 symbol, and on 64-bit Linux (x86-64, arm64) off_t is
+    // 64-bit in glibc and musl alike, so pread is the 64-bit call everywhere this runs.
+    [LibraryImport("libc", EntryPoint = "pread", SetLastError = true)]
     private static unsafe partial nint PRead(int fd, byte* buffer, nuint count, long offset);
 
     [LibraryImport("libc", EntryPoint = "flock", SetLastError = true)]
