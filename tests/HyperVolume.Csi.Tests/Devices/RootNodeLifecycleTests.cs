@@ -32,6 +32,7 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
     private NodePublisher _publisher = null!;
     private Mounter _mounter = null!;
     private VolumeProvisioner _provisioner = null!;
+    private NodeExpander _expander = null!;
 
     public async Task InitializeAsync()
     {
@@ -49,6 +50,8 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
             StageTimings.Default, TimeProvider.System, NullLogger<NodeStager>.Instance);
         _unstager = new NodeUnstager(_agent.Client, _locator, inspector, _mounter, teardown, operations, TimeProvider.System, NullLogger<NodeUnstager>.Instance);
         _publisher = new NodePublisher(_mounter, _folder.Path, NullLogger<NodePublisher>.Instance);
+        _expander = new NodeExpander(
+            _agent.Client, _locator, _mounter, new FilesystemGrower(exec), operations, ExpandTimings.Default, TimeProvider.System, NullLogger<NodeExpander>.Instance);
         var cache = new AgentHandshakeCache();
         cache.Record(await _agent.Client.HandshakeAsync(), DateTimeOffset.UtcNow);
         _provisioner = new VolumeProvisioner(_agent.Client, cache, NullLogger<VolumeProvisioner>.Instance);
@@ -163,6 +166,43 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
         Assert.Equal(Grpc.Core.StatusCode.FailedPrecondition, wrong.Code);
         Assert.Null(_agent.Model.Volume(PoolName, "pvc-ext4")!.AttachedTo);
         Assert.Equal(CsiStatus.Ok, await _provisioner.DeleteAsync(created.VolumeId, CancellationToken.None));
+    }
+
+    [RequiresRootTheory]
+    [InlineData("xfs", 320)]
+    [InlineData("ext4", 64)]
+    public async Task Expand_Online_GrowsTheDeviceAndTheFilesystem_ThroughAReadOnlyPublish_KeepingTheData(string fsType, int mib)
+    {
+        const long MiB = 1024 * 1024;
+        var name = $"pvc-grow-{fsType}";
+        var capability = NodePublisherTests.Capability(fsType: fsType);
+        var created = Assert.IsType<ProvisionedVolume>((await _provisioner.CreateAsync(
+            new CreateRequest(name, mib * MiB, 0, [capability], [], [], false, null), CancellationToken.None)).Value);
+        var staging = Directory.CreateDirectory(_folder.File($"staging-{fsType}")).FullName;
+        var target = _folder.File($"pods/grow-{fsType}/mount");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        Assert.Equal(CsiStatus.Ok, await _stager.StageAsync(new StageRequest(created.VolumeId, staging, capability), CancellationToken.None));
+        await File.WriteAllTextAsync(Path.Combine(staging, "data.txt"), "before");
+        Assert.Equal(CsiStatus.Ok, await _publisher.PublishAsync(new PublishRequest(created.VolumeId, staging, target, capability, Readonly: true), CancellationToken.None));
+        var before = new DriveInfo(staging).TotalSize;
+
+        // kubelet passes the pod's (read-only) target as volume_path; the filesystem grows through the staging mount.
+        var outcome = await _expander.ExpandAsync(new ExpandRequest(created.VolumeId, target, "", 1024 * MiB, 0, capability), CancellationToken.None);
+
+        Assert.Equal(1024 * MiB, Assert.IsType<VolumeExpanded>(outcome.Value).CapacityBytes);
+        Assert.Equal(1024 * MiB, _agent.Model.Volume(PoolName, name)!.SizeBytes);
+        Assert.Equal(1024 * MiB, long.Parse(Tool.Run("blockdev", "--getsize64", _locator.LoopOf(name)!.Path).Trim(), System.Globalization.CultureInfo.InvariantCulture));
+        var after = new DriveInfo(staging).TotalSize;
+        Assert.True(after > before * 2, $"{fsType} grew from {before} to {after} bytes");
+        Assert.Equal(after, new DriveInfo(target).TotalSize);
+        Assert.Equal("before", await File.ReadAllTextAsync(Path.Combine(target, "data.txt")));
+
+        // Again: nothing to do, still OK.
+        Assert.IsType<VolumeExpanded>((await _expander.ExpandAsync(new ExpandRequest(created.VolumeId, staging, staging, 1024 * MiB, 0, capability), CancellationToken.None)).Value);
+        Assert.Single(_agent.Received(ResizeVolumeRequest.TypeName));
+
+        Assert.Equal(CsiStatus.Ok, await _publisher.UnpublishAsync(created.VolumeId, target, CancellationToken.None));
+        Assert.Equal(CsiStatus.Ok, await _unstager.UnstageAsync(created.VolumeId, staging, CancellationToken.None));
     }
 
     [RequiresRootFact]

@@ -41,7 +41,7 @@ public sealed class LoopDevice : IDisposable
 
     public string Path { get; private set; } = string.Empty;
 
-    public long Size { get; }
+    public long Size { get; private set; }
 
     public DeviceNumber Number { get; private set; }
 
@@ -55,6 +55,29 @@ public sealed class LoopDevice : IDisposable
         Path = Tool.Run("losetup", "--find", "--show", BackingFile).Trim();
         Number = SysfsBlockDeviceLocator.ParseDeviceNumber(File.ReadAllText($"/sys/class/block/{System.IO.Path.GetFileName(Path)}/dev"))!.Value;
         Attached = true;
+    }
+
+    /// <summary>
+    /// Grows the backing file to <paramref name="size"/> and tells the loop driver (<c>losetup --set-capacity</c>), as a
+    /// capacity rescan makes the guest see a grown SCSI disk. Never shrinks.
+    /// </summary>
+    public void Grow(long size)
+    {
+        if (size <= Size)
+        {
+            return;
+        }
+
+        using (var file = new FileStream(BackingFile, FileMode.Open))
+        {
+            file.SetLength(size);
+        }
+
+        Size = size;
+        if (Attached)
+        {
+            Tool.Run("losetup", "--set-capacity", Path);
+        }
     }
 
     /// <summary>
@@ -135,6 +158,7 @@ public sealed record LoopTarget(string Name, long SizeBytes);
 public sealed class LoopLocator(Func<Guid, int, LoopTarget?> attachmentAt) : IBlockDeviceLocator, IDisposable
 {
     private readonly ConcurrentDictionary<string, LoopDevice> _loops = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (Guid VmbusId, int Lun)> _placements = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
 
     public LoopDevice? LoopOf(string volume) => _loops.GetValueOrDefault(volume);
@@ -157,6 +181,7 @@ public sealed class LoopLocator(Func<Guid, int, LoopTarget?> attachmentAt) : IBl
             }
         }
 
+        _placements[loop.Path] = (vmbusId, lun);
         return new BlockDevice(System.IO.Path.GetFileName(loop.Path), loop.Path, loop.Number, 0, lun);
     }
 
@@ -183,7 +208,24 @@ public sealed class LoopLocator(Func<Guid, int, LoopTarget?> attachmentAt) : IBl
         return new DeviceSize(long.Parse(text, System.Globalization.CultureInfo.InvariantCulture) * 512);
     }
 
-    public RescanResult RescanDevice(BlockDevice device) => new Rescanned(0);
+    /// <summary>A capacity rescan: the loop device grows to the agent's current size of the volume attached there.</summary>
+    public RescanResult RescanDevice(BlockDevice device)
+    {
+        if (!_placements.TryGetValue(device.DevicePath, out var placement) || attachmentAt(placement.VmbusId, placement.Lun) is not { } target)
+        {
+            return new Rescanned(0);
+        }
+
+        lock (_gate)
+        {
+            if (_loops.TryGetValue(target.Name, out var loop) && loop.Attached && loop.Path == device.DevicePath)
+            {
+                loop.Grow(target.SizeBytes);
+            }
+        }
+
+        return new Rescanned(0);
+    }
 
     public void Dispose()
     {

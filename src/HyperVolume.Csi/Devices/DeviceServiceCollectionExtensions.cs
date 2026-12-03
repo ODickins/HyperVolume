@@ -25,6 +25,7 @@ public static class DeviceServiceCollectionExtensions
         services.AddSingleton<IDeviceInspector, DeviceInspector>();
         services.AddSingleton<IFormatter, Formatter>();
         services.AddSingleton<IMounter, Mounter>();
+        services.AddSingleton<IFilesystemGrower, FilesystemGrower>();
         services.AddSingleton(sp => new VolumeLocks(options.PluginDir, sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton(sp => new VolumeOperations(sp.GetRequiredService<VolumeLocks>(), sp.GetRequiredService<DetachedOperations>()));
         services.AddSingleton(new StartupSelfCheck());

@@ -7,7 +7,7 @@ using V1 = driver::Csi.V1;
 
 namespace HyperVolume.Csi.Tests;
 
-/// <summary>Design §4 (M1): advertise only what is implemented.</summary>
+/// <summary>Design §4 (M2): advertise only what is implemented.</summary>
 public sealed class CapabilityTests
 {
     [LinuxFact]
@@ -35,13 +35,15 @@ public sealed class CapabilityTests
     }
 
     [LinuxFact]
-    public void NodeMode_Plugin_IsControllerServiceAndAccessibilityConstraints()
+    public void NodeMode_Plugin_IsControllerService_AccessibilityConstraints_AndOnlineExpansion()
     {
         var capabilities = Capabilities.Plugin(CsiMode.Node).Capabilities;
 
+        Assert.Equal(3, capabilities.Count);
         Assert.Equal(
             [V1.PluginCapability.Types.Service.Types.Type.ControllerService, V1.PluginCapability.Types.Service.Types.Type.VolumeAccessibilityConstraints],
-            capabilities.Select(c => c.Service.Type));
+            capabilities.Take(2).Select(c => c.Service.Type));
+        Assert.Equal(V1.PluginCapability.Types.VolumeExpansion.Types.Type.Online, capabilities[2].VolumeExpansion.Type);
     }
 
     [LinuxFact]
@@ -66,13 +68,16 @@ public sealed class CapabilityTests
     }
 
     [LinuxFact]
-    public async Task NodeMode_Node_IsStageUnstageAndSingleNodeMultiWriter()
+    public async Task NodeMode_Node_IsStageUnstage_SingleNodeMultiWriter_AndExpand()
     {
         var node = (NodeService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(NodeService)); // no dependencies needed
         var response = await node.NodeGetCapabilities(new V1.NodeGetCapabilitiesRequest(), null!);
 
         Assert.Equal(
-            [V1.NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume, V1.NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],
+            [
+                V1.NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume, V1.NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter,
+                V1.NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume,
+            ],
             response.Capabilities.Select(c => c.Rpc.Type));
     }
 

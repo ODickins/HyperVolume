@@ -44,7 +44,15 @@ public sealed class StagingHarness : IAsyncDisposable
         Unstager = new NodeUnstager(
             Agent.Client, Guest, Inspector, Mounter, Teardown, Operations, TimeProvider.System, _loggers.CreateLogger<NodeUnstager>(),
             new DeviceWaitOptions(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(20)));
+        Expander = new NodeExpander(
+            Agent.Client, Guest, Mounter, Grower, Operations, FastExpandTimings, TimeProvider.System, _loggers.CreateLogger<NodeExpander>());
     }
+
+    public static readonly ExpandTimings FastExpandTimings = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(20));
+
+    public FakeGrower Grower { get; } = new();
+
+    public NodeExpander Expander { get; }
 
     public AgentHarness Agent { get; }
 

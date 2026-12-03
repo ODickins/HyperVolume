@@ -24,7 +24,10 @@ public sealed class EndToEndTests : IDisposable
         var plugin = await identity.GetPluginCapabilitiesAsync(new GetPluginCapabilitiesRequest());
         Assert.Equal(
             [PluginCapability.Types.Service.Types.Type.ControllerService, PluginCapability.Types.Service.Types.Type.VolumeAccessibilityConstraints],
-            plugin.Capabilities.Select(c => c.Service.Type));
+            plugin.Capabilities.Where(c => c.Service is not null).Select(c => c.Service.Type));
+        Assert.Equal(
+            [PluginCapability.Types.VolumeExpansion.Types.Type.Online],
+            plugin.Capabilities.Where(c => c.VolumeExpansion is not null).Select(c => c.VolumeExpansion.Type));
 
         var controller = await new Controller.ControllerClient(driver.Channel).ControllerGetCapabilitiesAsync(new ControllerGetCapabilitiesRequest());
         Assert.Equal(
@@ -33,9 +36,17 @@ public sealed class EndToEndTests : IDisposable
 
         var node = await new Node.NodeClient(driver.Channel).NodeGetCapabilitiesAsync(new NodeGetCapabilitiesRequest());
         Assert.Equal(
-            [NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume, NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],
+            NodeModeNodeCapabilities,
             node.Capabilities.Select(c => c.Rpc.Type));
     }
+
+    /// <summary>Design §4, node mode, M2.</summary>
+    internal static NodeServiceCapability.Types.RPC.Types.Type[] NodeModeNodeCapabilities { get; } =
+    [
+        NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume,
+        NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter,
+        NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume,
+    ];
 
     [LinuxFact]
     public async Task ResizerMode_AnswersIdentityAndCapabilities()

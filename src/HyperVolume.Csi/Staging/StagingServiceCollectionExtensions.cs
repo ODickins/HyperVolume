@@ -45,6 +45,17 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<NodeUnstager>>()));
 
+        services.TryAddSingleton(ExpandTimings.Default);
+        services.AddSingleton(sp => new NodeExpander(
+            sp.GetRequiredService<IAgentClient>(),
+            sp.GetRequiredService<IBlockDeviceLocator>(),
+            sp.GetRequiredService<IMounter>(),
+            sp.GetRequiredService<IFilesystemGrower>(),
+            sp.GetRequiredService<VolumeOperations>(),
+            sp.GetRequiredService<ExpandTimings>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<NodeExpander>>()));
+
         // Startup self-check (design §3) and the orphan report (§12; report only).
         services.AddSingleton<SelfCheckState>();
         services.AddHostedService(sp => new SelfCheckService(

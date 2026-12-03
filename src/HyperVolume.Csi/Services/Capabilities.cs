@@ -4,7 +4,7 @@ using HyperVolume.Csi.Configuration;
 namespace HyperVolume.Csi.Services;
 
 /// <summary>
-/// What each mode advertises (design §4, M1). Advertise only what is implemented: a later stage that implements an
+/// What each mode advertises (design §4, M2). Advertise only what is implemented: a later stage that implements an
 /// RPC adds its capability here in the same change. Fresh messages each call (protobuf messages are mutable).
 /// </summary>
 public static class Capabilities
@@ -17,14 +17,12 @@ public static class Capabilities
         {
             case CsiMode.Node:
                 response.Capabilities.Add(Service(PluginCapability.Types.Service.Types.Type.VolumeAccessibilityConstraints));
+                response.Capabilities.Add(OnlineExpansion());
                 break;
             case CsiMode.Resizer:
                 // external-resizer requires CONTROLLER_SERVICE and an expansion capability; it then reads
                 // NodeGetCapabilities to choose trivial mode.
-                response.Capabilities.Add(new PluginCapability
-                {
-                    VolumeExpansion = new PluginCapability.Types.VolumeExpansion { Type = PluginCapability.Types.VolumeExpansion.Types.Type.Online },
-                });
+                response.Capabilities.Add(OnlineExpansion());
                 break;
         }
 
@@ -51,6 +49,7 @@ public static class Capabilities
             case CsiMode.Node:
                 response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume));
                 response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter));
+                response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume));
                 break;
             case CsiMode.Resizer:
                 response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume));
@@ -59,6 +58,12 @@ public static class Capabilities
 
         return response;
     }
+
+    /// <summary>Volumes grow while mounted (NodeExpandVolume after <c>resizeVolume</c> and a capacity rescan).</summary>
+    private static PluginCapability OnlineExpansion() => new()
+    {
+        VolumeExpansion = new PluginCapability.Types.VolumeExpansion { Type = PluginCapability.Types.VolumeExpansion.Types.Type.Online },
+    };
 
     private static PluginCapability Service(PluginCapability.Types.Service.Types.Type type) =>
         new() { Service = new PluginCapability.Types.Service { Type = type } };

@@ -313,3 +313,17 @@ public sealed class FakeIdentityProbe(FakeGuest guest) : IDiskIdentityProbe
         };
     }
 }
+
+/// <summary>Records each grow (fs, device, mount point); fails when <see cref="Fail"/> is set.</summary>
+public sealed class FakeGrower : IFilesystemGrower
+{
+    public ConcurrentQueue<(string FsType, string Device, string MountPoint)> Calls { get; } = new();
+
+    public string? Fail { get; set; }
+
+    public Task<GrowResult> GrowAsync(string fsType, string devicePath, string mountPoint, CancellationToken cancellationToken)
+    {
+        Calls.Enqueue((fsType, devicePath, mountPoint));
+        return Task.FromResult<GrowResult>(Fail is { } reason ? new GrowFailed(reason) : new Grown(fsType));
+    }
+}

@@ -12,7 +12,8 @@ namespace HyperVolume.Csi.Services;
 /// and turns a failed <see cref="CsiStatus"/> into an <see cref="RpcException"/>. RPCs not overridden here answer
 /// Unimplemented (the generated base).
 /// </summary>
-public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, NodeStager stager, NodeUnstager unstager) : Node.NodeBase
+public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, NodeStager stager, NodeUnstager unstager, NodeExpander expander)
+    : Node.NodeBase
 {
     public override Task<NodeGetCapabilitiesResponse> NodeGetCapabilities(NodeGetCapabilitiesRequest request, ServerCallContext context) =>
         Task.FromResult(Capabilities.Node(CsiMode.Node));
@@ -62,6 +63,21 @@ public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, 
     {
         var status = await publisher.UnpublishAsync(request.VolumeId, request.TargetPath, context.CancellationToken).ConfigureAwait(false);
         return status.IsOk ? new NodeUnpublishVolumeResponse() : throw Failed(status);
+    }
+
+    public override async Task<NodeExpandVolumeResponse> NodeExpandVolume(NodeExpandVolumeRequest request, ServerCallContext context)
+    {
+        var outcome = await expander.ExpandAsync(
+            new ExpandRequest(
+                request.VolumeId, request.VolumePath, request.StagingTargetPath, request.CapacityRange?.RequiredBytes ?? 0,
+                request.CapacityRange?.LimitBytes ?? 0, request.VolumeCapability),
+            context.CancellationToken).ConfigureAwait(false);
+        return outcome.Value switch
+        {
+            VolumeExpanded expanded => new NodeExpandVolumeResponse { CapacityBytes = expanded.CapacityBytes },
+            CsiStatus status => throw Failed(status),
+            _ => throw new InvalidOperationException(),
+        };
     }
 
     private static RpcException Failed(CsiStatus status) => new(new Status(status.Code, status.Message));
