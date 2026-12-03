@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Text.Json.Serialization;
 using Grpc.Core;
@@ -225,7 +226,11 @@ public static class ErrorMapping
     }
 
     /// <summary>An enum value as it appears on the wire (<see cref="JsonStringEnumMemberNameAttribute"/>), else camelCase.</summary>
-    public static string WireName<TEnum>(TEnum value)
+    /// <remarks>
+    /// The annotation keeps every enum field (and its attributes) in the Native AOT image, so the attribute lookup
+    /// below always sees what the source declares.
+    /// </remarks>
+    public static string WireName<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields)] TEnum>(TEnum value)
         where TEnum : struct, Enum
     {
         var name = value.ToString();

@@ -349,6 +349,12 @@ public sealed class KubernetesApiTests : IDisposable
         var failure = Assert.IsType<KubernetesApiFailure>((await api.GetNodeAsync("node-1", CancellationToken.None)).Value);
 
         Assert.Equal("GET /api/v1/nodes/node-1: Connection refused (10.43.0.1:443)", failure.Reason);
+
+        _handler.Answer = (_, _) => throw new HttpRequestException(
+            "The SSL connection could not be established, see inner exception.",
+            new System.Security.Authentication.AuthenticationException("The remote certificate is invalid because of errors in the certificate chain: UntrustedRoot"));
+        Assert.EndsWith("(The remote certificate is invalid because of errors in the certificate chain: UntrustedRoot)",
+            Assert.IsType<KubernetesApiFailure>((await api.GetNodeAsync("node-1", CancellationToken.None)).Value).Reason, StringComparison.Ordinal);
     }
 
     [LinuxFact]

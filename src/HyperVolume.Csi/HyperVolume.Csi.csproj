@@ -6,6 +6,13 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- No culture-sensitive behaviour is wanted in a node daemon, and the image then needs no libicu. -->
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      Native AOT (the image's publish; see the Dockerfile). Also turns the trim/AOT analyzers on for every build, and
+      warnings are errors: every dependency must be AOT-compatible. Builds, tests and the sanity host stay JIT.
+      StripSymbols: the symbols go to HyperVolume.Csi.dbg, kept out of the image (the Dockerfile's symbols target).
+    -->
+    <PublishAot>true</PublishAot>
+    <StripSymbols>true</StripSymbols>
   </PropertyGroup>
 
   <!-- Linux-only: lets the platform analyzer flag Windows-only API use. -->

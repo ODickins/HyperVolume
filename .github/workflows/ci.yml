@@ -85,8 +85,9 @@ jobs:
             artifacts/sanity
           if-no-files-found: ignore
 
-  # The driver image (src/HyperVolume.Csi/Dockerfile), built locally and never pushed: the build itself fails if a
-  # driver tool is missing or a BusyBox applet; then the resizer startup check runs the image (non-root, read-only).
+  # The driver image (src/HyperVolume.Csi/Dockerfile, Native AOT), built locally and never pushed: the build itself
+  # fails on a trim/AOT warning, a missing driver tool or a BusyBox applet; then the resizer startup check runs the image
+  # (non-root, read-only). The stripped symbols (the Dockerfile's symbols stage, from the build cache) are uploaded.
   image:
     name: Driver image
     runs-on: ubuntu-24.04
@@ -104,6 +105,18 @@ jobs:
           docker images hypervolume-csi:ci
       - name: Resizer startup (image)
         run: test/resizer/run-resizer-startup.sh --image hypervolume-csi:ci
+      - name: Export the driver's symbols
+        run: |
+          docker buildx build --platform linux/amd64 -f src/HyperVolume.Csi/Dockerfile --progress plain \
+            --build-arg VERSION=0.0.0-ci --build-arg REVISION="$GITHUB_SHA" --target symbols \
+            --output type=local,dest=artifacts/symbols .
+          ls -la artifacts/symbols
+      - name: Upload the symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hypervolume-csi-symbols
+          path: artifacts/symbols
+          if-no-files-found: error
 
   # The plain-YAML deploy (deploy/kubernetes): every file and the kustomize output, strict, against the oldest
   # supported Kubernetes minor and the latest (docs/requirements.md). kubectl is preinstalled on the runner. That these

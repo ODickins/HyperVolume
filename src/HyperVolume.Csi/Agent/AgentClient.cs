@@ -145,6 +145,21 @@ public sealed class AgentClient(AgentConnectionPool pool, AgentClientOptions opt
     private static AgentTransportFailure Unexpected(object? reply, string requestType) =>
         new(AgentTransportFailureKind.BadReply, $"The agent answered a '{requestType}' request with an unexpected '{TypeNameOf(reply)}' reply.");
 
-    private static string TypeNameOf(object? reply) =>
-        reply?.GetType().GetProperty("Type")?.GetValue(reply) as string ?? "unknown";
+    /// <summary>A reply's wire <c>type</c> (a switch, not reflection: the driver is Native AOT compiled).</summary>
+    private static string TypeNameOf(object? reply) => reply switch
+    {
+        HandshakeResponse => HandshakeResponse.TypeName,
+        HandshakeRefusedResponse => HandshakeRefusedResponse.TypeName,
+        VolumeResponse => VolumeResponse.TypeName,
+        VolumeAttachedResponse => VolumeAttachedResponse.TypeName,
+        VolumeDetachedResponse => VolumeDetachedResponse.TypeName,
+        VolumeDeletedResponse => VolumeDeletedResponse.TypeName,
+        CapacityResponse => CapacityResponse.TypeName,
+        VolumeListResponse => VolumeListResponse.TypeName,
+        VolumeInfoResponse => VolumeInfoResponse.TypeName,
+        PongResponse => PongResponse.TypeName,
+        UnauthorizedResponse => UnauthorizedResponse.TypeName,
+        ErrorResponse => ErrorResponse.TypeName,
+        _ => "unknown",
+    };
 }

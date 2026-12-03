@@ -288,7 +288,9 @@ public sealed class KubernetesApi : IDisposable
         }
         catch (HttpRequestException e)
         {
-            return new Response([], new KubernetesApiFailure($"{what}: {e.Message}"));
+            // "The SSL connection could not be established, see inner exception": the inner one says why.
+            var detail = e.InnerException is { } inner ? $"{e.Message} ({inner.Message})" : e.Message;
+            return new Response([], new KubernetesApiFailure($"{what}: {detail}"));
         }
     }
 

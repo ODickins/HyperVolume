@@ -129,11 +129,15 @@ bash capture-sysfs.sh            # writes ./hypervolume-sysfs-capture.tar.gz
 - **Driver image base:** `alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf`
   (3.24.4, multi-arch index digest, pinned 2026-12-03; musl 1.2.6, xfsprogs 7.0.1, e2fsprogs 1.47.4, util-linux 2.42.3).
   Build stage `mcr.microsoft.com/dotnet/sdk:11.0-alpine@sha256:52556c0fb9d0f609ae9aeab9efeeba96f4acc2f7038f7696f2235ccbdbb8e290`
-  (index digest; publishes self-contained `linux-musl-x64`; a musl build host so Native AOT can follow; `gcompat` runs
-  Grpc.Tools' glibc protoc). Packages: `xfsprogs` `e2fsprogs` `e2fsprogs-extra` (resize2fs) `blkid` `wipefs` `findmnt`
-  `mount` `umount` `util-linux-misc` (blockdev) `libgcc` `libstdc++` `ca-certificates` `libssl3`, plus `xfs_growfs`
-  alone from `xfsprogs-extra` (the package drags in python3). No python, no ICU. ~58.6 MB compressed / ~74 MB rootfs
-  (Debian was ~112 MB / ~222 MB). A Dockerfile RUN step fails the build if any driver tool, resolved in the driver's
+  (index digest; publishes **Native AOT** `linux-musl-x64` with `clang` `build-base` `lld` `zlib-dev` installed for the
+  AOT link, symbols stripped into a separate `.dbg` (the Dockerfile's `symbols` target); `gcompat` runs Grpc.Tools'
+  glibc protoc). Packages: `xfsprogs` `e2fsprogs` `e2fsprogs-extra` (resize2fs) `blkid` `wipefs` `findmnt` `mount`
+  `umount` `util-linux-misc` (blockdev) `libssl3` (loaded at run time for the Kubernetes API's TLS; the binary links only
+  musl), plus `xfs_growfs` alone from `xfsprogs-extra` (the package drags in python3). No .NET runtime, no
+  libgcc/libstdc++, no ca-certificates (the API server is trusted through the service account CA only), no python, no
+  ICU. ~15.3 MB compressed / ~35 MB rootfs, driver binary ~18 MB (`.dbg` ~37 MB). The
+  self-contained single-file JIT build was ~58.6 MB / ~74 MB with a 56.6 MB binary;
+  Debian was ~112 MB / ~222 MB. A Dockerfile RUN step fails the build if any driver tool, resolved in the driver's
   order `/usr/sbin:/usr/bin:/sbin:/bin`, is missing or a BusyBox applet. **Bumping the base** (deliberately, for
   security updates) can bring a newer xfsprogs/e2fsprogs whose mkfs turns on new features by default: compare
   `xfs_db -r -c version` and `dumpe2fs -h` "Filesystem features" of filesystems made with `MkfsOptions` before and
