@@ -29,15 +29,19 @@ public sealed class OrphanCheckTests : IAsyncLifetime
     private FakeNodeVolumes _node = null!;
     private CsiMetrics _metrics = null!;
     private OrphanCheck _check = null!;
+    private readonly FakeEventSink _sink = new();
+    private NodeEvents _events = null!;
 
     public async Task InitializeAsync()
     {
         _h = StagingHarness.Start();
         _node = new FakeNodeVolumes();
         _metrics = new CsiMetrics();
+        _events = new NodeEvents(_sink, _metrics, NodeEventOptions.Default, TimeProvider.System, _h.Logger<NodeEvents>());
+        await _events.StartAsync(CancellationToken.None);
         _check = new OrphanCheck(
             _h.Cache, _node, _h.Guest, _h.Mounter, _h.Locks, _h.Operations, _metrics, OrphanCheckOptions.Default, TimeProvider.System,
-            _h.Logger<OrphanCheck>());
+            _h.Logger<OrphanCheck>(), _events);
         _h.AddVolume("pvc-a");
         _h.Model.AttachDirectly(_h.Model.Volume(PoolName, "pvc-a")!, VmA);
         await _h.RefreshHandshake();
@@ -45,6 +49,8 @@ public sealed class OrphanCheckTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
+        await _events.StopAsync(CancellationToken.None);
+        _events.Dispose();
         _metrics.Dispose();
         _check.Dispose();
         await _h.DisposeAsync();
@@ -58,6 +64,12 @@ public sealed class OrphanCheckTests : IAsyncLifetime
     public async Task AttachedButUnused_IsReported_AndNothingIsTouched()
     {
         Assert.Equal([Id], await Run());
+        await Eventually(() => _sink.Events.Count == 1, "the OrphanedVolume event");
+        Assert.Equal(NodeEventReasons.OrphanedVolume, _sink.Events.Single().Reason);
+        Assert.Contains(Id, _sink.Events.Single().Message, StringComparison.Ordinal);
+        Assert.Equal([Id], await Run());
+        await Task.Delay(50);
+        Assert.Single(_sink.Events); // throttled: once per volume per 30 minutes
 
         Assert.Equal(1, _metrics.CurrentOrphans);
         Assert.Contains(_h.Logs.Entries, e => e.StartsWith("Warning", StringComparison.Ordinal) && e.Contains(Id, StringComparison.Ordinal) && e.Contains("Runbook", StringComparison.Ordinal));

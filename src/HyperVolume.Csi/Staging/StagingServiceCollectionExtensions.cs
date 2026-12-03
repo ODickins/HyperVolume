@@ -35,7 +35,8 @@ public static class StagingServiceCollectionExtensions
             options.DiskIdentity,
             sp.GetRequiredService<StageTimings>(),
             sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<ILogger<NodeStager>>()));
+            sp.GetRequiredService<ILogger<NodeStager>>(),
+            sp.GetRequiredService<NodeEvents>()));
         services.AddSingleton(sp => new NodeUnstager(
             sp.GetRequiredService<IAgentClient>(),
             sp.GetRequiredService<IBlockDeviceLocator>(),
@@ -65,9 +66,23 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<ILogger<VolumeStatsProvider>>()));
 
         // Startup self-check (design §3) and the orphan report (§12; report only).
+        // Node events (design §12): throttled, sent in the background; the watcher turns handshakes into events.
+        services.TryAddSingleton(NodeEventOptions.Default);
+        services.TryAddSingleton<INodeEventSink>(new KubernetesNodeEvents(options.NodeName));
+        services.AddSingleton(sp => new NodeEvents(
+            sp.GetRequiredService<INodeEventSink>(),
+            sp.GetRequiredService<CsiMetrics>(),
+            sp.GetRequiredService<NodeEventOptions>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<NodeEvents>>()));
+        services.AddHostedService(sp => sp.GetRequiredService<NodeEvents>());
+        services.AddHostedService(sp => new NodeConditionWatcher(
+            sp.GetRequiredService<AgentHandshakeCache>(), sp.GetRequiredService<NodeEvents>(), sp.GetRequiredService<ILogger<NodeConditionWatcher>>()));
+
         services.AddSingleton<SelfCheckState>();
         services.AddHostedService(sp => new SelfCheckService(
-            sp.GetRequiredService<StartupSelfCheck>(), options, sp.GetRequiredService<SelfCheckState>(), sp.GetRequiredService<ILogger<SelfCheckService>>()));
+            sp.GetRequiredService<StartupSelfCheck>(), options, sp.GetRequiredService<SelfCheckState>(), sp.GetRequiredService<ILogger<SelfCheckService>>(),
+            sp.GetRequiredService<NodeEvents>()));
         services.AddSingleton<NodeReadiness>();
         services.AddSingleton<IReadinessCheck>(sp => sp.GetRequiredService<NodeReadiness>());
         services.AddHostedService<NodeStateMetrics>();
@@ -83,7 +98,8 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<CsiMetrics>(),
             sp.GetRequiredService<OrphanCheckOptions>(),
             sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<ILogger<OrphanCheck>>()));
+            sp.GetRequiredService<ILogger<OrphanCheck>>(),
+            sp.GetRequiredService<NodeEvents>()));
         services.AddHostedService(sp => sp.GetRequiredService<OrphanCheck>());
         return services;
     }

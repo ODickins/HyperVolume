@@ -21,9 +21,13 @@ public sealed class SelfCheckServiceTests : IDisposable
         await File.WriteAllTextAsync(mountInfo, "22 1 0:21 / /dev rw,nosuid - tmpfs tmpfs rw\n");
         var state = new SelfCheckState();
         using var loggers = LoggerFactory.Create(l => l.AddProvider(_logs));
+        var sink = new FakeEventSink();
+        using var metrics = new driver::HyperVolume.Csi.Hosting.CsiMetrics();
+        using var events = new NodeEvents(sink, metrics, NodeEventOptions.Default, TimeProvider.System, loggers.CreateLogger<NodeEvents>());
+        await events.StartAsync(CancellationToken.None);
         var service = new SelfCheckService(
             new StartupSelfCheck(mountInfo), Options.Load("--mode", "resizer", "--kubelet-dir", _folder.File("nokubelet")), state,
-            loggers.CreateLogger<SelfCheckService>());
+            loggers.CreateLogger<SelfCheckService>(), events);
 
         await service.StartAsync(CancellationToken.None);
 
@@ -31,6 +35,10 @@ public sealed class SelfCheckServiceTests : IDisposable
         var failed = Assert.IsType<SelfCheckFailed>(state.Result!.Value.Value);
         Assert.Equal(2, failed.Problems.Count);
         Assert.Equal(3, _logs.Entries.Count(e => e.StartsWith("Error", StringComparison.Ordinal)));
+        await AgentHarness.Eventually(() => sink.Events.Count == 1, "the SelfCheckFailed event");
+        Assert.Equal(NodeEventReasons.SelfCheckFailed, sink.Events.Single().Reason);
+        Assert.Contains(failed.Problems[0], sink.Events.Single().Message, StringComparison.Ordinal);
+        await events.StopAsync(CancellationToken.None);
     }
 
     [LinuxFact]

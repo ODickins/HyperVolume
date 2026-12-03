@@ -93,7 +93,8 @@ public sealed class OrphanCheck(
     CsiMetrics metrics,
     OrphanCheckOptions options,
     TimeProvider time,
-    ILogger<OrphanCheck> logger) : BackgroundService
+    ILogger<OrphanCheck> logger,
+    NodeEvents? events = null) : BackgroundService
 {
     private bool _lookupFailing;
 
@@ -183,6 +184,8 @@ public sealed class OrphanCheck(
             {
                 orphans.Add(volumeId);
                 metrics.OrphansReported.Add(1);
+                events?.Report(NodeEventReasons.OrphanedVolume, volumeId,
+                    $"HyperVolume: volume {volumeId} is attached to this node (SCSI {disk.ControllerNumber}:{disk.ControllerLocation}) but nothing uses it: not mounted, not locked, not in the Node's volumesInUse. Probably a stage kubelet forgot. Runbook 'Orphaned volume': confirm no pod uses it, then unstage it by hand and detach it on the host.");
                 logger.LogWarning(
                     "Volume {VolumeId} is attached to this VM (SCSI {Controller}:{Location}) but nothing uses it: not mounted, not locked, not in the Node's volumesInUse. Probably a stage kubelet forgot (pod deleted while kubelet was down). Runbook: confirm no pod uses it, then unstage it by hand (umount, blockdev --flushbufs, echo 1 > device/delete) and detach it on the host; nothing is done automatically",
                     volumeId, disk.ControllerNumber, disk.ControllerLocation);

@@ -43,7 +43,8 @@ public sealed class NodeStager(
     DiskIdentityPolicy identityPolicy,
     StageTimings timings,
     TimeProvider time,
-    ILogger<NodeStager> logger)
+    ILogger<NodeStager> logger,
+    NodeEvents? events = null)
 {
     public const string Operation = "NodeStage";
 
@@ -142,6 +143,12 @@ public sealed class NodeStager(
         if (!ErrorMapping.TryGetReply(attachResult, out var attached, out var attachFailure))
         {
             var answer = NodeStageRules.Plan(new StageAttachFailed(attachFailure)).Answer(detachSucceeded: false);
+            if (attachFailure.Value is AgentError { Code: ErrorCode.NoFreeSlot })
+            {
+                events?.Report(NodeEventReasons.NoFreeScsiSlots, "",
+                    "HyperVolume: a volume couldn't be attached: no free SCSI slots on this VM. Add a SCSI controller to the VM, or move workloads.");
+            }
+
             logger.LogWarning("NodeStage {VolumeId}: attachVolume failed: {Code} {Message}", job.VolumeId, answer.Code, answer.Message);
             return answer;
         }

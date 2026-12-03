@@ -37,9 +37,10 @@ public sealed class SelfCheckState
 /// <summary>
 /// Node mode: runs <see cref="StartupSelfCheck"/> once at startup (design §3) and logs the outcome: Information when it
 /// passes, an Error per problem when it doesn't. The driver keeps running either way (Probe stays process-only, §12);
-/// the result is kept in <see cref="SelfCheckState"/> for <c>/readyz</c> and the Node event (M2).
+/// the result is kept in <see cref="SelfCheckState"/> for <c>/readyz</c>, and a failure is a Node event.
 /// </summary>
-public sealed class SelfCheckService(StartupSelfCheck check, CsiOptions options, SelfCheckState state, ILogger<SelfCheckService> logger) : IHostedService
+public sealed class SelfCheckService(
+    StartupSelfCheck check, CsiOptions options, SelfCheckState state, ILogger<SelfCheckService> logger, NodeEvents? events = null) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -57,6 +58,8 @@ public sealed class SelfCheckService(StartupSelfCheck check, CsiOptions options,
                 }
 
                 logger.LogError("Startup self-check failed with {Count} problem(s): volumes may fail to stage or publish until the DaemonSet is fixed", failed.Problems.Count);
+                events?.Report(NodeEventReasons.SelfCheckFailed, "",
+                    $"HyperVolume: the node plugin's startup self-check failed: {string.Join("; ", failed.Problems)}. Volumes may fail to stage or publish until the DaemonSet is fixed (kubelet dir, mount propagation, host /dev).");
                 break;
         }
 
