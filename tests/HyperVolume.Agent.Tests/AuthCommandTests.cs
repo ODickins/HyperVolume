@@ -592,6 +592,32 @@ public sealed class AuthCommandTests : IDisposable
     }
 }
 
+/// <summary>
+/// Skipped unless the test process is elevated: the restricted ACL (SYSTEM + Administrators) only lets a
+/// process write into the folder with an unfiltered Administrators token, exactly like the agent service.
+/// </summary>
+public sealed class ElevatedFactAttribute : FactAttribute
+{
+    public ElevatedFactAttribute() => Skip = Elevation.SkipReason();
+}
+
+/// <summary>The <see cref="ElevatedFactAttribute"/> rule for theories.</summary>
+public sealed class ElevatedTheoryAttribute : TheoryAttribute
+{
+    public ElevatedTheoryAttribute() => Skip = Elevation.SkipReason();
+}
+
+internal static class Elevation
+{
+    public static string? SkipReason()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)
+            ? null
+            : "Needs an elevated (administrator) test run: the restricted pool-folder ACL denies a filtered token.";
+    }
+}
+
 /// <summary>Real Windows ACLs: these need Windows (PlatformNotSupportedException elsewhere).</summary>
 public sealed class PoolKeyAclWindowsTests : IDisposable
 {
@@ -599,7 +625,7 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    [Fact]
+    [ElevatedFact]
     public void KeyFile_InheritsTheRestrictedPoolFolderAcl_AndAnExtraReaderIsReported()
     {
         var pool = _temp.Combine("pool");
@@ -618,7 +644,7 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
         Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(verifier.Verify(path).Value).Principals);
     }
 
-    [Fact]
+    [ElevatedFact]
     public void KeyFile_CheckedThroughTheReadingHandle_GivesTheSameVerdictAsByPath()
     {
         // R3-003: the agent takes the verdict from the handle it read the key through (GetAccessControl on the FileStream).
@@ -637,7 +663,7 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
         Assert.IsType<PoolKeyAclUnsafe>(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(pool, verifier.Verify).Value).Acl?.Value);
     }
 
-    [Theory]
+    [ElevatedTheory]
     [InlineData(FileSystemRights.WriteData)]
     [InlineData(FileSystemRights.AppendData)]
     [InlineData(FileSystemRights.ChangePermissions)]
@@ -657,7 +683,7 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
         Assert.Single(Assert.IsType<PoolKeyAclUnsafe>(new WindowsPoolKeyAclVerifier().Verify(path).Value).Principals);
     }
 
-    [Fact]
+    [ElevatedFact]
     public void RestrictedPoolFolder_IsOk_AndOneOthersCanCreateFilesIn_IsReported()
     {
         // R2-004: a principal with create-files + delete-children on the folder can replace _pool.json without any right on it.
@@ -675,7 +701,7 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
         Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(verifier.VerifyFolder(pool).Value).Principals);
     }
 
-    [Fact]
+    [ElevatedFact]
     public void PoolFolder_InheritOnlyReadForOthers_IsNotAFolderProblem_ButTheKeyFileReportsIt()
     {
         var pool = _temp.Combine("pool");

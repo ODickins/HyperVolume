@@ -22,6 +22,12 @@ PVC → CSI `NodeStage` → vsock to CID 2 (host), port 54810 → Agent → Hype
 
 The CSIDriver uses `attachRequired: false`: there is no ControllerPublish; attach happens in `NodeStage` via the local host's Agent.
 
+## Integration guide (`docs/integration-guide.html`)
+The user-facing guide (A4, printable HTML). Keep it in step with the code:
+- When a change alters anything the guide already describes (a command, flag, default, range, example output, error or refusal text, MSI property, file path, behaviour, diagram), update the guide in the same change. Example output must match the code's exact text and format.
+- Don't add new features, commands or sections to it: the user writes those later. Mention in your reply what new thing isn't in the guide yet.
+- When a "to be built" panel's feature is built, tell the user; don't fill the section in yourself.
+
 ## Security invariants (never violate)
 - The Agent only acts on the caller VM ID taken from the socket, never on an ID sent in a message. (`CallerContext` is built only from the accepted socket's `RemoteEndPoint` in `HyperVSocketListener`.)
 - The Agent only creates, attaches or deletes VHDX files under a configured root folder.

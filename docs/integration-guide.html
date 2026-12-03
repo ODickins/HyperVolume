@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HyperVolume Integration Guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Raleway:wght@700;800&family=Poppins:wght@300;500&display=swap">
+<style>
+  /* Layout: a print-ready A4 document in HyperVolume brand: grey page, white sheets, navy/blue accents. Single light theme by design (it becomes a PDF). */
+  :root {
+    --page: #f0efef;
+    --sheet: #ffffff;
+    --ink: #232833;
+    --body: #444444;
+    --muted: #6b7180;
+    --blue: #007ed6;
+    --blue-tint: #e6f2fb;
+    --navy: #00265b;
+    --green: #29912e;
+    --slow: #c2410c;
+    --slow-tint: #fdf0e8;
+    --rule: #dddddd;
+    --font-heading: "Raleway", "Segoe UI", system-ui, sans-serif;
+    --font-body: "Poppins", "Segoe UI", system-ui, sans-serif;
+    --font-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+    color-scheme: light;
+  }
+  body { margin: 0; background: var(--page); color: var(--body); font-family: var(--font-body); font-weight: 300; font-size: 15px; line-height: 1.75; }
+  .doc { display: grid; gap: 28px; padding-block: 32px 48px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .sheet { background: var(--sheet); border-radius: 14px; box-shadow: 0 0 12px 0 #a0a0a0b8; max-width: 820px; width: 100%; margin-inline: auto; padding: clamp(24px, 5vw, 56px); box-sizing: border-box; display: grid; gap: 22px; min-width: 0; }
+  .eyebrow { font-family: var(--font-heading); font-weight: 800; font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--blue); margin: 0; }
+  h1 { font-family: var(--font-heading); font-weight: 800; color: var(--navy); font-size: clamp(28px, 4.4vw, 40px); line-height: 1.15; margin: 0; text-wrap: balance; }
+  h2 { font-family: var(--font-heading); font-weight: 800; color: var(--ink); font-size: 22px; line-height: 1.3; margin: 10px 0 0; text-wrap: balance; }
+  .sheet > h3 { font-family: var(--font-heading); font-weight: 800; color: var(--navy); font-size: 17px; margin: 0; }
+  p { margin: 0; max-width: 68ch; }
+  .lead { font-size: 17px; color: var(--ink); }
+  strong { font-weight: 500; color: var(--ink); }
+  code { font-family: var(--font-mono); font-size: 0.88em; background: #f5f5f5; border-radius: 5px; padding: 1px 5px; color: var(--ink); overflow-wrap: anywhere; }
+  code.ref { background: var(--blue-tint); color: var(--navy); font-size: 0.8em; }
+  ol, ul { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68ch; }
+  li::marker { color: var(--blue); font-weight: 500; }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  .fact { background: #f5f5f5; border-radius: 5px; padding: 14px 16px; display: grid; gap: 2px; min-width: 0; }
+  .fact b { font-family: var(--font-heading); font-weight: 800; color: var(--navy); font-size: 20px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .fact span { font-size: 13px; line-height: 1.5; }
+  figure { margin: 4px 0 0; display: grid; gap: 10px; }
+  .diagram { overflow-x: auto; border: 1px solid var(--rule); border-radius: 5px; padding: 12px; }
+  .diagram svg { display: block; width: 100%; min-width: 560px; height: auto; }
+  figcaption { font-size: 13px; color: var(--muted); line-height: 1.6; max-width: 72ch; }
+  .note { border: 1px solid var(--rule); border-radius: 5px; padding: 16px 18px; display: grid; gap: 6px; }
+  .note h3 { font-family: var(--font-heading); font-weight: 800; color: var(--ink); font-size: 16px; margin: 0; }
+  .note.slow { background: var(--slow-tint); border-color: #f3c9ad; }
+  .note.info { background: var(--blue-tint); border-color: #b5d7f1; }
+  .footer { font-size: 12px; color: var(--muted); border-top: 1px solid var(--rule); padding-top: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 5px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 1.55; }
+  th { background: var(--navy); color: #ffffff; font-family: var(--font-heading); font-weight: 800; text-align: left; padding: 10px 14px; border-bottom: 1px solid #ccc; }
+  td { padding: 10px 14px; border-top: 1px solid var(--rule); vertical-align: top; }
+  td:first-child { font-weight: 500; color: var(--ink); white-space: nowrap; }
+  .options td:first-child { white-space: normal; min-width: 150px; }
+  .refs td:first-child { white-space: normal; min-width: 160px; }
+  .refs td:last-child { width: 46%; }
+  .refs code.ref { display: inline-block; margin: 1px 0; }
+  .probe td { text-align: center; }
+  .probe td:first-child { text-align: left; }
+  .yes { color: var(--green); font-weight: 500; }
+  .no { color: var(--slow); font-weight: 500; }
+  pre { margin: 0; background: #111523; color: #e6e9f0; border-radius: 5px; padding: 16px 18px; overflow-x: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; }
+  pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+  .code-label { font-size: 13px; font-weight: 500; color: var(--ink); margin: 0 0 -14px; }
+  .toc-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; max-width: none; }
+  .toc-list a { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) auto; align-items: baseline; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--rule); color: inherit; text-decoration: none; }
+  .toc-list a:hover .toc-title, .toc-list a:focus-visible .toc-title { color: var(--blue); }
+  .toc-num { font-family: var(--font-heading); font-weight: 800; color: var(--blue); font-size: 18px; font-variant-numeric: tabular-nums; }
+  .toc-title { display: grid; gap: 0; color: var(--ink); font-weight: 500; }
+  .toc-title small { font-size: 12px; font-weight: 300; color: var(--muted); letter-spacing: 0.04em; }
+  .status { font-size: 13px; color: var(--muted); }
+  .gl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .gl > div { border-radius: 5px; padding: 14px 16px; border: 1px solid var(--rule); display: grid; gap: 8px; align-content: start; }
+  .gl .gain { background: #eef7ef; border-color: #b9dcbb; }
+  .gl .loss { background: var(--slow-tint); border-color: #f3c9ad; }
+  .gl h3 { font-family: var(--font-heading); font-weight: 800; font-size: 16px; margin: 0; }
+  .gl .gain h3 { color: var(--green); }
+  .gl .loss h3 { color: var(--slow); }
+  .gl ul { gap: 6px; font-size: 13px; line-height: 1.55; }
+  .brief td:first-child { white-space: normal; min-width: 130px; }
+  .brief td small { display: block; font-weight: 300; color: var(--muted); font-size: 12px; }
+  @media (max-width: 640px) { .gl { grid-template-columns: 1fr; } }
+  @page {
+    size: A4;
+    margin: 16mm 14mm 18mm;
+    @bottom-left { content: "HyperVolume · Integration guide"; font-family: Poppins, "Segoe UI", sans-serif; font-size: 8pt; color: #6b7180; }
+    @bottom-right { content: "Page " counter(page) " of " counter(pages); font-family: Poppins, "Segoe UI", sans-serif; font-size: 8pt; color: #6b7180; }
+  }
+  @media print {
+    body { background: #fff; font-size: 14px; line-height: 1.65; }
+    .doc { display: block; padding: 0; }
+    .sheet { display: block; box-shadow: none; border-radius: 0; max-width: none; padding: 0; break-after: page; }
+    .sheet:last-child { break-after: auto; }
+    .sheet > * + * { margin-top: 10px; }
+    .sheet > h2 { margin-top: 18px; }
+    .sheet > h3 { margin-top: 16px; }
+    .sheet > .code-label { margin-bottom: 0; }
+    .sheet > .code-label + pre { margin-top: 6px; }
+    h1, h2, h3, .eyebrow, .code-label { break-after: avoid; page-break-after: avoid; }
+    figure, .diagram, pre, .note, .facts, .fact, tr, li, .toc-list a, .gl { break-inside: avoid; page-break-inside: avoid; }
+    p, li { orphans: 3; widows: 3; break-inside: avoid; page-break-inside: avoid; }
+    .diagram, pre { overflow: visible; }
+    .diagram svg { min-width: 0; max-height: 100mm; }
+    .facts { grid-template-columns: repeat(4, 1fr); }
+    .fact { padding: 10px 12px; }
+    figure { gap: 6px; }
+    .diagram { padding: 8px; }
+    td { padding: 7px 12px; }
+    th { padding: 8px 12px; }
+    .footer { display: none; }
+    .table-wrap { overflow: visible; border: 0; break-inside: auto; page-break-inside: auto; }
+    thead { display: table-header-group; }
+    p:has(+ .table-wrap), p:has(+ pre), p:has(+ ol), p:has(+ ul), p:has(+ figure), p:has(+ .gl), p:has(+ .note), p:has(+ .code-label), .code-label + pre { break-after: avoid; page-break-after: avoid; }
+  }
+</style>
+<body>
+<main class="doc">
+
+  <article class="sheet" aria-labelledby="doc-title">
+    <p class="eyebrow">HyperVolume</p>
+    <h1 id="doc-title">Integration guide</h1>
+    <p class="lead">HyperVolume is a Kubernetes CSI driver built for clusters (such as K3s) that run as VMs on Hyper-V. Each volume is an ordinary VHDX on the host's own storage, attached to the node VM by an agent on the Hyper-V host. The node and the agent talk over Hyper-V sockets (vsock), so the nodes need no network route to the host or the SAN, and no host credentials.</p>
+
+    <div class="facts">
+      <div class="fact"><b>VHDX</b><span>Plain files on the host's storage, written once</span></div>
+      <div class="fact"><b>No network</b><span>Node to host over vsock, no route to maintain</span></div>
+      <div class="fact"><b>No credentials</b><span>The host knows the calling VM from the socket</span></div>
+    </div>
+
+    <h2>Why another CSI driver</h2>
+    <p>Running Kubernetes inside Hyper-V, whether on one host or a failover cluster, leaves a gap: no storage option fits the way Hyper-V is usually built. The existing choices each cost something:</p>
+    <ul>
+      <li><strong>Replicating storage (such as Longhorn):</strong> copies every volume between nodes, so each one takes physical space on the underlying storage several times. That storage often already provides redundancy and fault tolerance, as a SAN does.</li>
+      <li><strong>The SAN's own CSI driver:</strong> needs the node VMs to reach the SAN. In most Hyper-V designs the SAN sits on its own isolated network behind the hosts, on purpose. Carving a route to it from the VMs undoes that isolation.</li>
+      <li><strong>Community Hyper-V CSI drivers:</strong> the ones available reach the host over SSH or WinRM. The nodes then need a network route to the host's management interface, which is often isolated from the VMs too, and they hold credentials for the host itself: one more secret to protect, with host-level reach.</li>
+    </ul>
+
+    <h2>How HyperVolume works</h2>
+    <p>Install the agent on every Hyper-V host that runs a Kubernetes node. The CSI driver in each node VM talks to its own host's agent over Hyper-V sockets, the host-to-guest channel Hyper-V provides to every VM. Nothing needs an IP address, a firewall rule or a host account. The agent learns which VM is calling from the socket itself, so it knows where a disk may be attached, and a VM can only ever ask for disks for itself.</p>
+    <p>The only secret is a HyperVolume key per pool, held by that cluster's CSI pods. It does not open the host to anything: it stops a rogue pod on a node from requesting volumes with the node's identity.</p>
+    <p>This gives you:</p>
+    <ol>
+      <li><strong>Storage provisioned like any other Hyper-V disk:</strong> standard VHDX files on the host's storage, which can live on a SAN-backed Cluster Shared Volume.</li>
+      <li><strong>No network route to build or maintain</strong> between the CSI driver and the Hyper-V host.</li>
+      <li><strong>A secure channel to the agent,</strong> which identifies its caller immediately and so knows where it may attach disks.</li>
+    </ol>
+
+    <h2>Files, not a central store</h2>
+    <p>HyperVolume keeps its state in files beside the volumes (leases, settings, pool keys), not in etcd or another central database. So it runs the same way on a single Hyper-V host, such as a development PC, as on a Hyper-V failover cluster.</p>
+    <ul>
+      <li><strong>Storage-aware:</strong> each VHDX root has a storage ID, so the driver knows which storage a node can reach when a Kubernetes cluster spans more than one. When a node's host can't reach a volume's storage, Kubernetes schedules the workload onto a node whose host can, and a new volume is created on storage that the chosen node can reach.</li>
+      <li><strong>Pools:</strong> built in from the start, one pool per Kubernetes cluster, each with its own folder, key and quota. That keeps, for example, UAT and production workloads isolated from each other.</li>
+    </ul>
+
+    <figure>
+      <div class="diagram">
+        <svg viewBox="0 0 760 604" role="img" aria-labelledby="d1-t d1-d">
+          <title id="d1-t">HyperVolume on a three-host Hyper-V cluster</title>
+          <desc id="d1-d">Three Hyper-V hosts each run a prod and a uat Kubernetes node VM. Each node's CSI driver talks to its host's HyperVolume Agent over vsock with its pool key. The agents attach VHDX files from the prod and uat pool folders on a Cluster Shared Volume backed by a SAN. A rogue pod on host 1's prod node has no key and is refused.</desc>
+          <defs><marker id="hv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+          <g font-family="Poppins, Segoe UI, sans-serif">
+<rect x="10" y="20" width="230" height="290" rx="8" fill="#f5f5f5" stroke="#9aa1ad" stroke-width="1"/>
+<text x="125" y="40" text-anchor="middle" font-size="12" font-weight="500" fill="#232833">Hyper-V host 1</text>
+<rect x="20" y="52" width="100" height="150" rx="8" fill="#ffffff" stroke="#007ed6" stroke-width="1"/>
+<text x="70" y="70" text-anchor="middle" font-size="11" font-weight="500" fill="#00265b">prod-k3s-1</text>
+<text x="70" y="84" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">Kubernetes node</text>
+<rect x="28" y="94" width="84" height="40" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1"/>
+<text x="70" y="111" text-anchor="middle" font-size="10" font-weight="500" fill="#00265b">CSI driver</text>
+<text x="70" y="125" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">key: prod</text>
+<line x1="40" y1="134" x2="40" y2="240" stroke="#007ed6" stroke-width="1.5" marker-end="url(#hv)" stroke-dasharray="5 3"/>
+<rect x="54" y="146" width="60" height="40" rx="8" fill="#fdf0e8" stroke="#c2410c" stroke-width="1"/>
+<text x="84" y="163" text-anchor="middle" font-size="9" font-weight="500" fill="#c2410c">rogue pod</text>
+<text x="84" y="176" text-anchor="middle" font-size="9" font-weight="300" fill="#c2410c">no key</text>
+<line x1="84" y1="186" x2="84" y2="221" stroke="#c2410c" stroke-width="1.5" stroke-dasharray="3 3"/>
+<circle cx="84" cy="228" r="7" fill="#ffffff" stroke="#c2410c" stroke-width="1.5"/><path d="M81 225 L87 231 M87 225 L81 231" stroke="#c2410c" stroke-width="1.5"/>
+<rect x="130" y="52" width="100" height="150" rx="8" fill="#ffffff" stroke="#29912e" stroke-width="1"/>
+<text x="180" y="70" text-anchor="middle" font-size="11" font-weight="500" fill="#1f6e23">uat-k3s-1</text>
+<text x="180" y="84" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">Kubernetes node</text>
+<rect x="138" y="94" width="84" height="40" rx="8" fill="#eef7ef" stroke="#29912e" stroke-width="1"/>
+<text x="180" y="111" text-anchor="middle" font-size="10" font-weight="500" fill="#1f6e23">CSI driver</text>
+<text x="180" y="125" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">key: uat</text>
+<line x1="180" y1="134" x2="180" y2="240" stroke="#29912e" stroke-width="1.5" marker-end="url(#hv)" stroke-dasharray="5 3"/>
+<text x="186" y="222" text-anchor="start" font-size="9" font-weight="300" fill="#6b7180">vsock</text>
+<rect x="20" y="242" width="210" height="52" rx="8" fill="#e8ebf3" stroke="#00265b" stroke-width="1"/>
+<text x="125" y="263" text-anchor="middle" font-size="12" font-weight="500" fill="#00265b">HyperVolume Agent</text>
+<text x="125" y="280" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">VM identity → pool, then key</text>
+<line x1="125" y1="294" x2="125" y2="346" stroke="#00265b" stroke-width="1.5" marker-end="url(#hv)" />
+<text x="131" y="326" text-anchor="start" font-size="9" font-weight="300" fill="#6b7180">attach VHDX</text>
+<rect x="265" y="20" width="230" height="290" rx="8" fill="#f5f5f5" stroke="#9aa1ad" stroke-width="1"/>
+<text x="380" y="40" text-anchor="middle" font-size="12" font-weight="500" fill="#232833">Hyper-V host 2</text>
+<rect x="275" y="52" width="100" height="150" rx="8" fill="#ffffff" stroke="#007ed6" stroke-width="1"/>
+<text x="325" y="70" text-anchor="middle" font-size="11" font-weight="500" fill="#00265b">prod-k3s-2</text>
+<text x="325" y="84" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">Kubernetes node</text>
+<rect x="283" y="94" width="84" height="40" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1"/>
+<text x="325" y="111" text-anchor="middle" font-size="10" font-weight="500" fill="#00265b">CSI driver</text>
+<text x="325" y="125" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">key: prod</text>
+<line x1="325" y1="134" x2="325" y2="240" stroke="#007ed6" stroke-width="1.5" marker-end="url(#hv)" stroke-dasharray="5 3"/>
+<rect x="385" y="52" width="100" height="150" rx="8" fill="#ffffff" stroke="#29912e" stroke-width="1"/>
+<text x="435" y="70" text-anchor="middle" font-size="11" font-weight="500" fill="#1f6e23">uat-k3s-2</text>
+<text x="435" y="84" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">Kubernetes node</text>
+<rect x="393" y="94" width="84" height="40" rx="8" fill="#eef7ef" stroke="#29912e" stroke-width="1"/>
+<text x="435" y="111" text-anchor="middle" font-size="10" font-weight="500" fill="#1f6e23">CSI driver</text>
+<text x="435" y="125" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">key: uat</text>
+<line x1="435" y1="134" x2="435" y2="240" stroke="#29912e" stroke-width="1.5" marker-end="url(#hv)" stroke-dasharray="5 3"/>
+<text x="331" y="222" text-anchor="start" font-size="9" font-weight="300" fill="#6b7180">vsock</text>
+<rect x="275" y="242" width="210" height="52" rx="8" fill="#e8ebf3" stroke="#00265b" stroke-width="1"/>
+<text x="380" y="263" text-anchor="middle" font-size="12" font-weight="500" fill="#00265b">HyperVolume Agent</text>
+<text x="380" y="280" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">VM identity → pool, then key</text>
+<line x1="380" y1="294" x2="380" y2="346" stroke="#00265b" stroke-width="1.5" marker-end="url(#hv)" />
+<text x="386" y="326" text-anchor="start" font-size="9" font-weight="300" fill="#6b7180">attach VHDX</text>
+<rect x="520" y="20" width="230" height="290" rx="8" fill="#f5f5f5" stroke="#9aa1ad" stroke-width="1"/>
+<text x="635" y="40" text-anchor="middle" font-size="12" font-weight="500" fill="#232833">Hyper-V host 3</text>
+<rect x="530" y="52" width="100" height="150" rx="8" fill="#ffffff" stroke="#007ed6" stroke-width="1"/>
+<text x="580" y="70" text-anchor="middle" font-size="11" font-weight="500" fill="#00265b">prod-k3s-3</text>
+<text x="580" y="84" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">Kubernetes node</text>
+<rect x="538" y="94" width="84" height="40" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1"/>
+<text x="580" y="111" text-anchor="middle" font-size="10" font-weight="500" fill="#00265b">CSI driver</text>
+<text x="580" y="125" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">key: prod</text>
+<line x1="580" y1="134" x2="580" y2="240" stroke="#007ed6" stroke-width="1.5" marker-end="url(#hv)" stroke-dasharray="5 3"/>
+<rect x="640" y="52" width="100" height="150" rx="8" fill="#ffffff" stroke="#29912e" stroke-width="1"/>
+<text x="690" y="70" text-anchor="middle" font-size="11" font-weight="500" fill="#1f6e23">uat-k3s-3</text>
+<text x="690" y="84" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">Kubernetes node</text>
+<rect x="648" y="94" width="84" height="40" rx="8" fill="#eef7ef" stroke="#29912e" stroke-width="1"/>
+<text x="690" y="111" text-anchor="middle" font-size="10" font-weight="500" fill="#1f6e23">CSI driver</text>
+<text x="690" y="125" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">key: uat</text>
+<line x1="690" y1="134" x2="690" y2="240" stroke="#29912e" stroke-width="1.5" marker-end="url(#hv)" stroke-dasharray="5 3"/>
+<text x="586" y="222" text-anchor="start" font-size="9" font-weight="300" fill="#6b7180">vsock</text>
+<rect x="530" y="242" width="210" height="52" rx="8" fill="#e8ebf3" stroke="#00265b" stroke-width="1"/>
+<text x="635" y="263" text-anchor="middle" font-size="12" font-weight="500" fill="#00265b">HyperVolume Agent</text>
+<text x="635" y="280" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">VM identity → pool, then key</text>
+<line x1="635" y1="294" x2="635" y2="346" stroke="#00265b" stroke-width="1.5" marker-end="url(#hv)" />
+<text x="641" y="326" text-anchor="start" font-size="9" font-weight="300" fill="#6b7180">attach VHDX</text>
+<rect x="10" y="348" width="740" height="128" rx="8" fill="#e8ebf3" stroke="#00265b" stroke-width="1"/>
+<text x="20" y="370" text-anchor="start" font-size="12" font-weight="500" fill="#00265b">Cluster Shared Volume</text>
+<text x="170" y="370" text-anchor="start" font-size="11" font-weight="300" fill="#232833" font-family="Consolas, Cascadia Mono, monospace">C:\ClusterStorage\Volume1\</text>
+<rect x="20" y="384" width="172" height="76" rx="8" fill="#ffffff" stroke="#9aa1ad" stroke-width="1"/>
+<text x="106" y="414" text-anchor="middle" font-size="11" font-weight="500" fill="#232833" font-family="Consolas, Cascadia Mono, monospace">Hyper-V\</text>
+<text x="106" y="432" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">node VM disks</text>
+<rect x="202" y="384" width="172" height="76" rx="8" fill="#ffffff" stroke="#9aa1ad" stroke-width="1"/>
+<text x="288" y="414" text-anchor="middle" font-size="11" font-weight="500" fill="#232833" font-family="Consolas, Cascadia Mono, monospace">HyperVolume\_default</text>
+<text x="288" y="432" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">default pool</text>
+<rect x="384" y="384" width="172" height="76" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1"/>
+<text x="470" y="414" text-anchor="middle" font-size="11" font-weight="500" fill="#00265b" font-family="Consolas, Cascadia Mono, monospace">HyperVolume\prod</text>
+<text x="470" y="432" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">prod pool · VHDXs, key</text>
+<rect x="566" y="384" width="172" height="76" rx="8" fill="#eef7ef" stroke="#29912e" stroke-width="1"/>
+<text x="652" y="414" text-anchor="middle" font-size="11" font-weight="500" fill="#1f6e23" font-family="Consolas, Cascadia Mono, monospace">HyperVolume\uat</text>
+<text x="652" y="432" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">uat pool · VHDXs, key</text>
+<line x1="380" y1="476" x2="380" y2="500" stroke="#9aa1ad" stroke-width="1.5" marker-end="url(#hv)" />
+<rect x="200" y="502" width="360" height="46" rx="8" fill="#ffffff" stroke="#9aa1ad" stroke-width="1"/>
+<text x="380" y="521" text-anchor="middle" font-size="13" font-weight="500" fill="#232833">SAN</text>
+<text x="380" y="538" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">isolated storage network, reached only by the hosts</text>
+<text x="10" y="574" text-anchor="start" font-size="10.5" font-weight="300" fill="#6b7180">Each CSI driver sends its pool key over vsock; the agent maps the calling VM to its pool and only acts in that pool folder.</text>
+<text x="10" y="592" text-anchor="start" font-size="10.5" font-weight="300" fill="#c2410c">The rogue pod reaches the agent with its node's identity but no key, so every request is refused: unauthorized (missingKey).</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption>Prod nodes only reach the <code>prod</code> folder and uat nodes only <code>uat</code>, whichever host they run on. The SAN stays on its own network: only the hosts reach it, never the VMs.</figcaption>
+    </figure>
+
+  </article>
+
+  <article class="sheet" aria-labelledby="install-title">
+    <h2 id="install-title">Installing</h2>
+    <p>Install the agent, <code>HyperVolume.Agent-&lt;version&gt;.msi</code>, on <strong>every Hyper-V host that runs, or may run, a node of your Kubernetes cluster</strong>. In a failover cluster that means every host a node VM can move to: a node that lands on a host without the agent can't attach its volumes.</p>
+
+    <h3>The VHDX root</h3>
+    <p>The one setting the installer asks for is the <strong>VHDX root</strong>: the folder that holds every volume, pool folder and HyperVolume's shared settings. <strong>Every host that shares storage must point at the same folder</strong>, for example <code>C:\ClusterStorage\Volume1\HyperVolume</code> on a Cluster Shared Volume. Hosts that point at different folders, or at a local disk, can't see each other's volumes, leases or settings.</p>
+    <ul>
+      <li>The folder is created if it doesn't exist, but only its last part: the parent (the CSV mount point, such as <code>C:\ClusterStorage\Volume1</code>) must already exist, or the install fails and rolls back.</li>
+      <li>Keep it apart from Hyper-V's own VM files, for example <code>Volume1\Hyper-V</code> for VMs and <code>Volume1\HyperVolume</code> for volumes.</li>
+      <li>The first agent to start writes a storage ID into the root and creates the shared <code>_config\cluster.json</code>. Every other host reads the same files, so nothing else needs configuring for a first install.</li>
+    </ul>
+
+    <h3>Installing by hand</h3>
+    <p>Run the MSI as an administrator. On a fresh install, the second page asks for the VHDX root, prefilled with <code>&lt;system drive&gt;\ClusterStorage\Volume1\HyperVolume</code>. An upgrade skips that page and keeps the existing settings.</p>
+
+    <h3>Installing silently or by Group Policy</h3>
+    <p class="code-label">Silent install from an elevated prompt (PowerShell)</p>
+    <pre><code>msiexec /i HyperVolume.Agent-0.1.0.msi VHDROOT="C:\ClusterStorage\Volume1\HyperVolume" /qn /norestart /l*v "$env:TEMP\HyperVolume-install.log"</code></pre>
+    <div class="note info">
+      <h3>Group Policy Software Installation</h3>
+      <p>Assigning the MSI under Computer Configuration → Software Settings → Software installation can't pass <code>VHDROOT</code> on a command line. Without it, a fresh install uses the default <code>&lt;system drive&gt;\ClusterStorage\Volume1\HyperVolume</code>, so if your volumes live there, assign the MSI as it is. For any other folder, create a transform (<code>.mst</code>) with Orca that adds <code>VHDROOT</code> to the Property table, and add it on the deployment's Modifications tab.</p>
+    </div>
+
+    <h3>Installer options</h3>
+    <p>These are every option the MSI takes. Everything else the agent uses (port, polling, logging) is changed after install with <code>HyperVolume.Agent.exe configure</code>, and pools, quotas and leases in the shared <code>cluster.json</code>.</p>
+    <div class="table-wrap">
+      <table class="options">
+        <thead><tr><th scope="col">Option</th><th scope="col">Default</th><th scope="col">Does</th></tr></thead>
+        <tbody>
+          <tr><td><code>VHDROOT</code></td><td><code>&lt;system drive&gt;\ClusterStorage\Volume1\HyperVolume</code></td><td>The VHDX root. On a fresh install it's written to <code>%ProgramData%\HyperVolume\agent.json</code>. On an upgrade it's used only if you pass it, and otherwise the existing setting is kept. Never touched on uninstall.</td></tr>
+          <tr><td><code>INSTALLFOLDER</code></td><td><code>C:\Program Files\HyperVolume\Agent</code></td><td>Where the agent program is installed. Settings and logs stay in <code>%ProgramData%\HyperVolume</code> whatever this is.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The standard <code>msiexec</code> switches all apply: <code>/qn</code> (no UI), <code>/qb</code> (progress bar only), <code>/norestart</code>, and <code>/l*v &lt;file&gt;</code> (verbose log). No restart is needed.</p>
+
+    <h3>What the installer sets up</h3>
+    <ul>
+      <li><strong>The service</strong> <code>HyperVolumeAgent</code> ("HyperVolume Agent"), starting automatically as LocalSystem and restarted after 10 s if it fails, up to three times a day.</li>
+      <li><strong>The Hyper-V socket registration</strong> for vsock port 54810 (<code>GuestCommunicationServices\0000d61a-facb-11e6-bd58-64006a7986d3</code>), which lets node VMs reach the agent. The MSI registers only this port, so keep the agent on 54810.</li>
+      <li><strong><code>agent.json</code></strong> in <code>%ProgramData%\HyperVolume</code>, holding the VHDX root, with that folder restricted to SYSTEM and Administrators.</li>
+    </ul>
+    <p>Uninstalling removes the program, the service and the socket registration. It never touches the VHDX root (volumes, settings, storage ID), <code>agent.json</code> or the logs.</p>
+
+    <p class="status">Installer source: <code>installer/HyperVolume.Installer/Package.wxs</code> and <code>AgentUI.wxs</code>.</p>
+  </article>
+
+  <article class="sheet" aria-labelledby="configure-title">
+    <h2 id="configure-title">Configuring the agent</h2>
+
+    <figure>
+      <div class="diagram">
+        <svg viewBox="0 0 760 408" role="img" aria-labelledby="d2-t d2-d">
+          <title id="d2-t">Setting up a pool's key</title>
+          <desc id="d2-d">An administrator runs auth init --pool prod, which creates the prod pool folder and its key file in the VHDX root, then auth show-key --pool prod to read the key, then stores it in the hypervolume-auth Secret of the prod Kubernetes cluster. The CSI driver sends that key over vsock to the HyperVolume Agent, which checks it against the prod folder's key. The _default and uat folders have their own keys.</desc>
+          <defs><marker id="ak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+          <g font-family="Poppins, Segoe UI, sans-serif">
+<rect x="10" y="86" width="230" height="250" rx="8" fill="#f5f5f5" stroke="#9aa1ad" stroke-width="1"/>
+<text x="125" y="108" text-anchor="middle" font-size="12" font-weight="500" fill="#232833">Administrator</text>
+<text x="125" y="124" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">elevated prompt, on any one host</text>
+<rect x="24" y="136" width="202" height="56" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1"/>
+<text x="125" y="158" text-anchor="middle" font-size="11" font-weight="500" fill="#00265b" font-family="Consolas, Cascadia Mono, monospace">① auth init --pool prod</text>
+<text x="125" y="177" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">creates the folder and key if missing</text>
+<rect x="24" y="204" width="202" height="56" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1"/>
+<text x="125" y="226" text-anchor="middle" font-size="11" font-weight="500" fill="#00265b" font-family="Consolas, Cascadia Mono, monospace">② auth show-key --pool prod</text>
+<text x="125" y="245" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">prints the key and a kubectl command</text>
+<rect x="24" y="272" width="202" height="50" rx="8" fill="#ffffff" stroke="#9aa1ad" stroke-width="1"/>
+<text x="125" y="292" text-anchor="middle" font-size="11" font-weight="500" fill="#232833">③ store it in Kubernetes</text>
+<text x="125" y="309" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">kubectl create secret …</text>
+<rect x="280" y="20" width="220" height="50" rx="8" fill="#e8ebf3" stroke="#00265b" stroke-width="1"/>
+<text x="390" y="41" text-anchor="middle" font-size="12" font-weight="500" fill="#00265b">HyperVolume Agent</text>
+<text x="390" y="58" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">checks every request against its pool's key</text>
+<path d="M390 70 L390 84" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ak)" />
+<rect x="280" y="86" width="220" height="250" rx="8" fill="#ffffff" stroke="#00265b" stroke-width="1"/>
+<text x="294" y="106" text-anchor="start" font-size="12" font-weight="500" fill="#00265b">VHDX root</text>
+<text x="294" y="121" text-anchor="start" font-size="8.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">C:\ClusterStorage\Volume1\HyperVolume</text>
+<rect x="294" y="132" width="192" height="56" rx="8" fill="#f5f5f5" stroke="#9aa1ad" stroke-width="1"/>
+<text x="306" y="154" text-anchor="start" font-size="11" font-weight="500" fill="#232833" font-family="Consolas, Cascadia Mono, monospace">_default\</text>
+<text x="306" y="172" text-anchor="start" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">_pool.json · key A</text>
+<text x="474" y="154" text-anchor="end" font-size="9" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">no --pool</text>
+<rect x="294" y="196" width="192" height="56" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1"/>
+<text x="306" y="218" text-anchor="start" font-size="11" font-weight="500" fill="#00265b" font-family="Consolas, Cascadia Mono, monospace">prod\</text>
+<text x="306" y="236" text-anchor="start" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">_pool.json · key B</text>
+<text x="474" y="218" text-anchor="end" font-size="9" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">--pool prod</text>
+<rect x="294" y="260" width="192" height="56" rx="8" fill="#f5f5f5" stroke="#9aa1ad" stroke-width="1"/>
+<text x="306" y="282" text-anchor="start" font-size="11" font-weight="500" fill="#232833" font-family="Consolas, Cascadia Mono, monospace">uat\</text>
+<text x="306" y="300" text-anchor="start" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">_pool.json · key C</text>
+<text x="474" y="282" text-anchor="end" font-size="9" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">--pool uat</text>
+<path d="M226 164 L292 214" fill="none" stroke="#007ed6" stroke-width="1.5" marker-end="url(#ak)" />
+<text x="262" y="180" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">creates</text>
+<path d="M226 232 L292 236" fill="none" stroke="#007ed6" stroke-width="1.5" marker-end="url(#ak)" marker-start="url(#ak)"/>
+<text x="258" y="252" text-anchor="middle" font-size="9" font-weight="300" fill="#6b7180">reads</text>
+<rect x="540" y="86" width="210" height="250" rx="8" fill="#f5f5f5" stroke="#9aa1ad" stroke-width="1"/>
+<text x="645" y="108" text-anchor="middle" font-size="12" font-weight="500" fill="#232833">prod Kubernetes cluster</text>
+<rect x="554" y="132" width="182" height="56" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1"/>
+<text x="645" y="155" text-anchor="middle" font-size="11" font-weight="500" fill="#00265b">CSI driver</text>
+<text x="645" y="172" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">sends key B on every request</text>
+<rect x="554" y="236" width="182" height="56" rx="8" fill="#ffffff" stroke="#9aa1ad" stroke-width="1"/>
+<text x="645" y="259" text-anchor="middle" font-size="11" font-weight="500" fill="#232833">Secret hypervolume-auth</text>
+<text x="645" y="276" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">authKey = key B</text>
+<path d="M645 236 L645 190" fill="none" stroke="#9aa1ad" stroke-width="1.5" marker-end="url(#ak)" />
+<text x="651" y="216" text-anchor="start" font-size="9" font-weight="300" fill="#6b7180">mounted</text>
+<path d="M554 150 L502 52" fill="none" stroke="#007ed6" stroke-width="1.5" marker-end="url(#ak)" stroke-dasharray="5 3"/>
+<text x="532" y="92" text-anchor="end" font-size="9" font-weight="300" fill="#6b7180">vsock</text>
+<path d="M125 322 L125 356 L645 356 L645 294" fill="none" stroke="#9aa1ad" stroke-width="1.5" marker-end="url(#ak)" />
+<text x="390" y="372" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180">the key travels by hand, once: the agent never takes a key from a driver</text>
+<text x="10" y="396" text-anchor="start" font-size="10.5" font-weight="300" fill="#6b7180">Leave out --pool for the _default pool. Each pool has its own key, and a key never works for another pool.</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption>The key lives in <code>_pool.json</code> in the pool's folder on the shared storage, so it's created once and every host uses it.</figcaption>
+    </figure>
+
+    <h3>Opening the agent's command line</h3>
+    <p>Pool keys are managed with the agent program itself, from a command line on any Hyper-V host where the agent is installed and the VHDX root is online. The commands must run <strong>as an administrator</strong>: the key files are readable only by SYSTEM and Administrators, and the agent refuses an unelevated prompt.</p>
+    <ol>
+      <li>Right-click <strong>Start</strong> and choose <strong>Terminal (Admin)</strong>, or open PowerShell or Command Prompt with <strong>Run as administrator</strong>.</li>
+      <li>Go to the agent's installation folder (the default is shown; use your own if you changed <code>INSTALLFOLDER</code>):</li>
+    </ol>
+    <pre><code>cd "C:\Program Files\HyperVolume\Agent"</code></pre>
+    <p>Run the commands below from there as <code>.\HyperVolume.Agent.exe</code> in PowerShell, or <code>HyperVolume.Agent.exe</code> in Command Prompt. The agent service keeps running while you do: the commands work on the files directly, and the service picks up a new or changed key on its next request.</p>
+
+    <div class="note info">
+      <h3>Configure once, on one host</h3>
+      <p>Every agent reads its pool keys from the same shared VHDX root, so you only need to run these commands on one host. Every other agent uses the new or changed key from its next request, with no restart and nothing to copy.</p>
+    </div>
+    <div class="note info">
+      <h3>Rotating gives you time</h3>
+      <p>Rotating a key doesn't cut the CSI driver off. The old key stays valid for a grace period you choose (60 minutes unless you say otherwise), which gives you time to deploy the new key to the CSI driver before the old one stops working.</p>
+      <p>If you're rotating because a key has leaked, don't leave the old key valid. Rotate with a grace period of 0 minutes, which removes the old key at once, or rotate twice: only one old key is kept, so the second rotation pushes the leaked key out completely. Either way, the CSI driver is refused until it has the new key.</p>
+    </div>
+    <div class="note slow">
+      <h3>Keep the hosts' clocks in sync</h3>
+      <p>The old key's expiry is a point in time, and each Hyper-V host checks it against its own clock. A host whose clock runs ahead refuses the old key early, and one that runs behind accepts it for longer. Keep every host on the same time source, such as domain time or NTP. Leases depend on this too.</p>
+    </div>
+
+    <h3>Configuring from the command line</h3>
+    <p>Every command below takes <code>--pool &lt;name&gt;</code> to choose the pool it works on. Leave it out to work on the default pool (the <code>_default</code> folder). The one exception is <code>auth list</code>, which always shows every pool.</p>
+
+    <h3>auth init: create a pool's key</h3>
+    <p>Creates the pool's folder and key if they don't exist yet. It never replaces an existing key, so it's safe to run again.</p>
+    <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth init --pool prod
+Created pool folder C:\ClusterStorage\Volume1\HyperVolume\prod.
+Pool prod: key created 2026-12-03 10:15:42Z.
+Run 'HyperVolume.Agent.exe auth show-key --pool prod' to put it into the cluster's Secret.</code></pre>
+    <p>Run again, or on a pool the agent has already used:</p>
+    <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth init --pool prod
+Pool prod already has a key (created 2026-12-03 10:15:42Z); nothing changed.</code></pre>
+
+    <h3>auth show-key: print a pool's key</h3>
+    <p>Prints the key and the <code>kubectl</code> command that stores it in the pool's Kubernetes cluster. Replace <code>&lt;namespace&gt;</code> with the namespace the HyperVolume CSI driver runs in.</p>
+    <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth show-key --pool prod
+Pool:     prod
+Key:      7c1e4a92-5b3d-4f0e-a8c6-2d9b1f7e3a50
+Created:  2026-12-03 10:15:42Z
+
+Create the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods):
+  kubectl create secret generic hypervolume-auth -n &lt;namespace&gt; --from-literal=authKey=7c1e4a92-5b3d-4f0e-a8c6-2d9b1f7e3a50</code></pre>
+    <p>The key on screen is a secret: don't paste it into tickets or chat, and clear the terminal afterwards.</p>
+
+    <h3>auth list: every pool and its key's state</h3>
+    <p>Lists every pool folder, when its key was created, and whether an old key is still accepted after a rotation. It never prints a key.</p>
+    <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth list
+_default                 key created 2026-11-28 09:02:17Z; no previous key in grace
+prod                     key created 2026-12-03 10:15:42Z; previous key in grace until 2026-12-03 11:15:42Z
+uat                      no key (created on first use, or run 'auth init')</code></pre>
+
+    <h3>auth rotate-key: replace a pool's key</h3>
+    <p>Creates a new key for the pool. The old key is still accepted for the grace period (<code>--grace-minutes</code>, 0 to 10080, 60 if left out), so you have time to update the Secret. <code>--confirm</code> is required, because the cluster's CSI driver is refused once the grace period ends if its Secret hasn't been updated.</p>
+    <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth rotate-key --pool prod --confirm --grace-minutes 120
+Pool prod: new key created 2026-12-03 14:30:05Z.
+The previous key is accepted until 2026-12-03 16:30:05Z (120 minutes); update the cluster's Secret before then.
+Key:      e4d8b0c7-1a6f-4e93-b25d-8f3c7a0e9b14
+
+Update the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods), e.g.:
+  kubectl create secret generic hypervolume-auth -n &lt;namespace&gt; --from-literal=authKey=e4d8b0c7-1a6f-4e93-b25d-8f3c7a0e9b14 --dry-run=client -o yaml | kubectl apply -f -</code></pre>
+    <p>Without <code>--confirm</code> nothing changes:</p>
+    <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth rotate-key --pool prod
+Refused: rotate-key needs --confirm.
+A new key must be put into the pool's Kubernetes Secret before the grace period ends, or that cluster's CSI pods are refused.</code></pre>
+    <p>For a leaked key, use <code>--grace-minutes 0</code> so the old key stops working at once.</p>
+  </article>
+
+  <article class="sheet" aria-labelledby="quota-title">
+    <h2 id="quota-title">Quota management</h2>
+    <div class="note info">
+      <h3>To be built and documented</h3>
+      <p>Quota management still needs building and documenting.</p>
+    </div>
+  </article>
+
+  <article class="sheet" aria-labelledby="tag-title">
+    <h2 id="tag-title">Assigning VMs to pools</h2>
+    <p>Every Kubernetes node VM belongs to exactly one pool, and can only reach that pool's volumes. The simplest way to choose a VM's pool is a tag in its Hyper-V <strong>Notes</strong>, which you can edit in PowerShell or in Hyper-V Manager.</p>
+
+    <h3>The tag</h3>
+    <pre><code>hypervolume:pool=prod</code></pre>
+    <ul>
+      <li><strong>Anywhere in the Notes:</strong> the tag doesn't need its own line. It only needs a space, tab or line break before and after it, so it can sit alongside any other text.</li>
+      <li><strong>Nothing attached:</strong> <code>hypervolume:pool=prod,</code> or <code>(hypervolume:pool=prod)</code> reads the punctuation as part of the pool name, and the VM is refused for an invalid name.</li>
+      <li><strong>Case doesn't matter:</strong> <code>HyperVolume:Pool=Prod</code> is the same as <code>hypervolume:pool=prod</code>.</li>
+      <li><strong>One pool per VM:</strong> the same tag twice is fine, but two tags naming different pools get the VM refused.</li>
+    </ul>
+    <div class="note slow">
+      <h3>The default pool has no tag</h3>
+      <p>A VM is in the default pool only when nothing else applies. <code>hypervolume:pool=default</code> or <code>hypervolume:pool=_default</code> puts it in an ordinary pool called <code>default</code>, with its own folder and key. To use the default pool, remove the tag.</p>
+    </div>
+
+    <h3>Setting the tag in PowerShell</h3>
+    <p>On the Hyper-V host running the VM, in an elevated prompt. <code>Set-VM -Notes</code> replaces the whole Notes field, so add the tag to what's already there:</p>
+    <pre><code>$vm = Get-VM -Name prod-k3s-1
+Set-VM -VM $vm -Notes ("$($vm.Notes)`nhypervolume:pool=prod").Trim()</code></pre>
+
+    <h3>Setting the tag in Hyper-V Manager</h3>
+    <p>Open the VM's <strong>Settings</strong>, choose <strong>Name</strong> under Management, and add the tag to the <strong>Notes</strong> box. Failover Cluster Manager opens the same settings window.</p>
+
+    <h3>How the pool is chosen</h3>
+    <figure>
+      <div class="diagram">
+        <svg viewBox="0 0 760 480" role="img" aria-labelledby="d3-t d3-d">
+          <title id="d3-t">How the agent picks a VM's pool</title>
+          <desc id="d3-d">First the VM name must be allowed by Reconciler:AllowedVmNamePatterns, else it is refused. If the Notes hold a hypervolume:pool tag, the tag decides: conflicting tags or an invalid name are refused, a pool in Pools:Overrides is used with its quota, otherwise an implicit pool with no quota if AllowImplicit is true, else refused. Without a tag, the first override whose VmNamePatterns match is used; otherwise the default pool if enabled; otherwise the VM is refused.</desc>
+          <defs><marker id="ap" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+          <g font-family="Poppins, Segoe UI, sans-serif">
+<text x="20" y="14" text-anchor="start" font-size="10" font-weight="500" fill="#6b7180">VM starts, or its Notes change</text>
+<rect x="20" y="24" width="290" height="50" rx="25" fill="#ffffff" stroke="#00265b" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="165" y="46" text-anchor="middle" font-size="11.5" font-weight="500" fill="#00265b">Is the VM name allowed?</text>
+<text x="165" y="62" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">Reconciler:AllowedVmNamePatterns</text>
+<path d="M310 49 L378 49" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ap)"/>
+<text x="344" y="43" text-anchor="middle" font-size="10" font-weight="300" fill="#6b7180">no</text>
+<rect x="380" y="29" width="360" height="42" rx="8" fill="#fdf0e8" stroke="#c2410c" stroke-width="1.5"/>
+<text x="560" y="50" text-anchor="middle" font-size="11.5" font-weight="500" fill="#232833">Refused</text>
+<text x="560" y="66" text-anchor="middle" font-size="9.5" font-weight="300" fill="#c2410c" font-family="Consolas, Cascadia Mono, monospace">vmNotAllowed</text>
+<path d="M165 74 L165 102" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ap)"/>
+<text x="172" y="92" text-anchor="start" font-size="10" font-weight="300" fill="#6b7180">yes</text>
+<rect x="20" y="104" width="290" height="50" rx="25" fill="#ffffff" stroke="#00265b" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="165" y="126" text-anchor="middle" font-size="11.5" font-weight="500" fill="#00265b">Do the Notes hold a pool tag?</text>
+<text x="165" y="142" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">hypervolume:pool=&lt;name&gt;</text>
+<path d="M310 129 L378 129" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ap)"/>
+<text x="344" y="123" text-anchor="middle" font-size="10" font-weight="300" fill="#6b7180">yes</text>
+<rect x="380" y="92" width="360" height="156" rx="8" fill="#e6f2fb" stroke="#007ed6" stroke-width="1.5"/>
+<text x="396" y="114" text-anchor="start" font-size="11.5" font-weight="500" fill="#00265b">Use the tag's pool</text>
+<text x="396" y="136" text-anchor="start" font-size="10" font-weight="300" fill="#232833">• Tags naming different pools → refused (conflictingTags)</text>
+<text x="396" y="153" text-anchor="start" font-size="10" font-weight="300" fill="#232833">• Not a valid pool name → refused (invalidPoolName)</text>
+<text x="396" y="170" text-anchor="start" font-size="10" font-weight="300" fill="#232833">• Named in Pools:Overrides → that pool, with its quota</text>
+<text x="396" y="187" text-anchor="start" font-size="10" font-weight="300" fill="#232833">• Otherwise, if AllowImplicit → that pool, no quota</text>
+<text x="396" y="204" text-anchor="start" font-size="10" font-weight="300" fill="#232833">• Otherwise → refused (poolNotAllowed)</text>
+<text x="396" y="227" text-anchor="start" font-size="9.5" font-weight="500" fill="#c2410c">A tag never falls through to patterns or the default.</text>
+<path d="M165 154 L165 262" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ap)"/>
+<text x="172" y="210" text-anchor="start" font-size="10" font-weight="300" fill="#6b7180">no</text>
+<rect x="20" y="264" width="290" height="50" rx="25" fill="#ffffff" stroke="#00265b" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="165" y="286" text-anchor="middle" font-size="11.5" font-weight="500" fill="#00265b">Does the name match an override?</text>
+<text x="165" y="302" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">Pools:Overrides[].VmNamePatterns</text>
+<path d="M310 289 L378 289" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ap)"/>
+<text x="344" y="283" text-anchor="middle" font-size="10" font-weight="300" fill="#6b7180">yes</text>
+<rect x="380" y="268" width="360" height="42" rx="8" fill="#eef7ef" stroke="#29912e" stroke-width="1.5"/>
+<text x="560" y="289" text-anchor="middle" font-size="11.5" font-weight="500" fill="#232833">The first matching override's pool</text>
+<path d="M165 314 L165 342" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ap)"/>
+<text x="172" y="332" text-anchor="start" font-size="10" font-weight="300" fill="#6b7180">no</text>
+<rect x="20" y="344" width="290" height="50" rx="25" fill="#ffffff" stroke="#00265b" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="165" y="366" text-anchor="middle" font-size="11.5" font-weight="500" fill="#00265b">Is the default pool enabled?</text>
+<text x="165" y="382" text-anchor="middle" font-size="9.5" font-weight="300" fill="#6b7180" font-family="Consolas, Cascadia Mono, monospace">Pools:Default:Enabled</text>
+<path d="M310 369 L378 369" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ap)"/>
+<text x="344" y="363" text-anchor="middle" font-size="10" font-weight="300" fill="#6b7180">yes</text>
+<rect x="380" y="348" width="360" height="42" rx="8" fill="#eef7ef" stroke="#29912e" stroke-width="1.5"/>
+<text x="560" y="369" text-anchor="middle" font-size="11.5" font-weight="500" fill="#232833">The default pool</text>
+<text x="560" y="385" text-anchor="middle" font-size="9.5" font-weight="300" fill="#29912e" font-family="Consolas, Cascadia Mono, monospace">_default</text>
+<path d="M165 394 L165 422" fill="none" stroke="#00265b" stroke-width="1.5" marker-end="url(#ap)"/>
+<text x="172" y="412" text-anchor="start" font-size="10" font-weight="300" fill="#6b7180">no</text>
+<rect x="20" y="424" width="290" height="42" rx="8" fill="#fdf0e8" stroke="#c2410c" stroke-width="1.5"/>
+<text x="165" y="445" text-anchor="middle" font-size="11.5" font-weight="500" fill="#232833">Refused</text>
+<text x="165" y="460" text-anchor="middle" font-size="9.5" font-weight="300" fill="#c2410c" font-family="Consolas, Cascadia Mono, monospace">noPool</text>
+<text x="380" y="445" text-anchor="start" font-size="10" font-weight="300" fill="#6b7180">A refused VM is denied every request except ping.</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption>Every agent works this out for each VM on its host on every reconciler cycle (every 10 seconds by default), so a new or changed tag takes effect within seconds.</figcaption>
+    </figure>
+    <div class="note info">
+      <h3>Change a pool before a node has volumes</h3>
+      <p>Moving a VM to another pool never moves, detaches or deletes anything. If it still has volumes from its old pool attached, the agent logs an Error and leaves them alone until a person sorts it out. Drain the node, and let its volumes detach, before changing its tag.</p>
+    </div>
+    <div class="note info">
+      <h3>To be built: managing name patterns from the command line</h3>
+      <p>Name patterns assign whole groups of VMs without tagging each one: <code>DC-UAT-*</code> in the <code>uat</code> pool's <code>VmNamePatterns</code> puts every UAT node in that pool, including nodes created later. Today they can only be changed by editing <code>cluster.json</code>. Planned: agent commands to list the patterns, add to them, and test which pool a VM name would get, so patterns can become the usual way to assign pools and tags are kept for exceptions.</p>
+    </div>
+  </article>
+  <article class="sheet" aria-labelledby="csi-title">
+    <h2 id="csi-title">Installing the CSI driver</h2>
+    <div class="note info">
+      <h3>Being built</h3>
+      <p>The CSI driver is still being built. This section will be completed once it's ready.</p>
+    </div>
+  </article>
+
+</main>
+</body>
+</html>
