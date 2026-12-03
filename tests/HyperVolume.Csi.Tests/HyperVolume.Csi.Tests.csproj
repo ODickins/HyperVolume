@@ -24,6 +24,12 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="HyperVolume.Csi.Testing" />
+  </ItemGroup>
+
+  <!-- Loop devices standing in for hot-added disks: shared with HyperVolume.Csi.SanityHost (csi-sanity). -->
+  <ItemGroup>
+    <Compile Include="..\Shared\LoopDevices.cs" Link="Devices\LoopDevices.cs" />
   </ItemGroup>
 
   <!--

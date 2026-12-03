@@ -1,6 +1,5 @@
 extern alias driver;
 
-using System.Collections.Concurrent;
 using driver::HyperVolume.Csi.Agent;
 using driver::HyperVolume.Csi.Devices;
 using driver::HyperVolume.Csi.Hosting;
@@ -14,66 +13,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using static HyperVolume.Csi.Tests.AgentHarness;
 
 namespace HyperVolume.Csi.Tests.Devices;
-
-/// <summary>
-/// The fake agent's attachments, seen by the guest as loop devices: the first lookup of an attached volume creates a
-/// loop device of the volume's size; <c>device/delete</c> detaches it (as the kernel removes a deleted SCSI disk).
-/// Everything else in the device layer is real.
-/// </summary>
-public sealed class LoopLocator(FakeAgentModel model, Guid vmId) : IBlockDeviceLocator, IDisposable
-{
-    private readonly ConcurrentDictionary<string, LoopDevice> _loops = new(StringComparer.Ordinal);
-
-    public LoopDevice? LoopOf(string volume) => _loops.GetValueOrDefault(volume);
-
-    public LocateResult Locate(Guid vmbusId, int lun)
-    {
-        FakeVolume? volume;
-        lock (model.Gate)
-        {
-            var vm = model.Vms[vmId];
-            volume = model.Volumes.Values.FirstOrDefault(v => v.AttachedTo == vmId && v.ControllerLocation == lun && vm.ControllerVmbusId(v.ControllerNumber) == vmbusId);
-        }
-
-        if (volume is null)
-        {
-            return new DeviceNotLocated(LocateFailureKind.LunAbsent, "not attached (test)", 0);
-        }
-
-        var loop = _loops.GetOrAdd(volume.Name, _ => new LoopDevice(volume.SizeBytes));
-        return new BlockDevice(Path.GetFileName(loop.Path), loop.Path, loop.Number, 0, lun);
-    }
-
-    public RescanResult Rescan(Guid vmbusId, int lun) => new Rescanned(0);
-
-    public DeviceDeleteResult Delete(BlockDevice device)
-    {
-        var entry = _loops.FirstOrDefault(l => l.Value.Path == device.DevicePath);
-        if (entry.Value is null)
-        {
-            return new DeviceDeleteRefused("no such loop device (test)");
-        }
-
-        var (exit, _, stderr) = Tool.TryRun("losetup", "--detach", device.DevicePath);
-        return exit == 0 ? new DeviceDeleted() : new DeviceDeleteFailed(stderr);
-    }
-
-    public DeviceSizeResult ReadSize(BlockDevice device)
-    {
-        var text = File.ReadAllText($"/sys/class/block/{device.Name}/size").Trim();
-        return new DeviceSize(long.Parse(text, System.Globalization.CultureInfo.InvariantCulture) * 512);
-    }
-
-    public RescanResult RescanDevice(BlockDevice device) => new Rescanned(0);
-
-    public void Dispose()
-    {
-        foreach (var loop in _loops.Values)
-        {
-            loop.Dispose();
-        }
-    }
-}
 
 /// <summary>
 /// CreateVolume → NodeStage → NodePublish → NodeUnpublish → NodeUnstage → DeleteVolume with the real inspector (O_EXCL, BLKGETSIZE64, O_DIRECT,
@@ -97,7 +36,7 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _agent = AgentHarness.Start();
-        _locator = new LoopLocator(_agent.Model, VmA);
+        _locator = new LoopLocator((vmbusId, lun) => AttachmentAt(_agent.Model, VmA, vmbusId, lun));
         var exec = new ProcessExec();
         var inspector = new DeviceInspector(new LinuxBlockDeviceIo(), exec, _lifetime);
         _mounter = new Mounter(exec);
@@ -126,6 +65,17 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
         await _agent.DisposeAsync();
         _lifetime.Dispose();
         _folder.Dispose();
+    }
+
+    /// <summary>The fake agent's attachment to <paramref name="vmId"/> at that controller + LUN, read from the model.</summary>
+    internal static LoopTarget? AttachmentAt(FakeAgentModel model, Guid vmId, Guid vmbusId, int lun)
+    {
+        lock (model.Gate)
+        {
+            var vm = model.Vms[vmId];
+            var volume = model.Volumes.Values.FirstOrDefault(v => v.AttachedTo == vmId && v.ControllerLocation == lun && vm.ControllerVmbusId(v.ControllerNumber) == vmbusId);
+            return volume is null ? null : new LoopTarget(volume.Name, volume.SizeBytes);
+        }
     }
 
     [RequiresRootFact]

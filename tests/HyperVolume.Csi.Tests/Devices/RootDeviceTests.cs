@@ -1,82 +1,10 @@
 extern alias driver;
 
-using System.Diagnostics;
 using driver::HyperVolume.Csi.Devices;
 using driver::HyperVolume.Csi.Hosting;
 using driver::HyperVolume.Csi.Rules;
 
 namespace HyperVolume.Csi.Tests.Devices;
-
-/// <summary>A loop device over a sparse temp file (root only). Detached, with anything mounted from it, on dispose.</summary>
-public sealed class LoopDevice : IDisposable
-{
-    public const long DefaultSize = 512L * 1024 * 1024;
-
-    private readonly TempFolder _folder = new();
-
-    public LoopDevice(long size = DefaultSize, Action<FileStream>? prepare = null)
-    {
-        BackingFile = _folder.File("hvcsi-loop.img");
-        using (var file = new FileStream(BackingFile, FileMode.CreateNew))
-        {
-            file.SetLength(size);
-            prepare?.Invoke(file);
-        }
-
-        Size = size;
-        Path = Tool.Run("losetup", "--find", "--show", BackingFile).Trim();
-        Number = SysfsBlockDeviceLocator.ParseDeviceNumber(File.ReadAllText($"/sys/class/block/{System.IO.Path.GetFileName(Path)}/dev"))!.Value;
-    }
-
-    public string BackingFile { get; }
-
-    public string Path { get; }
-
-    public long Size { get; }
-
-    public DeviceNumber Number { get; }
-
-    public string Directory(string name) => System.IO.Directory.CreateDirectory(_folder.File(name)).FullName;
-
-    public void Dispose()
-    {
-        foreach (var target in File.ReadAllLines("/proc/self/mountinfo")
-                     .Select(l => l.Split(' '))
-                     .Where(f => f.Length > 4 && f[4].StartsWith(_folder.Path, StringComparison.Ordinal))
-                     .Select(f => f[4])
-                     .Reverse())
-        {
-            Tool.TryRun("umount", "--lazy", target);
-        }
-
-        Tool.TryRun("losetup", "--detach", Path);
-        _folder.Dispose();
-    }
-}
-
-public static class Tool
-{
-    public static string Run(string tool, params string[] arguments)
-    {
-        var (exit, stdout, stderr) = TryRun(tool, arguments);
-        Assert.True(exit == 0, $"{tool} {string.Join(' ', arguments)} exited with {exit}: {stderr}");
-        return stdout;
-    }
-
-    public static (int Exit, string Stdout, string Stderr) TryRun(string tool, params string[] arguments)
-    {
-        using var process = Process.Start(new ProcessStartInfo(tool, arguments)
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        })!;
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
-        return (process.ExitCode, stdout.Result, stderr.Result);
-    }
-}
 
 /// <summary>
 /// The real device layer against loop devices: O_EXCL busy semantics, BLKGETSIZE64, O_DIRECT edge reads, blkid/wipefs
