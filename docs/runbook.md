@@ -283,6 +283,18 @@ kubectl -n "$NS" delete pod -l app.kubernetes.io/name=hypervolume-csi --field-se
 kubectl uncordon <node>
 ```
 
+If an old-root disk was already detached by hand (or its root is gone) while kubelet still had it staged, kubelet
+keeps retrying its NodeUnstage, which stays `Aborted` (`storageIdMismatch`): the driver can't confirm through the agent
+that the disk is gone, so it never reports success on its own. Once you have checked on the host that the disk is
+detached from this VM (`Get-VMHardDiskDrive -VMName <vm>`) and in the guest that nothing is mounted from it
+(`findmnt | grep <pv>`), clear kubelet's record on the node:
+
+```bash
+findmnt -rn -o TARGET | grep '/csi.hypervolume.io/'         # must not list the old volume's globalmount
+rm -rf /var/lib/kubelet/plugins/kubernetes.io/csi/csi.hypervolume.io/<hash>/   # the old volume's staging dir (vol_data.json names it)
+systemctl restart kubelet                                      # k3s: systemctl restart k3s (server) or k3s-agent
+```
+
 Don't relabel the last node of a segment while its PVs are being deleted (no node could delete them). Never
 live-migrate node VMs between hosts with different VHDX roots.
 
