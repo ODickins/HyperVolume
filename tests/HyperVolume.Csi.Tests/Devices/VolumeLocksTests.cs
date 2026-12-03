@@ -76,7 +76,15 @@ public sealed class VolumeLocksTests : IDisposable
         using var holder = Process.Start(new ProcessStartInfo("/usr/bin/flock", ["--exclusive", path, "/usr/bin/sleep", "30"]) { UseShellExecute = false })!;
         try
         {
-            await AgentHarness.Eventually(() => Locks(TimeSpan.Zero).AcquireAsync(VolumeId, CancellationToken.None).Result.Value is VolumeLockBusy, "flock(1) to take the lock");
+            // A probe that wins before flock(1) has started must let go at once: a leaked lock would hold the volume itself.
+            await AgentHarness.Eventually(
+                () =>
+                {
+                    var probe = Locks(TimeSpan.Zero).AcquireAsync(VolumeId, CancellationToken.None).Result.Value;
+                    (probe as VolumeLock)?.Dispose();
+                    return probe is VolumeLockBusy;
+                },
+                "flock(1) to take the lock");
             Assert.IsType<VolumeLockBusy>((await Locks().AcquireAsync(VolumeId, CancellationToken.None)).Value);
         }
         finally
@@ -85,7 +93,7 @@ public sealed class VolumeLocksTests : IDisposable
             await holder.WaitForExitAsync();
         }
 
-        // The killed sleep (which holds the inherited fd) is reaped asynchronously: wait for it, as the next pod would.
+        // The killed sleep (which holds the inherited fd) may outlive flock(1) for a moment: wait for it, as the next pod would.
         using var held = Assert.IsType<VolumeLock>((await Locks(TimeSpan.FromSeconds(5)).AcquireAsync(VolumeId, CancellationToken.None)).Value);
     }
 
