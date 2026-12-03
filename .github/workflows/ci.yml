@@ -99,7 +99,8 @@ jobs:
           if-no-files-found: ignore
 
   # The plain-YAML deploy (deploy/kubernetes): every file and the kustomize output, strict, against the oldest
-  # supported Kubernetes minor and the latest (docs/requirements.md). kubectl is preinstalled on the runner.
+  # supported Kubernetes minor and the latest (docs/requirements.md). kubectl is preinstalled on the runner. That these
+  # files match the Helm chart (the source of truth) is checked in the chart job.
   manifests:
     name: Kubernetes manifests (kubeconform)
     runs-on: ubuntu-24.04
@@ -128,6 +129,51 @@ jobs:
             kubeconform -strict -summary -kubernetes-version "$version" -ignore-filename-pattern kustomization.yaml \
               deploy/kubernetes artifacts/manifests/hypervolume-csi.yaml
           done
+
+  # The Helm chart (charts/hypervolume-csi): test/chart/check-chart.sh (chart version = product version, helm lint
+  # --strict, helm template for kubeadm/k3s/all-on + kubeconform 1.35/1.37 with the Prometheus Operator CRD schemas,
+  # the render guards, the chart-vs-deploy/kubernetes equivalence, the RBAC diff against the pinned sidecars' upstream
+  # rbac.yaml), then the external-resizer startup check with the chart-rendered resizer arguments.
+  # ct lint (chart-testing) isn't run: it needs Python's yamale and yamllint on top; helm lint --strict and the
+  # schema cover the chart.
+  chart:
+    name: Helm chart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HELM_VERSION: v4.3.2
+      HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Install helm and kubeconform
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  $RUNNER_TEMP/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP" linux-amd64/helm && mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/bin/"
+          curl -sSfL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP/bin" kubeconform
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Chart checks
+        run: test/chart/check-chart.sh artifacts/chart
+      - name: external-resizer startup with the chart's resizer arguments
+        run: |
+          dotnet build src/HyperVolume.Csi
+          test/resizer/run-resizer-startup.sh --configuration Debug --chart artifacts/chart/kubeadm.yaml
+      - name: Upload renders
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart-renders
+          path: artifacts/chart
+          if-no-files-found: ignore
 
   # build.ps1 on Windows: the whole solution's tests (the Agent's included; the CSI tests skip off Linux) and the agent
   # publish. -SkipInstaller: WiX v7 refuses to build until its Open Source Maintenance Fee EULA is accepted

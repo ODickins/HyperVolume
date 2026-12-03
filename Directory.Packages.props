@@ -34,6 +34,10 @@
     <PackageVersion Include="WixToolset.Util.wixext" Version="7.0.1" />
   </ItemGroup>
 
+  <ItemGroup Label="Chart checks (test/chart/ChartCheck.cs, a file-based app)">
+    <PackageVersion Include="YamlDotNet" Version="18.1.0" />
+  </ItemGroup>
+
   <ItemGroup Label="Tests">
     <PackageVersion Include="coverlet.collector" Version="6.0.4" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
