@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+
+jobs:
+  # The whole solution builds on Linux (the agent with EnableWindowsTargeting); the cross-platform and CSI tests run
+  # here. The Agent's tests run in the windows job: a known set of them is Windows-only (ACLs, paths).
+  linux:
+    name: Linux build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build HyperVolume.slnx -p:EnableWindowsTargeting=true
+      - name: Test (Transport, Protocol, Csi)
+        run: |
+          for project in HyperVolume.Transport.Tests HyperVolume.Protocol.Tests HyperVolume.Csi.Tests; do
+            dotnet test "tests/$project" --no-build --logger "trx;LogFileName=$project.trx" --results-directory artifacts/test-results
+          done
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-test-results
+          path: artifacts/test-results
+          if-no-files-found: ignore
+
+  # Root on the runner (passwordless sudo): the RequiresRoot tests (loop devices, mkfs, mount) and csi-sanity against
+  # the real driver with the fake agent (test/sanity/run-sanity.sh).
+  root:
+    name: Root tests and csi-sanity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      # Only to build csi-sanity: kubernetes-csi/csi-test publishes no binaries.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install csi-sanity v5.6.0
+        run: |
+          go install github.com/kubernetes-csi/csi-test/v5/cmd/csi-sanity@v5.6.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Install xfsprogs, e2fsprogs, util-linux
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xfsprogs e2fsprogs util-linux
+          sudo modprobe loop || true
+          echo "tools: $(mkfs.xfs -V) | $(findmnt --version) | kernel $(uname -r)"
+      # Built as the runner user; only the runs use root (nothing restores as root).
+      - name: Build
+        run: |
+          dotnet build tests/HyperVolume.Csi.Tests
+          dotnet build tests/HyperVolume.Csi.FakeAgent -c Release
+          dotnet build tests/HyperVolume.Csi.SanityHost -c Release
+      - name: RequiresRoot tests
+        run: |
+          sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
+            dotnet test tests/HyperVolume.Csi.Tests --no-build --filter Category=RequiresRoot \
+            --logger "trx;LogFileName=RequiresRoot.trx" --logger "console;verbosity=normal" --results-directory artifacts/test-results
+      - name: csi-sanity
+        run: |
+          sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
+            test/sanity/run-sanity.sh --no-build --results artifacts/sanity
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: root-and-sanity-results
+          path: |
+            artifacts/test-results
+            artifacts/sanity
+          if-no-files-found: ignore
+
+  # build.ps1 on Windows: the whole solution's tests (the Agent's included; the CSI tests skip off Linux), the agent
+  # publish and the MSI.
+  windows:
+    name: Windows build.ps1 (tests, publish, MSI)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: build.ps1
+        shell: pwsh
+        run: ./build.ps1
+      - name: Upload MSI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-msi
+          path: artifacts/msi/*.msi
+          if-no-files-found: error
