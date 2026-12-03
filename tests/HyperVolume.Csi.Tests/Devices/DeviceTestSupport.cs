@@ -160,7 +160,7 @@ public sealed class CapturedSysfsFactAttribute : FactAttribute
     }
 
     // Attribute constructors can't fail a test, so this looks for the repo root without asserting.
-    private static string? FindTarball()
+    internal static string? FindTarball()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "HyperVolume.slnx")))
@@ -170,5 +170,21 @@ public sealed class CapturedSysfsFactAttribute : FactAttribute
 
         var captured = dir is null ? null : Path.Combine(dir.FullName, "tests", "HyperVolume.Csi.Tests", "Fixtures", "sysfs-captured");
         return captured is not null && Directory.Exists(captured) ? Directory.GetFiles(captured, "*.tar.gz").FirstOrDefault() : null;
+    }
+}
+
+/// <summary><see cref="CapturedSysfsFactAttribute"/> for theories.</summary>
+public sealed class CapturedSysfsTheoryAttribute : TheoryAttribute
+{
+    public CapturedSysfsTheoryAttribute()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip = "Linux-only: the CSI driver runs in a Linux node VM.";
+        }
+        else if (CapturedSysfsFactAttribute.FindTarball() is null)
+        {
+            Skip = "Real sysfs capture pending: run tools/capture-sysfs.sh in a Linux guest on Hyper-V and put the tarball in tests/HyperVolume.Csi.Tests/Fixtures/sysfs-captured/.";
+        }
     }
 }
