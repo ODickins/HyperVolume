@@ -134,6 +134,38 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
     }
 
     [RequiresRootFact]
+    public async Task Ext4_Create_Stage_Unstage_Restage_KeepsTheData()
+    {
+        var capability = NodePublisherTests.Capability(fsType: "ext4", flags: "data=ordered");
+        var created = Assert.IsType<ProvisionedVolume>((await _provisioner.CreateAsync(
+            new CreateRequest("pvc-ext4", 64L * 1024 * 1024, 0, [capability], [], [], false, null), CancellationToken.None)).Value);
+        var staging = Directory.CreateDirectory(_folder.File("staging-ext4")).FullName;
+
+        Assert.Equal(CsiStatus.Ok, await _stager.StageAsync(new StageRequest(created.VolumeId, staging, capability), CancellationToken.None));
+        var loop = _locator.LoopOf("pvc-ext4")!;
+        Assert.Contains("TYPE=\"ext4\"", Tool.Run("blkid", loop.Path), StringComparison.Ordinal);
+        Assert.Contains("Block size:               4096", Tool.Run("dumpe2fs", "-h", loop.Path), StringComparison.Ordinal);
+        var staged = Assert.IsType<MountPoint>((await _mounter.IsMountPointAsync(staging, CancellationToken.None)).Value);
+        Assert.Equal("ext4", staged.Top.FsType);
+        Assert.Contains("errors=remount-ro", staged.Top.Options, StringComparison.Ordinal);
+        await File.WriteAllTextAsync(Path.Combine(staging, "data.txt"), "ext4");
+
+        Assert.Equal(CsiStatus.Ok, await _unstager.UnstageAsync(created.VolumeId, staging, CancellationToken.None));
+        Assert.IsType<NotAMountPoint>((await _mounter.IsMountPointAsync(staging, CancellationToken.None)).Value);
+
+        // Restage: the existing ext4 is mounted, never formatted again.
+        Assert.Equal(CsiStatus.Ok, await _stager.StageAsync(new StageRequest(created.VolumeId, staging, capability), CancellationToken.None));
+        Assert.Equal("ext4", await File.ReadAllTextAsync(Path.Combine(staging, "data.txt")));
+
+        // The same volume asked for as xfs: wrong filesystem, refused (and detached: nothing mounted it this time).
+        Assert.Equal(CsiStatus.Ok, await _unstager.UnstageAsync(created.VolumeId, staging, CancellationToken.None));
+        var wrong = await _stager.StageAsync(new StageRequest(created.VolumeId, staging, NodePublisherTests.Capability()), CancellationToken.None);
+        Assert.Equal(Grpc.Core.StatusCode.FailedPrecondition, wrong.Code);
+        Assert.Null(_agent.Model.Volume(PoolName, "pvc-ext4")!.AttachedTo);
+        Assert.Equal(CsiStatus.Ok, await _provisioner.DeleteAsync(created.VolumeId, CancellationToken.None));
+    }
+
+    [RequiresRootFact]
     public async Task Unstage_WhileAPodBindMountRemains_IsAborted_AndNothingIsDetached()
     {
         _agent.Model.AddVolume(PoolName, "pvc-busy", 512L * 1024 * 1024);

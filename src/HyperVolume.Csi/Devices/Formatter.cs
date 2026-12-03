@@ -22,10 +22,12 @@ public static class MkfsOptions
         ["-K", "-m", "crc=1,finobt=1,reflink=1,rmapbt=0,bigtime=1,inobtcount=1", "-i", "sparse=1,nrext64=0", "-n", "ftype=1"];
 
     /// <summary>
-    /// ext4 (e2fsprogs ≥ 1.47; M2, enabled through <c>FileSystems.Enabled</c>): no discard pass (like xfs <c>-K</c>),
-    /// <c>orphan_file</c> off (e2fsprogs 1.47 turns it on by default; it needs kernel ≥ 5.15 and e2fsck ≥ 1.47).
+    /// ext4 (e2fsprogs ≥ 1.47; M2, enabled through <c>FileSystems.Enabled</c>): 4 KiB blocks whatever the size (mke2fs
+    /// picks 1 KiB blocks under 512 MiB, which a volume that is grown later would keep for ever); no discard pass (like
+    /// xfs <c>-K</c>); <c>orphan_file</c> off (e2fsprogs 1.47 turns it on by default; it needs kernel ≥ 5.15 and
+    /// e2fsck ≥ 1.47).
     /// </summary>
-    public static IReadOnlyList<string> Ext4 { get; } = ["-E", "nodiscard", "-O", "^orphan_file"];
+    public static IReadOnlyList<string> Ext4 { get; } = ["-b", "4096", "-E", "nodiscard", "-O", "^orphan_file"];
 
     /// <summary>The tool and its arguments for <paramref name="fsType"/>, or null for a filesystem we don't make.</summary>
     public static (string Tool, IReadOnlyList<string> Arguments)? For(string fsType, string devicePath) => fsType switch

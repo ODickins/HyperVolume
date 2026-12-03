@@ -50,7 +50,7 @@ public sealed class ValidateVolumeCapabilitiesTests : IAsyncLifetime
         // what, capabilities, parameters, volume_context keys, mutable_parameters keys, message fragment
         { "multi-node mode", [Capability(Mode.MultiNodeReaderOnly)], [], [], [], "single-node" },
         { "block", [new V1.VolumeCapability { Block = new(), AccessMode = new() { Mode = Mode.SingleNodeWriter } }], [], [], [], "block" },
-        { "ext4 not yet", [Capability(fsType: "ext4")], [], [], [], "ext4" },
+        { "unknown filesystem", [Capability(fsType: "btrfs")], [], [], [], "btrfs" },
         { "one of two unsupported", [Capability(), Capability(Mode.MultiNodeMultiWriter)], [], [], [], "single-node" },
         { "mount flag off the allow-list", [Capability(flags: "nouuid")], [], [], [], "nouuid" },
         { "unknown parameter", [Capability()], ["replicas"], [], [], "'replicas'" },

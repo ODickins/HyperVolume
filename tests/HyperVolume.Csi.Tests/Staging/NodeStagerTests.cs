@@ -505,7 +505,7 @@ public sealed class NodeStagerTests : IAsyncLifetime
         Assert.Equal(StatusCode.InvalidArgument, (await _h.Stage(_h.VolumeId("pvc-a"), "")).Code);
         Assert.Equal(StatusCode.InvalidArgument, (await _h.Stage(_h.VolumeId("pvc-a"), "relative")).Code);
         Assert.Equal(StatusCode.InvalidArgument, (await _h.Stage(_h.VolumeId("pvc-a"), staging, block)).Code);
-        Assert.Equal(StatusCode.InvalidArgument, (await _h.Stage(_h.VolumeId("pvc-a"), staging, NodePublisherTests.Capability(fsType: "ext4"))).Code);
+        Assert.Equal(StatusCode.InvalidArgument, (await _h.Stage(_h.VolumeId("pvc-a"), staging, NodePublisherTests.Capability(fsType: "btrfs"))).Code);
         Assert.Equal(StatusCode.InvalidArgument, (await _h.Stage(_h.VolumeId("pvc-a"), staging, NodePublisherTests.Capability(flags: "nouuid"))).Code);
         Assert.Equal(StatusCode.InvalidArgument, (await _h.Stage(_h.VolumeId("pvc-a"), staging, NodePublisherTests.Capability(flags: "sync"))).Code);
         Assert.Equal(0, _h.Requests(AttachVolumeRequest.TypeName));

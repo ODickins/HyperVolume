@@ -5,7 +5,7 @@ using AccessMode = Csi.V1.VolumeCapability.Types.AccessMode.Types.Mode;
 
 namespace HyperVolume.Csi.Rules;
 
-/// <summary>The filesystems the driver knows, and the single switch that enables each (design §1: xfs in M1, ext4 in M2).</summary>
+/// <summary>The filesystems the driver knows, and the single switch that enables each (design §1: xfs since M1, ext4 since M2).</summary>
 public static class FileSystems
 {
     public const string Xfs = "xfs";
@@ -18,14 +18,19 @@ public static class FileSystems
     /// <summary>Recognised by name (a clear "not yet" message instead of "unknown").</summary>
     public static FrozenSet<string> Recognised { get; } = FrozenSet.Create(StringComparer.Ordinal, Xfs, Ext4);
 
-    /// <summary>The switch: ext4 joins this set in M2, together with its format options and <c>resize2fs</c>.</summary>
-    public static FrozenSet<string> Enabled { get; } = FrozenSet.Create(StringComparer.Ordinal, Xfs);
+    /// <summary>The switch: every filesystem the driver makes, mounts and grows (ext4 joined in M2, Stage 10).</summary>
+    public static FrozenSet<string> Enabled { get; } = FrozenSet.Create(StringComparer.Ordinal, Xfs, Ext4);
 
     /// <summary>
     /// The smallest volume CreateVolume will make for <paramref name="fsType"/>: xfs 300 MiB (mkfs.xfs refuses smaller
-    /// filesystems), otherwise the agent's own minimum (3 MiB).
+    /// filesystems), ext4 32 MiB (room for its 4 MiB journal with 4 KiB blocks), otherwise the agent's own minimum (3 MiB).
     /// </summary>
-    public static long MinimumSizeBytes(string fsType) => fsType == Xfs ? 300 * Sizes.MiB : Sizes.AgentMinimumBytes;
+    public static long MinimumSizeBytes(string fsType) => fsType switch
+    {
+        Xfs => 300 * Sizes.MiB,
+        Ext4 => 32 * Sizes.MiB,
+        _ => Sizes.AgentMinimumBytes,
+    };
 }
 
 /// <summary>Byte sizes the rules use.</summary>

@@ -193,7 +193,7 @@ public sealed class CreateVolumeTests : IAsyncLifetime
         { "snapshot or clone source", Request(contentSource: true), "volume_content_source" },
         { "block access", Request(capabilities: [new V1.VolumeCapability { Block = new(), AccessMode = new() { Mode = Mode.SingleNodeWriter } }]), "block" },
         { "multi-node mode", Request(capabilities: [Capability(Mode.MultiNodeMultiWriter)]), "single-node" },
-        { "ext4 (not yet: the single switch)", Request(capabilities: [Capability(fsType: "ext4")]), "isn't supported yet" },
+        { "unknown filesystem", Request(capabilities: [Capability(fsType: "btrfs")]), "isn't supported" },
         { "two filesystems", Request(capabilities: [Capability(), Capability(fsType: "ext4")]), "ext4" },
         { "mount flag not on the allow-list", Request(capabilities: [Capability(flags: "norecovery")]), "norecovery" },
         { "nouuid", Request(capabilities: [Capability(flags: "nouuid")]), "never allowed" },

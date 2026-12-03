@@ -207,7 +207,7 @@ public sealed class FormatterTests : IDisposable
         Assert.Equal(new Formatted("ext4"), (await _formatter.FormatAsync(Dev, "ext4", CancellationToken.None)).Value);
         var (tool, arguments) = Assert.Single(_exec.Calls);
         Assert.Equal(KnownTools.MkfsExt4, tool);
-        Assert.Equal(["-E", "nodiscard", "-O", "^orphan_file", Dev], arguments);
+        Assert.Equal(["-b", "4096", "-E", "nodiscard", "-O", "^orphan_file", Dev], arguments);
         Assert.DoesNotContain("-F", arguments);
     }
 

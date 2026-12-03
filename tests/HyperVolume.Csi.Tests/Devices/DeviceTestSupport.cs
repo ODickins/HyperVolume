@@ -128,6 +128,22 @@ public sealed class RequiresRootFactAttribute : FactAttribute
     }
 }
 
+/// <summary><see cref="RequiresRootFactAttribute"/> for theories.</summary>
+public sealed class RequiresRootTheoryAttribute : TheoryAttribute
+{
+    public RequiresRootTheoryAttribute()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Skip = "Linux-only: the CSI driver runs in a Linux node VM.";
+        }
+        else if (!Environment.IsPrivilegedProcess)
+        {
+            Skip = "Needs root (loop devices, mkfs, mount): run tools/run-root-tests.sh, which runs this category in a privileged container.";
+        }
+    }
+}
+
 /// <summary>Runs once <c>tools/capture-sysfs.sh</c>'s tarball from a real Hyper-V guest is in <c>Fixtures/sysfs-captured/</c>.</summary>
 public sealed class CapturedSysfsFactAttribute : FactAttribute
 {

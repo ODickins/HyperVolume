@@ -6,7 +6,7 @@ using V1 = driver::Csi.V1;
 
 namespace HyperVolume.Csi.Tests.Rules;
 
-/// <summary>Design §1/§4: filesystem volumes, single-node access modes, xfs (ext4 recognised, refused until M2).</summary>
+/// <summary>Design §1/§4: filesystem volumes, single-node access modes, xfs and ext4 (M2).</summary>
 public sealed class CapabilityRulesTests
 {
     public enum Access
@@ -30,7 +30,8 @@ public sealed class CapabilityRulesTests
         { Access.Mount, AccessMode.MultiNodeMultiWriter, "xfs", null, "RWX refused" },
         { Access.Mount, AccessMode.Unknown, "xfs", null, "UNKNOWN refused" },
         { Access.Mount, null, "xfs", null, "no access mode" },
-        { Access.Mount, AccessMode.SingleNodeWriter, "ext4", null, "ext4: recognised, not enabled until M2" },
+        { Access.Mount, AccessMode.SingleNodeWriter, "ext4", "ext4", "ext4 (M2)" },
+        { Access.Mount, AccessMode.SingleNodeReaderOnly, "EXT4", "ext4", "ext4 lowercased, read-only mode" },
         { Access.Mount, AccessMode.SingleNodeWriter, "btrfs", null, "unknown filesystem" },
         { Access.Block, AccessMode.SingleNodeWriter, "", null, "block volumes refused" },
         { Access.None, AccessMode.SingleNodeWriter, "", null, "no access type" },
@@ -56,13 +57,14 @@ public sealed class CapabilityRulesTests
     }
 
     [Fact]
-    public void Ext4_IsRecognisedButNotEnabled_AndTheMessageSaysNotYet()
+    public void TheSwitch_EnablesEveryRecognisedFilesystem_AndEachHasFormatAndMountOptions()
     {
-        Assert.Contains(FileSystems.Ext4, (IReadOnlySet<string>)FileSystems.Recognised);
-        Assert.DoesNotContain(FileSystems.Ext4, (IReadOnlySet<string>)FileSystems.Enabled);
-        var refused = Assert.IsType<UnsupportedCapability>(
-            CapabilityRules.Check(Capability(Access.Mount, AccessMode.SingleNodeWriter, "ext4")).Value);
-        Assert.Contains("yet", refused.Reason, StringComparison.Ordinal);
+        Assert.Equal(FileSystems.Recognised.Order(), FileSystems.Enabled.Order());
+        foreach (var fsType in FileSystems.Enabled)
+        {
+            Assert.NotNull(driver::HyperVolume.Csi.Devices.MkfsOptions.For(fsType, "/dev/sdx"));
+            Assert.NotNull(driver::HyperVolume.Csi.Devices.MountOptions.For(fsType));
+        }
     }
 
     [Fact]

@@ -71,7 +71,9 @@ public sealed class CreateVolumeRulesTests
         { 0, 128 * TiB, "xfs", GiB, "huge limit, no requirement" },
         { -1, 0, "xfs", null, "negative required" },
         { 0, -1, "xfs", null, "negative limit" },
-        { 1, 0, "ext4", 3 * MiB, "ext4 (M2): the agent's 3 MiB minimum" },
+        { 1, 0, "ext4", 32 * MiB, "ext4 (M2): raised to its 32 MiB minimum" },
+        { 0, 0, "ext4", GiB, "ext4 default" },
+        { 1, 0, "btrfs", 3 * MiB, "any other fs: the agent's 3 MiB minimum" },
         { long.MaxValue, 0, "xfs", null, "no overflow on a huge request" },
     };
 
