@@ -1,6 +1,8 @@
 # HyperVolume CSI runbook
 
-Procedures for installing and operating the HyperVolume CSI driver (node DaemonSet and resizer Deployment from [`deploy/kubernetes`](../deploy/kubernetes/README.md)).
+Procedures for installing and operating the HyperVolume CSI driver (node DaemonSet and resizer Deployment), installed with the
+Helm chart [`charts/hypervolume-csi`](../charts/hypervolume-csi/README.md) or, the same objects as plain YAML, from
+[`deploy/kubernetes`](../deploy/kubernetes/README.md).
 Host-side commands are PowerShell, run **elevated** on a Hyper-V host; cluster-side commands are bash with `kubectl`
 pointed at the cluster. Design background: [`csi-design.md`](csi-design.md) (§n references point there).
 
@@ -34,8 +36,10 @@ volume ID (`kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'`) is `<st
 - The node VMs must reach the agent over vsock. From a node (needs `socat`): `echo '{"type":"ping"}' | socat -t 5 - VSOCK-CONNECT:2:54810`
   must print a `pong` line.
 - multipathd and LVM auto-activation must ignore HyperVolume disks (a claimed disk keeps NodeStage `Aborted`).
-- The driver image in a registry the nodes can pull from (`./build-csi.ps1 -Registry <registry/namespace> -Push`,
-  then set it in `deploy/kubernetes/kustomization.yaml`), or imported on every node (deploy README).
+- The driver image in a registry the nodes can pull from (`./build-csi.ps1 -Registry <registry/namespace> -Push`;
+  the chart takes it as `--set image.registry=<registry/namespace>`, the plain YAML in
+  `deploy/kubernetes/kustomization.yaml`), or imported on every node (deploy README).
+- Helm v4 (`docs/requirements.md`) for the chart; `kubectl` either way.
 
 ### Step 1: the agent on every Hyper-V host
 Install the MSI on every host that runs node VMs, with the **same** VHDX root path (on a CSV) everywhere:
@@ -67,11 +71,14 @@ On a machine with `kubectl` (bash), paste the key at the hidden prompt:
 umask 077
 read -rs -p 'authKey: ' key && printf '%s' "$key" > ./authKey && unset key && echo
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+kubectl label namespace "$NS" --overwrite pod-security.kubernetes.io/enforce=privileged \
+  pod-security.kubernetes.io/audit=privileged pod-security.kubernetes.io/warn=privileged
 kubectl create secret generic hypervolume-auth -n "$NS" --from-file=authKey=./authKey
 rm -f ./authKey
 ```
 
-(From Windows PowerShell instead: `$k = Read-Host -AsSecureString 'authKey'`, write
+(The namespace labels let the privileged node pods in under Pod Security Admission; `kubectl apply -k` also applies
+them from `namespace.yaml`.) (From Windows PowerShell instead: `$k = Read-Host -AsSecureString 'authKey'`, write
 `[Net.NetworkCredential]::new('', $k).Password` with `Set-Content -NoNewline -Path .\authKey`, restrict it with
 `icacls .\authKey /inheritance:r /grant:r "${env:USERNAME}:R"`, run the same `kubectl create secret` and
 `Remove-Item .\authKey`.)
@@ -79,7 +86,24 @@ rm -f ./authKey
 Who can read the key afterwards: anyone with `get` on Secrets in `hypervolume-system`, anyone who can create pods or
 `exec` there, and root on any node. Keep the namespace for the driver only.
 
-### Step 3: apply the manifests
+### Step 3: install the driver
+**With Helm (recommended)**, from the repository root ([chart README](../charts/hypervolume-csi/README.md) for every value):
+
+```bash
+# kubeadm
+helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace --set image.registry=<registry/namespace>
+# k3s: the same plus the preset
+helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace --set image.registry=<registry/namespace> \
+  -f charts/hypervolume-csi/values.k3s.yaml
+# optional ext4 class: add --set storageClasses.ext4.enabled=true
+kubectl -n "$NS" rollout status ds/"$DS" --timeout=5m
+kubectl -n "$NS" rollout status deploy/hypervolume-csi-resizer --timeout=2m
+```
+
+A kubelet root directory other than `/var/lib/kubelet` is `--set kubeletDir=<dir>`; the `hostNetwork` escape hatch is
+`--set node.hostNetwork=true`.
+
+**Or plain YAML** (the same objects; set the image in `deploy/kubernetes/kustomization.yaml` first):
 
 ```bash
 kubectl apply -k deploy/kubernetes
@@ -106,8 +130,8 @@ The driver log (JSON lines) should show, in order: `starting in Node mode`, `Sta
 
 | Log / symptom | Cause | Fix |
 |---|---|---|
-| `Startup self-check` Error: kubelet dir not shared / no `pods/` | wrong kubelet root directory, or no Bidirectional propagation | deploy README, "Other kubelet root directories" |
-| `Can't connect to the agent at vsock:2:54810` | agent not running on this VM's host, or vsock blocked from the pod network namespace | `Get-Service HyperVolumeAgent` on the host; then the `hostNetwork` note in the deploy README |
+| `Startup self-check` Error: kubelet dir not shared / no `pods/` | wrong kubelet root directory, or no Bidirectional propagation | chart: `kubeletDir`; plain YAML: deploy README, "Other kubelet root directories" |
+| `Can't connect to the agent at vsock:2:54810` | agent not running on this VM's host, or vsock blocked from the pod network namespace | `Get-Service HyperVolumeAgent` on the host; then the `hostNetwork` note in the deploy README (chart: `node.hostNetwork=true`) |
 | `invalidKey` / `missingKey` | Secret missing, wrong or from another pool | redo step 2 (`--pool` must match the VMs' pool) |
 | `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `cluster.json`; the agent log names the VM and reason |
 | provisioner container restarting, log `Failed to get node info` | agent not ready within 60 s of start (e.g. a brand-new VM the agent hasn't inventoried yet) | wait; it settles once the agent's inventory includes the VM |
@@ -302,7 +326,9 @@ bounded sets only, never a volume name):
 
 Useful alerts: `hypervolume_csi_ready == 0` for 10 minutes; `hypervolume_csi_storage_id_changed == 1`;
 `hypervolume_csi_orphan_volumes > 0`; `hypervolume_csi_handshake_warnings > 0`; `hypervolume_csi_scsi_free_slots == 0`;
-a rising rate of `hypervolume_csi_agent_request_duration_seconds_count{result!="ok"}`.
+a rising rate of `hypervolume_csi_agent_request_duration_seconds_count{result!="ok"}`. The chart renders these as a
+`PrometheusRule` (`metrics.prometheusRule.enabled`) and scrapes `/metrics` with a `PodMonitor`
+(`metrics.podMonitor.enabled`), both only where the Prometheus Operator CRDs exist.
 
 **Node events.** The driver emits Warning events on its own Node (namespace `default`, source `csi.hypervolume.io`),
 at most one per condition per 30 minutes; the driver log has every finding too:
@@ -328,10 +354,13 @@ reports at Warning.
 ## 9. Uninstall
 1. Delete every workload and PVC using `hypervolume-*` StorageClasses and wait until their PVs are gone
    (`kubectl get pv | grep csi.hypervolume.io` empty; deletes need the node plugin running).
-2. `kubectl delete -k deploy/kubernetes` (the node DaemonSet, the resizer and the CSIDriver; delete the CSIDriver last if
-   PVs remain, since kubelet needs it to unmount them), and `kubectl delete -f deploy/kubernetes/storageclass-ext4.yaml`
-   if it was applied.
+2. Helm: `helm uninstall hypervolume-csi -n hypervolume-system`. It keeps the CSIDriver (`helm.sh/resource-policy:
+   keep`); delete it with `kubectl delete csidriver csi.hypervolume.io` once no PV of the driver remains.
+   Plain YAML: `kubectl delete -k deploy/kubernetes` (the node DaemonSet, the resizer and the CSIDriver; delete the
+   CSIDriver last if PVs remain, since kubelet needs it to unmount them), and
+   `kubectl delete -f deploy/kubernetes/storageclass-ext4.yaml` if it was applied.
 3. Volumes that were `Retain`ed or left behind remain as VHDX files on the CSV (`<VHDX root>\<pool folder>\*.vhdx`);
    delete those only through the agent (`deleteVolume`) or after confirming no VM has them attached.
-4. `kubectl delete secret hypervolume-auth -n hypervolume-system` (if the namespace wasn't deleted with step 2), and on
+4. `kubectl delete secret hypervolume-auth -n hypervolume-system` (if the namespace wasn't deleted with step 2; Helm never
+   deletes it), and on
    the host `auth rotate-key --confirm --grace-minutes 0` if the cluster is gone for good.

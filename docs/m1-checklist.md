@@ -148,11 +148,35 @@ Each item: run the command, record the output in the PR, and tick it if it match
 - [ ] **multipath/LVM** (if the distro runs multipathd or LVM auto-activation): a HyperVolume disk isn't claimed
   (`ls /sys/block/<dev>/holders` empty).
 
-## 7. Results
+## 7. Helm install on kubeadm and k3s (Stage 11)
+The Stage 11 exit: the chart installs from a locally built image and passes this checklist, on **kubeadm** and on
+**k3s**. On each cluster:
+
+- [ ] Image built and pushed: `./build-csi.ps1 -Registry <registry> -Push` (PowerShell 7, Docker Desktop).
+- [ ] Namespace (PSA labels) and Secret per [`charts/hypervolume-csi/README.md`](../charts/hypervolume-csi/README.md),
+  install step 2; if the cluster ran the plain YAML before, remove it first (`kubectl delete -k deploy/kubernetes`
+  with no HyperVolume PVs left; keep the Secret).
+- [ ] Install:
+  ```bash
+  # kubeadm
+  helm install hypervolume-csi charts/hypervolume-csi -n hypervolume-system --create-namespace --set image.registry=<registry>
+  # k3s
+  helm install hypervolume-csi charts/hypervolume-csi -n hypervolume-system --create-namespace --set image.registry=<registry> -f charts/hypervolume-csi/values.k3s.yaml
+  ```
+  NOTES prints no "Secret doesn't exist" warning; `helm status hypervolume-csi -n hypervolume-system` = deployed.
+- [ ] k3s: the kubelet root directory is `/var/lib/kubelet` (`ps -o args= -C kubelet,k3s | tr ' ' '\n' | grep root-dir`
+  prints nothing) or `kubeletDir` was set to it; the driver logs `Startup self-check passed`.
+- [ ] Sections 1–4 above pass (5 and 6 once, on kubeadm, are enough unless k3s behaves differently).
+- [ ] `helm upgrade` with a changed value (e.g. `--set driver.logLevel=Debug`) rolls the DaemonSet one node at a time
+  and staged volumes stay mounted.
+- [ ] `helm uninstall` (after deleting the test PVCs): the CSIDriver, the namespace and the Secret remain;
+  `helm install` again adopts the CSIDriver.
+
+## 8. Results
 | Item | Result | Notes |
 |---|---|---|
 | | | |
 
-When everything passes, mark Stage 9 done in [`csi-implementation-plan.md`](csi-implementation-plan.md) (remove
+When everything passes, mark Stage 9 done (and, with section 7 on both clusters, Stage 11) in [`csi-implementation-plan.md`](csi-implementation-plan.md) (remove
 "owner's M1 checklist pending") and move the verified facts into CLAUDE.md (and switch `--disk-identity` to `strict`
 once the encoding is known).

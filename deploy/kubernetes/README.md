@@ -1,6 +1,10 @@
 # HyperVolume CSI: plain Kubernetes manifests
 
-The node plugin and the resizer from plain YAML (kustomize-friendly). The Helm chart (Stage 11) will be built from these files.
+The node plugin and the resizer from plain YAML (kustomize-friendly). The Helm chart
+[`charts/hypervolume-csi`](../../charts/hypervolume-csi/README.md) is the **source of truth** and the recommended install;
+these files are the same objects for `kubectl apply -k`. Change the chart first, then these files: CI's chart job fails
+when the chart's default render and these files differ (`test/chart/check-equivalence.sh`; the only allowed differences
+are Helm's own labels and `helm.sh/resource-policy: keep` on the CSIDriver).
 Installation, verification and recovery procedures: [`docs/runbook.md`](../../docs/runbook.md).
 
 | File | What |
@@ -66,6 +70,9 @@ the image on every node (`docker save ghcr.io/odickins/hypervolume-csi:0.1.0 | s
 on k3s `sudo k3s ctr images import -`).
 
 ## Container settings worth knowing
+- The driver's options are spelled out in `args` with the driver's defaults (`--log-level`, `--agent-*`,
+  `--disk-identity`, `--max-volumes-headroom`, `--shutdown-timeout`), as the chart renders them (CLAUDE.md "CSI driver",
+  Options).
 - The **driver** runs as root and privileged, with `hostPID: true` (host mount table through `findmnt --task 1`),
   kubelet's directory with `mountPropagation: Bidirectional`, the host's `/dev` and `/sys`, and the `hypervolume-auth`
   Secret as a directory at `/etc/hypervolume/auth` (`defaultMode: 0400`, no `subPath`: a Secret update reaches the
@@ -141,5 +148,6 @@ patches:
         value: /data/kubelet/plugins_registry
 ```
 
-(Container 0 is the driver, 2 the registrar; volumes 0–2 are `kubelet-dir`, `plugin-dir`, `registration-dir`.) The
-Helm chart (Stage 11) replaces this with `kubeletDir`/`pluginDir`/`registrationDir` values and a k3s preset.
+(Container 0 is the driver, 2 the registrar; volumes 0–2 are `kubelet-dir`, `plugin-dir`, `registration-dir`.) With
+the Helm chart this is `--set kubeletDir=/data/kubelet` (plus `pluginDir`/`registrationDir` if those move separately;
+k3s preset `values.k3s.yaml`).
