@@ -199,9 +199,12 @@ public sealed class LeaseStoreTests : IDisposable
         Assert.Equal(_vmB, Assert.IsType<LeaseFound>((await _store.ReadAsync(_volume, CancellationToken.None)).Value).Lease.OwnerVmId);
     }
 
-    [Fact]
+    [WindowsFileRaceFact("CreateNew with FileShare.None to create and lock the lease file in one step")]
     public async Task ConcurrentAcquirers_ExactlyOneWins()
     {
+        // On Linux a racer opens the creator's new, still empty file before the creator's flock and takes a shared lock,
+        // so the creator's lock fails, the empty file reads as a corrupt lease and nobody wins. On Windows and the CSV
+        // the file is created already locked, which is what the store relies on.
         for (var round = 0; round < 20; round++)
         {
             var volume = new VolumeKey("_default", $"race-{round}");

@@ -136,13 +136,23 @@ public sealed class ClusterConfigManagerTests : IDisposable
         Assert.Contains(agent.Logged(LogLevel.Error), e => e.Message.Contains("'con'", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [WindowsFileRaceFact("an atomic no-overwrite rename (MoveFileEx without REPLACE_EXISTING) to pick one seed")]
     public async Task SeedingRace_CreatesExactlyOneClusterJson_AndEveryHostAppliesIt()
     {
+        // The hosts seed different content (odd ones from legacy local sections), so a second "winning" move would replace
+        // a file another host has already applied. On Linux two moves can both pass .NET's existence check and rename.
+        // The barrier starts every host's seeding at once, so the move race is actually run, not left to scheduling.
         var agents = Enumerable.Range(0, 8).Select(i => NewAgent($"host-{i}", i % 2 == 0 ? null : """{ "Capacity": { "ReservePercent": 30 } }""")).ToList();
         try
         {
-            await Task.WhenAll(agents.Select(a => Task.Run(a.StartAsync)));
+            using var barrier = new Barrier(agents.Count);
+            await Task.WhenAll(agents.Select(a => Task.Factory.StartNew(
+                () =>
+                {
+                    barrier.SignalAndWait(); // own threads (LongRunning): waiting here holds no thread-pool thread
+                    return a.StartAsync();
+                },
+                TaskCreationOptions.LongRunning).Unwrap()));
 
             Assert.Equal([SharedPath], Directory.GetFiles(Path.GetDirectoryName(SharedPath)!));
             var hash = ClusterSettingsLoader.HashOf(File.ReadAllBytes(SharedPath));
