@@ -133,6 +133,8 @@ Status: done (commits 4abed0c, 5b9c3fa, f0960a8, dc1d280, f49490e, d9cc56d, 9dfe
 
 **Exit:** controller tests against the fake agent, including retries and idempotency by name.
 
+Status: done (commits e2096fa, 0010f48, 7ab4055 and the docs commit that adds this line). Code in `src/HyperVolume.Csi/Provisioning/` (+ `Rules/ControllerRules.cs`); tests in `tests/HyperVolume.Csi.Tests/Provisioning/` against the fake agent, controller steps in `NodeServiceEndToEndTests` over gRPC, and Create/Delete in `RootNodeLifecycleTests` (11/11 root tests pass). Decisions: StorageClass parameters = only `--extra-create-metadata`'s three keys (anything else `InvalidArgument`); `volume_context` empty; CreateVolume not ready → `Unavailable` without waiting; mount flags refused at CreateVolume.
+
 ## Stage 8 — csi-sanity in CI
 **Goal:** the driver passes the community conformance suite automatically.
 
