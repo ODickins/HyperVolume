@@ -215,3 +215,38 @@ jobs:
           name: agent-msi
           path: artifacts/msi/*.msi
           if-no-files-found: error
+
+  # Every workflow file through actionlint (with the runner's shellcheck for the run: scripts), sha256-pinned.
+  actionlint:
+    name: Workflow lint (actionlint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install actionlint
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/bin" actionlint
+      - name: actionlint
+        run: |
+          shellcheck --version | head -n 2
+          "$RUNNER_TEMP/bin/actionlint" -color
+
+  # The release pipeline's dry run (.github/workflows/release-build.yml, docs/releasing.md): every release artifact
+  # built as <Version>-dev.<run number> (image with SBOM + provenance as an OCI layout, pushed, signed and attested
+  # only in a throwaway local registry with an ephemeral key; chart package; MSI; rendered manifest; SHA256SUMS; notes)
+  # and uploaded as workflow artifacts. No registry login, no real signing, no release. Pushes to branches only (a
+  # pull request's push already ran it; a tag runs release.yml itself).
+  release-dry-run:
+    name: Release dry run
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+    with:
+      dry_run: true

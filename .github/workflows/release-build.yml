@@ -1,0 +1,398 @@
+name: Release build
+
+# Builds every release artifact and publishes nothing: no registry login, no signing with a real identity, no GitHub
+# release. Called by release.yml (on a v* tag, then its publish jobs push and sign exactly these bytes) and by ci.yml
+# (dry run on every push to a branch). docs/releasing.md describes the whole pipeline.
+#
+# Artifacts (workflow artifacts of the calling run):
+#   release-image-oci  the driver image as an OCI layout tarball (linux/amd64 + buildx SBOM and provenance), digest
+#                      file; release.yml pushes it unchanged, so the registry digest = the digest computed here
+#   release-assets     everything attached to the GitHub release: the agent MSI, the chart .tgz, the rendered
+#                      manifest (image pinned by digest), the driver's .dbg, the SBOM and provenance, SHA256SUMS;
+#                      plus release-notes.md beside them
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: "true: any ref (version = Directory.Build.props Version + -dev.<run number> unless on a tag)"
+        type: boolean
+        required: true
+    outputs:
+      version:
+        description: The release version (the tag without its v)
+        value: ${{ jobs.version.outputs.version }}
+      prerelease:
+        description: "'true' when the version has a SemVer pre-release suffix"
+        value: ${{ jobs.version.outputs.prerelease }}
+      image_digest:
+        description: The driver image's OCI index digest (sha256:…)
+        value: ${{ jobs.image.outputs.digest }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  IMAGE: ghcr.io/odickins/hypervolume-csi
+  CHART_REPO: ghcr.io/odickins/charts
+  HELM_VERSION: v4.3.2
+  HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+
+jobs:
+  # The version gate: the tag without its v must be Directory.Build.props' Version, or that Version plus a SemVer
+  # pre-release suffix (v0.1.0-rc.1 with Version 0.1.0), so release candidates need no repository change. Build metadata
+  # (+…) isn't allowed: OCI tags can't hold a +.
+  version:
+    name: Version gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+      prerelease: ${{ steps.gate.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the version
+        id: gate
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          product="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n1)"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == v* ]] || { echo "::error::tag $GITHUB_REF_NAME doesn't start with v"; exit 1; }
+            version="${GITHUB_REF_NAME#v}"
+          elif [[ "$DRY_RUN" == true ]]; then
+            version="$product-dev.$GITHUB_RUN_NUMBER"
+          else
+            echo "::error::a release (dry_run false) runs only on a v* tag, not on $GITHUB_REF_TYPE $GITHUB_REF_NAME"; exit 1
+          fi
+          identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-$identifier(\.$identifier)*)?$ ]]; then
+            echo "::error::$version is not SemVer X.Y.Z or X.Y.Z-<pre-release> (no +build metadata)"; exit 1
+          fi
+          if [[ "${version%%-*}" != "$product" ]]; then
+            echo "::error::version $version doesn't match Directory.Build.props Version $product: bump Version (and the chart's version/appVersion) first, or tag v${product}[-<pre-release>]"
+            exit 1
+          fi
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          echo "Version $version (Directory.Build.props $product, pre-release $prerelease, dry run $DRY_RUN)"
+          { echo "version=$version"; echo "prerelease=$prerelease"; } >> "$GITHUB_OUTPUT"
+
+  # The driver image, built once by a pinned BuildKit: a smoke build loaded into Docker for the resizer startup check,
+  # the stripped symbols, then the release build (same cache) exported as an OCI layout with buildx's SBOM and max
+  # provenance. A pre-flight pushes that layout to a throwaway local registry with oras and checks the digest survives,
+  # then signs and attests it there with an ephemeral key: the publish job runs the same commands against ghcr.io.
+  image:
+    name: Driver image (linux/amd64)
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.oci.outputs.digest }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ORAS_VERSION: 1.3.6
+      ORAS_SHA256: 66fb0ad7206f3f6fa77ed5b552049d364ccf4b50b1684554f731f76302b52ca0
+      # moby/buildkit v0.35.1 and docker/buildkit-syft-scanner stable-1 (the SBOM generator), multi-arch index digests
+      # pinned 2026-12-03.
+      BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      SBOM_GENERATOR: docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+      # registry:3, for the pre-flight only.
+      REGISTRY_IMAGE: registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+      - name: Install oras
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/oras.tar.gz" \
+            "https://github.com/oras-project/oras/releases/download/v$ORAS_VERSION/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+          echo "$ORAS_SHA256  $RUNNER_TEMP/oras.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/oras.tar.gz" -C "$RUNNER_TEMP/bin" oras
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Create the BuildKit builder
+        run: |
+          docker buildx create --name release --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --use
+          docker buildx inspect --bootstrap release
+      - name: Smoke build (loaded into Docker)
+        run: |
+          rc=0
+          docker buildx build --builder release --platform linux/amd64 -f src/HyperVolume.Csi/Dockerfile --progress plain \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" -t hypervolume-csi:release-smoke --load . \
+            > "$RUNNER_TEMP/build.log" 2>&1 || rc=$?
+          grep 'tool check: ' "$RUNNER_TEMP/build.log" | grep -v ' RUN ' || true
+          if [ "$rc" -ne 0 ]; then tail -60 "$RUNNER_TEMP/build.log"; exit "$rc"; fi
+      - name: Resizer startup (image)
+        run: test/resizer/run-resizer-startup.sh --image hypervolume-csi:release-smoke
+      - name: Export the driver's symbols
+        run: |
+          docker buildx build --builder release --platform linux/amd64 -f src/HyperVolume.Csi/Dockerfile --progress plain \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" --target symbols \
+            --output "type=local,dest=$RUNNER_TEMP/symbols" .
+          mkdir -p dist
+          mv "$RUNNER_TEMP/symbols/hypervolume-csi.dbg" "dist/hypervolume-csi-$VERSION-linux-amd64.dbg"
+      - name: Release build (OCI layout, SBOM, provenance)
+        id: oci
+        run: |
+          mkdir -p oci
+          docker buildx build --builder release --platform linux/amd64 -f src/HyperVolume.Csi/Dockerfile --progress plain \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" \
+            --sbom="generator=$SBOM_GENERATOR" --provenance=mode=max \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            --output "type=oci,dest=oci/hypervolume-csi.oci.tar,name=$IMAGE:$VERSION" .
+          digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image digest in the build metadata"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/layout" && tar -xf oci/hypervolume-csi.oci.tar -C "$RUNNER_TEMP/layout"
+          [[ "$(jq -r '.manifests[0].digest' "$RUNNER_TEMP/layout/index.json")" == "$digest" ]] \
+            || { echo "::error::the layout's index.json doesn't name $digest"; exit 1; }
+          tools/release-attestations.sh "$RUNNER_TEMP/layout" "$digest" dist "hypervolume-csi-$VERSION" | tee "$RUNNER_TEMP/types"
+          echo "$digest" > oci/digest.txt
+          grep '^provenance-type=' "$RUNNER_TEMP/types" | cut -d= -f2 > oci/provenance-type.txt
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Image $IMAGE:$VERSION@$digest"
+      - name: Pre-flight (local registry, ephemeral key)
+        run: |
+          digest="$(cat oci/digest.txt)"
+          docker run -d --rm --name preflight -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE"
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:5000/v2/ >/dev/null && break; sleep 1; done
+          ref="localhost:5000/odickins/hypervolume-csi"
+          oras cp --to-plain-http --from-oci-layout "$RUNNER_TEMP/layout@$digest" "$ref:$VERSION"
+          pushed="$(oras resolve --plain-http "$ref:$VERSION")"
+          [[ "$pushed" == "$digest" ]] || { echo "::error::pushed digest $pushed != built $digest"; exit 1; }
+          cd "$RUNNER_TEMP"
+          export COSIGN_PASSWORD=preflight
+          cosign generate-key-pair
+          local=(--key cosign.key --allow-insecure-registry --use-signing-config=false --tlog-upload=false)
+          cosign sign --yes "${local[@]}" "$ref@$digest"
+          cosign attest --yes "${local[@]}" --type spdxjson \
+            --predicate "$GITHUB_WORKSPACE/dist/hypervolume-csi-$VERSION.spdx.json" "$ref@$digest"
+          cosign attest --yes "${local[@]}" --type "$(cat "$GITHUB_WORKSPACE/oci/provenance-type.txt")" \
+            --predicate "$GITHUB_WORKSPACE/dist/hypervolume-csi-$VERSION.provenance.json" "$ref@$digest"
+          check=(--key cosign.pub --allow-insecure-registry --insecure-ignore-tlog)
+          cosign verify "${check[@]}" "$ref@$digest" > /dev/null
+          cosign verify-attestation "${check[@]}" --type spdxjson "$ref@$digest" > /dev/null
+          cosign verify-attestation "${check[@]}" --type "$(cat "$GITHUB_WORKSPACE/oci/provenance-type.txt")" "$ref@$digest" > /dev/null
+          rm -f cosign.key cosign.pub
+          docker rm -f preflight
+          echo "pre-flight OK: oras push keeps $digest; sign + attest + verify pass"
+      - name: Upload the OCI layout
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-image-oci
+          path: oci
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload the image's release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-image-assets
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # Every static chart check (test/chart/check-chart.sh, as in CI), then helm package with version = appVersion = the
+  # release version, so a broken chart never publishes.
+  chart:
+    name: Helm chart
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Install helm and kubeconform
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  $RUNNER_TEMP/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP" linux-amd64/helm && mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/bin/"
+          curl -sSfL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP/bin" kubeconform
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Chart checks
+        run: test/chart/check-chart.sh "$RUNNER_TEMP/chart-checks"
+      - name: helm package
+        run: |
+          mkdir -p dist
+          helm package charts/hypervolume-csi --version "$VERSION" --app-version "$VERSION" -d dist
+          helm show chart "dist/hypervolume-csi-$VERSION.tgz" | grep -E '^(version|appVersion):'
+          [[ "$(helm show chart "dist/hypervolume-csi-$VERSION.tgz" | sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')" == "$VERSION" ]]
+      - name: Upload the chart
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-chart
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # build.ps1 -Version: every test project, the agent publish and the MSI, all as the release version.
+  msi:
+    name: Agent MSI (build.ps1)
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: build.ps1
+        shell: pwsh
+        run: ./build.ps1 -Version $env:VERSION
+      # TODO(signing): no code-signing certificate exists yet, so the MSI is unsigned (SmartScreen may warn). Sign it
+      # here (e.g. Azure Trusted Signing or signtool with a certificate from a secret), before the upload: SHA256SUMS
+      # is computed from the uploaded file.
+      - name: Check the MSI
+        shell: pwsh
+        run: |
+          $msi = "artifacts/msi/HyperVolume.Agent-$env:VERSION.msi"
+          if (-not (Test-Path $msi)) { throw "$msi was not built." }
+          Get-Item $msi | Format-List Name, Length
+      - name: Upload the MSI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-msi
+          path: artifacts/msi/HyperVolume.Agent-${{ needs.version.outputs.version }}.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  # The rendered manifest for kubectl users (the packaged chart's defaults + the namespace, the image pinned by
+  # digest), SHA256SUMS of every asset, and the release notes.
+  assemble:
+    name: Rendered manifest, SHA256SUMS, notes
+    needs: [version, image, chart, msi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - name: Install helm and kubeconform
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  $RUNNER_TEMP/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP" linux-amd64/helm && mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/bin/"
+          curl -sSfL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP/bin" kubeconform
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-image-assets
+          path: out/assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-chart
+          path: out/assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-msi
+          path: out/assets
+      - name: Render the manifest (image pinned by digest)
+        run: |
+          manifest="out/assets/hypervolume-csi-$VERSION.yaml"
+          {
+            echo "# HyperVolume CSI driver $VERSION: helm template of charts/hypervolume-csi $VERSION with its default values"
+            echo "# plus namespace.create=true, the driver image pinned by digest. Create the hypervolume-auth Secret first"
+            echo "# (docs/runbook.md, Install step 2), then: kubectl apply -f hypervolume-csi-$VERSION.yaml"
+            helm template hypervolume-csi "out/assets/hypervolume-csi-$VERSION.tgz" -n hypervolume-system \
+              --set namespace.create=true --set "image.digest=$DIGEST"
+          } > "$manifest"
+          want="$IMAGE:$VERSION@$DIGEST"
+          grep -o "image: ${IMAGE}[^ ]*" "$manifest" | sort | uniq -c
+          if grep "image: $IMAGE" "$manifest" | grep -vqF "image: $want"; then
+            echo "::error::a driver image in $manifest isn't $want"; exit 1
+          fi
+          grep -qF "image: $want" "$manifest" || { echo "::error::$want isn't in $manifest"; exit 1; }
+          for version in 1.35.0 1.37.0; do
+            kubeconform -strict -summary -kubernetes-version "$version" "$manifest"
+          done
+      - name: SHA256SUMS
+        run: |
+          cd out/assets
+          ls -la
+          for file in "HyperVolume.Agent-$VERSION.msi" "hypervolume-csi-$VERSION.tgz" "hypervolume-csi-$VERSION.yaml" \
+              "hypervolume-csi-$VERSION-linux-amd64.dbg" "hypervolume-csi-$VERSION.spdx.json" "hypervolume-csi-$VERSION.provenance.json"; do
+            [[ -s "$file" ]] || { echo "::error::$file is missing"; exit 1; }
+          done
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Release notes
+        run: |
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          identity="$repo_url/.github/workflows/release.yml@refs/tags/v$VERSION"
+          identity_regexp="^${repo_url//./\\.}/\\.github/workflows/release\\.yml@refs/tags/v.*\$"
+          issuer="https://token.actions.githubusercontent.com"
+          docs="$repo_url/blob/v$VERSION/docs"
+          tick='`' fence='```'
+          {
+            echo "## Install"
+            echo
+            if [[ "$PRERELEASE" == true ]]; then
+              echo "**Pre-release.** The agent MSI's ProductVersion is ${VERSION%%-*} (MSI versions are numeric): uninstall this"
+              echo "MSI before installing a later build of the same version."
+              echo
+            fi
+            echo "**Hyper-V hosts:** ${tick}HyperVolume.Agent-$VERSION.msi${tick} on every host ([integration guide]($docs/integration-guide.html),"
+            echo "[runbook]($docs/runbook.md) §1). The MSI is **not code-signed** yet, so SmartScreen may warn: check it against"
+            echo "${tick}SHA256SUMS${tick} instead."
+            echo
+            echo "**Kubernetes** 1.35 or later, node VMs **linux/amd64 only** (the image has no other platform). Create the"
+            echo "namespace and the ${tick}hypervolume-auth${tick} Secret first ([runbook]($docs/runbook.md) §1 step 2), then:"
+            echo
+            echo "${fence}bash"
+            echo "helm install hypervolume-csi oci://$CHART_REPO/hypervolume-csi --version $VERSION -n hypervolume-system"
+            echo "# a kubelet root other than /var/lib/kubelet: add --set kubeletDir=<dir>"
+            echo "$fence"
+            echo
+            echo "Or without Helm: ${tick}kubectl apply -f hypervolume-csi-$VERSION.yaml${tick} (attached: the chart's defaults, image pinned by digest)."
+            echo
+            echo "Driver image: ${tick}$IMAGE:$VERSION@$DIGEST${tick}"
+            echo
+            echo "## Verify"
+            echo
+            echo "The image and the chart are signed keylessly (Sigstore, GitHub OIDC) by this repository's release workflow:"
+            echo
+            echo "${fence}bash"
+            echo "cosign verify $IMAGE@$DIGEST \\"
+            echo "  --certificate-identity $identity \\"
+            echo "  --certificate-oidc-issuer $issuer"
+            echo "cosign verify-attestation --type spdxjson $IMAGE@$DIGEST \\"
+            echo "  --certificate-identity $identity --certificate-oidc-issuer $issuer"
+            echo "cosign verify $CHART_REPO/hypervolume-csi:$VERSION \\"
+            echo "  --certificate-identity $identity --certificate-oidc-issuer $issuer"
+            echo "sha256sum -c --ignore-missing SHA256SUMS"
+            echo "cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \\"
+            echo "  --certificate-identity $identity --certificate-oidc-issuer $issuer"
+            echo "$fence"
+            echo
+            echo "For any release: ${tick}--certificate-identity-regexp '$identity_regexp'${tick}. The image also carries"
+            echo "buildx's SBOM and SLSA provenance (attested with cosign too); both are attached as"
+            echo "${tick}hypervolume-csi-$VERSION.spdx.json${tick} and ${tick}hypervolume-csi-$VERSION.provenance.json${tick}."
+            echo "${tick}hypervolume-csi-$VERSION-linux-amd64.dbg${tick}: the driver's symbols, for symbolising a Native AOT stack trace."
+            echo "How releases are made: [docs/releasing.md]($docs/releasing.md)."
+          } > out/release-notes.md
+          cat out/release-notes.md
+      - name: Upload the release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: out
+          if-no-files-found: error
+          retention-days: 7
