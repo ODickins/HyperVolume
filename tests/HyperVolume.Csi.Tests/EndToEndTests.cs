@@ -68,15 +68,22 @@ public sealed class EndToEndTests : IDisposable
         await AssertUnimplemented(node.NodeExpandVolumeAsync(new NodeExpandVolumeRequest { VolumeId = "s/v", VolumePath = "/v" }).ResponseAsync);
         await AssertUnimplemented(node.NodeGetInfoAsync(new NodeGetInfoRequest()).ResponseAsync);
         await AssertUnimplemented(controller.CreateVolumeAsync(new CreateVolumeRequest { Name = "pvc-a" }).ResponseAsync);
+        await AssertUnimplemented(controller.DeleteVolumeAsync(new DeleteVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
+        await AssertUnimplemented(controller.ValidateVolumeCapabilitiesAsync(new ValidateVolumeCapabilitiesRequest { VolumeId = "s/v" }).ResponseAsync);
         await AssertUnimplemented(controller.ControllerExpandVolumeAsync(new ControllerExpandVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
     }
 
     [LinuxFact]
-    public async Task NodeMode_ControllerRpcsOfStage7_AreUnimplementedForNow()
+    public async Task NodeMode_ControllerRpcsNotAdvertised_AreUnimplemented()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "node");
+        var controller = new Controller.ControllerClient(driver.Channel);
 
-        await AssertUnimplemented(new Controller.ControllerClient(driver.Channel).DeleteVolumeAsync(new DeleteVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
+        await AssertUnimplemented(controller.ControllerPublishVolumeAsync(new ControllerPublishVolumeRequest { VolumeId = "s/v", NodeId = "n" }).ResponseAsync);
+        await AssertUnimplemented(controller.ListVolumesAsync(new ListVolumesRequest()).ResponseAsync);
+        await AssertUnimplemented(controller.GetCapacityAsync(new GetCapacityRequest()).ResponseAsync);
+        await AssertUnimplemented(controller.ControllerExpandVolumeAsync(new ControllerExpandVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
+        await AssertUnimplemented(controller.CreateSnapshotAsync(new CreateSnapshotRequest { Name = "s", SourceVolumeId = "s/v" }).ResponseAsync);
     }
 
     [LinuxTheory]

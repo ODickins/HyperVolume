@@ -51,5 +51,37 @@ public sealed class ControllerService(VolumeProvisioner provisioner) : Controlle
         }
     }
 
+    public override async Task<DeleteVolumeResponse> DeleteVolume(DeleteVolumeRequest request, ServerCallContext context)
+    {
+        var status = await provisioner.DeleteAsync(request.VolumeId, context.CancellationToken).ConfigureAwait(false);
+        return status.IsOk ? new DeleteVolumeResponse() : throw Failed(status);
+    }
+
+    public override async Task<ValidateVolumeCapabilitiesResponse> ValidateVolumeCapabilities(ValidateVolumeCapabilitiesRequest request, ServerCallContext context)
+    {
+        var validate = new ValidateRequest(
+            request.VolumeId,
+            [.. request.VolumeCapabilities],
+            [.. request.Parameters.Keys],
+            [.. request.VolumeContext.Keys],
+            [.. request.MutableParameters.Keys]);
+        switch ((await provisioner.ValidateAsync(validate, context.CancellationToken).ConfigureAwait(false)).Value)
+        {
+            case ValidationConfirmed:
+                // CSI: echo what was validated, so the CO can spot fields an older plugin didn't understand. Every
+                // accepted parameter is echoed; volume_context and mutable_parameters are empty (anything else isn't confirmed).
+                var confirmed = new ValidateVolumeCapabilitiesResponse.Types.Confirmed();
+                confirmed.VolumeCapabilities.AddRange(request.VolumeCapabilities);
+                confirmed.Parameters.Add(request.Parameters);
+                return new ValidateVolumeCapabilitiesResponse { Confirmed = confirmed };
+            case ValidationNotConfirmed notConfirmed:
+                return new ValidateVolumeCapabilitiesResponse { Message = notConfirmed.Message };
+            case CsiStatus status:
+                throw Failed(status);
+            default:
+                throw new InvalidOperationException();
+        }
+    }
+
     private static RpcException Failed(CsiStatus status) => new(new Status(status.Code, status.Message));
 }

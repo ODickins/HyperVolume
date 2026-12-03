@@ -26,6 +26,17 @@ public sealed record ProvisionedVolume(string VolumeId, long CapacityBytes, stri
 
 public union CreateVolumeResult(ProvisionedVolume, CsiStatus);
 
+/// <summary>A ValidateVolumeCapabilities request, split out of the protobuf message (<c>secrets</c> never copied).</summary>
+public sealed record ValidateRequest(
+    string VolumeId,
+    IReadOnlyCollection<VolumeCapability> Capabilities,
+    IReadOnlyCollection<string> ParameterKeys,
+    IReadOnlyCollection<string> VolumeContextKeys,
+    IReadOnlyCollection<string> MutableParameterKeys);
+
+/// <summary>The volume exists: whether everything asked for is supported (CSI: an OK answer either way).</summary>
+public union ValidateVolumeResult(ValidationConfirmed, ValidationNotConfirmed, CsiStatus);
+
 /// <summary>
 /// The Controller service in node mode (distributed provisioning, design §1, §5, §6): external-provisioner
 /// <c>--node-deployment</c> on each node calls CreateVolume on the node the pod was scheduled to, and DeleteVolume on
@@ -121,6 +132,87 @@ public sealed class VolumeProvisioner(IAgentClient agent, AgentHandshakeCache ha
         logger.LogInformation(
             "CreateVolume {Name}: {Outcome}, {Size} bytes on storage {StorageId}", name, created ? "created" : "already existed", volume.SizeBytes, storageId);
         return new ProvisionedVolume(VolumeIds.Format(storageId, name), volume.SizeBytes, storageId, created);
+    }
+
+    /// <summary>
+    /// DeleteVolume (design §5): cheap, no handshake. Empty ID → <c>InvalidArgument</c>; malformed → OK (this driver
+    /// never issued it); else agent <c>deleteVolume(name, expectedStorageId = the ID's storage)</c>: <c>deleted</c>
+    /// true or false → OK; errors through <see cref="ErrorMapping"/> (<c>storageIdMismatch</c> and <c>volumeInUse</c> →
+    /// <c>FailedPrecondition</c>, never OK; <c>notReady</c> → <c>Unavailable</c>). With <c>--node-deployment</c> every
+    /// node of the segment calls this for the same PV, possibly at once: the agent serialises deletes per volume
+    /// (<c>VolumeLocks</c>) and answers the losers <c>deleted:false</c>, so no CSI-side lock is needed.
+    /// </summary>
+    public async Task<CsiStatus> DeleteAsync(string volumeId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(volumeId))
+        {
+            return Invalid("volume_id is missing");
+        }
+
+        if (VolumeIds.Parse(volumeId).Value is not ParsedVolumeId id)
+        {
+            logger.LogInformation("DeleteVolume {VolumeId}: not a volume ID this driver issues; nothing to delete", volumeId);
+            return CsiStatus.Ok;
+        }
+
+        var result = await agent.DeleteVolumeAsync(id.Name, id.StorageId, cancellationToken).ConfigureAwait(false);
+        if (!ErrorMapping.TryGetReply(result, out var deleted, out var failure))
+        {
+            var status = ErrorMapping.Map(CsiRpc.DeleteVolume, failure);
+            if (!status.IsOk)
+            {
+                logger.LogWarning("DeleteVolume {VolumeId} failed: {Code} {Message}", volumeId, status.Code, status.Message);
+            }
+
+            return status;
+        }
+
+        logger.LogInformation("DeleteVolume {VolumeId}: {Outcome}", volumeId, deleted.Deleted ? "deleted" : "already gone");
+        return CsiStatus.Ok;
+    }
+
+    /// <summary>
+    /// ValidateVolumeCapabilities (design §5): empty ID or no capabilities → <c>InvalidArgument</c>; malformed ID →
+    /// <c>NotFound</c>; agent <c>getVolume(name, expectedStorageId)</c> (errors through <see cref="ErrorMapping"/>:
+    /// <c>notFound</c> → <c>NotFound</c>, <c>storageIdMismatch</c> → <c>FailedPrecondition</c>); then
+    /// <see cref="ControllerRules.Validate"/>: confirmed, or not confirmed with a message (OK, per the CSI spec).
+    /// </summary>
+    public async Task<ValidateVolumeResult> ValidateAsync(ValidateRequest request, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(request.VolumeId))
+        {
+            return Invalid("volume_id is missing");
+        }
+
+        if (request.Capabilities.Count == 0)
+        {
+            return Invalid("volume_capabilities are missing");
+        }
+
+        ParsedVolumeId id;
+        switch (VolumeIds.Parse(request.VolumeId).Value)
+        {
+            case ParsedVolumeId parsed:
+                id = parsed;
+                break;
+            case MalformedVolumeId malformed:
+                return new CsiStatus(StatusCode.NotFound, $"volume {request.VolumeId} isn't a volume this driver could have created: {malformed.Reason}");
+            default:
+                throw new InvalidOperationException("A volume ID parse with no value.");
+        }
+
+        var result = await agent.GetVolumeAsync(id.Name, id.StorageId, cancellationToken).ConfigureAwait(false);
+        if (!ErrorMapping.TryGetReply(result, out _, out var failure))
+        {
+            return ErrorMapping.Map(CsiRpc.ValidateVolumeCapabilities, failure);
+        }
+
+        return ControllerRules.Validate(request.Capabilities, request.ParameterKeys, request.VolumeContextKeys, request.MutableParameterKeys).Value switch
+        {
+            ValidationConfirmed confirmed => confirmed,
+            ValidationNotConfirmed notConfirmed => notConfirmed,
+            _ => throw new InvalidOperationException("A validation decision with no value."),
+        };
     }
 
     private static CsiStatus Invalid(string message) => new(StatusCode.InvalidArgument, message);
