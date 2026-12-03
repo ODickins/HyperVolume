@@ -96,7 +96,7 @@ unless stated, and end with the pod Running and the data intact, or cleanly dele
 - [ ] **Checkpoint between NodeStage attempts.** Make the first NodeStage fail retryably (e.g. stop the agent on the
   node's host: `Stop-Service HyperVolumeAgent`), create the pod, then take a checkpoint of the node VM
   (`Set-VM <vm> -CheckpointType Standard; Checkpoint-VM <vm>`), start the agent. Expected: NodeStage refuses with a
-  checkpoint error (`inCheckpointChain` / `vmHasCheckpoints` → `FailedPrecondition`) and **never** detaches or touches
+  checkpoint error (`inCheckpointChain` / `vmHasCheckpoints` → `Aborted`, design §11: a refused attach is never final) and **never** detaches or touches
   the `.avhdx`; the driver and agent warn about checkpoints. Clean up: delete the checkpoint (merge) with
   `Remove-VMCheckpoint`, `Set-VM <vm> -CheckpointType Disabled`; the pod then runs.
 - [ ] **Driver killed between `device/delete` and `detachVolume`.** On a node with the pod Running, delete the pod
@@ -182,7 +182,9 @@ The Stage 11 exit: the chart installs from a locally built image and passes this
 | §4 delete PVC removes VHDX | pass | PV gone; `_default` empty on the host |
 | §5 kubelet restart mid-stage | pass | `systemctl restart k3s` during stage: pod Running, data intact, one staging + one pod mount |
 | §5 driver killed between `device/delete` and `detachVolume` | pass | manual variant (driver stopped, guest teardown by hand): retry rescanned LUN 2, removed the device, detached; agent shows not attached, lease released |
-| §5 VM Off / checkpoint / interrupted mkfs | not run | need host actions |
+| §5 agent stopped | pass | guest connect gives `ETIMEDOUT` (errno 110), not refused; NodeStage `Unavailable` before any attach, back-off; `/readyz` 503; recovers when the agent is back |
+| §5 checkpoint between NodeStage attempts | pass | agent stopped → Checkpoint-VM (Standard) → agent started: NodeStage `Aborted` `vmHasCheckpoints`, nothing attached; two `CheckpointWarning` Node events (`hasCheckpoints`, `checkpointsEnabled` with the `Set-VM` fix) and handshake warnings; after `Remove-VMCheckpoint` + `-CheckpointType Disabled` the pod ran within ~60 s, data intact, warnings cleared |
+| §5 VM Off / interrupted mkfs | not run | need host actions |
 | §6 sysfs layout + disk identity | pass | real capture committed; identity = VPD 0x83 T10 `MSFT` + GUID mixed-endian; NAA/wwid carry 12 of 16 bytes |
 | §6 `O_EXCL` busy check | pass | `OSError: [Errno 16] Device or resource busy` while staged |
 | §6 RWOP | pass | second pod refused by the scheduler (`ReadWriteOncePod … already in-use`); publish path under `/var/lib/kubelet/pods/<uid>/volumes/kubernetes.io~csi/<pv>/mount` |
