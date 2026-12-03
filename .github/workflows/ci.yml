@@ -95,6 +95,37 @@ jobs:
             artifacts/sanity
           if-no-files-found: ignore
 
+  # The plain-YAML deploy (deploy/kubernetes): every file and the kustomize output, strict, against the oldest
+  # supported Kubernetes minor and the latest (docs/requirements.md). kubectl is preinstalled on the runner.
+  manifests:
+    name: Kubernetes manifests (kubeconform)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install kubeconform
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP/bin" kubeconform
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Render with kustomize
+        run: |
+          mkdir -p artifacts/manifests
+          kubectl kustomize deploy/kubernetes > artifacts/manifests/hypervolume-csi.yaml
+          grep -n 'image:' artifacts/manifests/hypervolume-csi.yaml
+      - name: kubeconform (1.35 minimum, 1.37 latest)
+        run: |
+          for version in 1.35.0 1.37.0; do
+            echo "== Kubernetes $version"
+            kubeconform -strict -summary -kubernetes-version "$version" -ignore-filename-pattern kustomization.yaml \
+              deploy/kubernetes artifacts/manifests/hypervolume-csi.yaml
+          done
+
   # build.ps1 on Windows: the whole solution's tests (the Agent's included; the CSI tests skip off Linux) and the agent
   # publish. -SkipInstaller: WiX v7 refuses to build until its Open Source Maintenance Fee EULA is accepted
   # (WIX7015), which is the project owner's decision, not CI's.
