@@ -97,7 +97,10 @@ Who can read the key afterwards: anyone with `get` on Secrets in `hypervolume-sy
 `exec` there, and root on any node. Keep the namespace for the driver only.
 
 ### Step 3: install the driver
-**With Helm (recommended)**, from the repository root ([chart README](../charts/hypervolume-csi/README.md) for every value):
+**With Helm (recommended)**, from the repository root ([chart README](../charts/hypervolume-csi/README.md) for every value).
+A released chart installs straight from GHCR with its own image instead (`docs/releasing.md`):
+`helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> -n "$NS"` (k3s: the
+same; `--set kubeletDir=<dir>` only for a non-default kubelet root).
 
 ```bash
 # kubeadm

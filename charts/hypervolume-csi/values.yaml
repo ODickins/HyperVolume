@@ -29,8 +29,8 @@ namespace:
 # -- The driver image (both the node DaemonSet and the resizer Deployment). Built with ./build-csi.ps1, which tags
 # <registry>/hypervolume-csi:<Version> and :dev. Rendered as <registry>/<repository>:<tag>[@<digest>].
 image:
-  # -- Registry and namespace (no trailing slash). Until the release pipeline (Stage 12) publishes images, nothing is
-  # on ghcr.io/odickins: set your own registry, or import the image on every node.
+  # -- Registry and namespace (no trailing slash). Releases publish the image here (docs/releasing.md: tag = the
+  # chart's appVersion); for a build of your own, set your registry or import the image on every node.
   registry: ghcr.io/odickins
   repository: hypervolume-csi
   # -- Empty = the chart's appVersion (the product Version).

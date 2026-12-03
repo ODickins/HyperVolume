@@ -14,7 +14,7 @@ Each stage is one branch and one pull request into `development`, with its own e
 **Things only you can do** (flagged where needed):
 - Capture a sysfs snapshot from a real Hyper-V Linux guest (Stage 5).
 - Run the real-host tests on Hyper-V (Stages 9, 11 and the agent "verify on a real host" list).
-- Create the GHCR package and repository secrets (Stage 12).
+- Push the first release tag and decide the GHCR packages' visibility and links (Stage 12, `docs/releasing.md`); no repository secrets are needed.
 
 Tools and versions: [`requirements.md`](requirements.md).
 
@@ -192,10 +192,15 @@ Status: done **except the real-Hyper-V items, which are pending** ([`m2-checklis
 Status: done **except the owner's `helm install` on kubeadm and k3s with the M1 checklist, which is pending** ([`m1-checklist.md`](m1-checklist.md) §7). Commits 327d418 (chart), 585fc75 (CI) and the docs commit that adds this line. Chart [`charts/hypervolume-csi`](../charts/hypervolume-csi/README.md) (version = appVersion = product `Version`, `kubeVersion >=1.35.0-0`, `values.schema.json` draft 2020-12, `values.k3s.yaml`, NOTES with the Secret steps and a guarded `lookup` warning). Decisions: **the chart is the source of truth**; `deploy/kubernetes` stays hand-written (its comments and the kustomize `images:` workflow are worth keeping) and CI fails when it differs from the chart's default render (`test/chart/check-equivalence.sh`, whitelist: Helm's labels on object metadata and `helm.sh/resource-policy: keep` on the CSIDriver/Namespace); the plain manifests now spell out the driver's default options as the chart does; no value can hold the key (`auth.*` other than `existingSecret`/`secretKey` fails the render); `namespace.create` defaults to false (the Secret has to exist first); a **PodMonitor** (no Service needed) instead of a ServiceMonitor, and the PrometheusRule with the runbook's alerts, both only when the `monitoring.coreos.com/v1` API exists; object names, selectors, security settings, `volumeBindingMode` and StorageClass parameters aren't configurable. CI `chart` job: `test/chart/check-chart.sh` (version check; `helm lint --strict` default/k3s/all-on; `helm template` + `kubeconform -strict` 1.35.0 and 1.37.0 with the datreeio CRDs catalog pinned by commit; render guards; equivalence; RBAC diff against external-provisioner v6.4.1's and external-resizer v2.3.1's upstream `rbac.yaml`: no additions, omissions must match a recorded list) and `run-resizer-startup.sh --chart` with the chart-rendered resizer arguments (leader election included). The YAML comparisons are a .NET file-based app, `test/chart/ChartCheck.cs` (YamlDotNet). `ct lint` not run (needs Python yamale/yamllint).
 
 ## Stage 12 — Publishing pipeline
+**Status (2026-12-03): workflow done, first tag pending owner.** `.github/workflows/release.yml` + `release-build.yml`
+(`docs/releasing.md`); CI's `Release dry run` job builds every artifact on each push (green). What the owner still does:
+the GHCR settings and the first tag, both in `docs/releasing.md` ("Owner: one-time GitHub settings"); signing and
+pushing can only be exercised by a real tag (a `v0.1.0-rc.1` first is suggested).
+
 **Goal:** images and the chart publish from GitHub, not your machine.
 
 - `.github/workflows/release.yml` on tag: build and push `ghcr.io/odickins/hypervolume-csi:<Version>`, cosign keyless signing (GitHub OIDC), SBOM and provenance (buildx); package and push the chart as an OCI artifact to GHCR; attach rendered manifests to the GitHub release.
-- **You:** make the GHCR package public (or configure pull secrets) and allow Actions to write packages.
+- **You:** make the GHCR package public (or configure pull secrets) and allow Actions to write packages. (Writing packages needs no setting: the publish jobs request `packages: write` themselves.)
 
 **Exit:** a test tag produces a signed image and a chart installable with `helm install oci://ghcr.io/odickins/charts/hypervolume-csi`.
 

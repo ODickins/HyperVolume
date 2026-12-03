@@ -19,6 +19,9 @@ Everything we write is C#. Go, Helm and the other CLIs below are **tools only**:
 | Go | 1.27.x | only to build `csi-sanity` and the Kubernetes `e2e.test` runner | optional | needed to run sanity locally |
 | csi-sanity | **v5.6.0** (`kubernetes-csi/csi-test`, no published binaries: built with `go install`) | CSI conformance tests (Stage 8: `test/sanity/run-sanity-in-container.sh`, or `run-sanity.sh` as root) | not runnable on Windows (use WSL 2 or CI) | optional locally; runs in CI (built there with `actions/setup-go`) |
 | grpcurl | v1.9.4 | poking the CSI socket by hand while debugging | optional | optional |
+| cosign | **v3.1.5** (what the release workflow signs with) | verifying release signatures and attestations (`docs/releasing.md`); CI installs it with `sigstore/cosign-installer` | optional | optional |
+| oras | v1.3.6 | pushing the image's OCI layout with its digest preserved (`release-build.yml` pre-flight, `release.yml`; sha256-pinned there). Only to repeat the pre-flight locally | optional | optional |
+| actionlint (+ shellcheck) | v1.7.12 (shellcheck v0.11.0 locally; CI uses the runner's) | linting `.github/workflows/*.yml` (CI's `actionlint` job, sha256-pinned) | optional | optional |
 
 ## Windows (PowerShell)
 Run in an elevated PowerShell where noted. `winget` package IDs are given where they exist. If an ID isn't found on your machine, use the fallback link.
@@ -88,6 +91,16 @@ tar -xzf grpcurl_1.9.4_linux_x86_64.tar.gz grpcurl && mv grpcurl ~/.local/bin/
 
 # csi-sanity v5.6.0 (built with Go into ~/.local/bin)
 GOPATH=~/.local/gopath GOBIN=~/.local/bin go install github.com/kubernetes-csi/csi-test/v5/cmd/csi-sanity@v5.6.0
+
+# Release tooling (optional: verifying releases, linting workflows). Checksums from each release's checksums file.
+gh release download v3.1.5 -R sigstore/cosign -p cosign-linux-amd64 -p cosign_checksums.txt
+grep ' cosign-linux-amd64$' cosign_checksums.txt | sha256sum -c - && install -m755 cosign-linux-amd64 ~/.local/bin/cosign
+curl -sSLO https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz" | sha256sum -c -
+tar -xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint && mv actionlint ~/.local/bin/
+#   shellcheck (actionlint runs it on run: scripts): v0.11.0 publishes no checksums; the tarball used here was
+#   shellcheck-v0.11.0.linux.x86_64.tar.xz, sha256 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198.
+actionlint                                             # from the repo root: every workflow
 
 # PowerShell 7 for build.ps1 (snap or packages.microsoft.com)
 sudo snap install powershell --classic

@@ -64,8 +64,10 @@ images:
     newTag: 0.1.0                                           # or dev, or a digest with `digest: sha256:…`
 ```
 
-Build it with `./build-csi.ps1 [-Registry <registry/namespace>] [-Push]` (requirements: Docker with buildx). Until
-the publishing pipeline exists (Stage 12) nothing is on GHCR: push to a registry your nodes can pull from, or import
+Build it with `./build-csi.ps1 [-Registry <registry/namespace>] [-Push]` (requirements: Docker with buildx). Releases
+publish the image to GHCR (`docs/releasing.md`), and each GitHub release attaches `hypervolume-csi-<version>.yaml`, this
+same set of objects rendered from the chart with the image pinned by digest (`kubectl apply -f` it). For a build of
+your own, push to a registry your nodes can pull from, or import
 the image on every node (`docker save ghcr.io/odickins/hypervolume-csi:0.1.0 | ssh <node> sudo ctr -n k8s.io images import -`;
 on k3s `sudo k3s ctr images import -`).
 

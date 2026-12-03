@@ -16,8 +16,10 @@ operations: [`docs/runbook.md`](../../docs/runbook.md).
 Prerequisites (runbook §1): the agent installed on every Hyper-V host, the node VMs with checkpoints disabled, and the
 pool key from `auth show-key`.
 
-**1. Build and push the driver image** (Windows PowerShell 7 with Docker Desktop in Linux-containers mode, or pwsh on
-Linux). Until the release pipeline exists nothing is published, so push to a registry your nodes can pull from:
+**1. The driver image.** A release publishes it with this chart (`ghcr.io/odickins/hypervolume-csi:<version>`, the
+chart's default; linux/amd64 only; `docs/releasing.md`): installing a released chart from GHCR (step 3), skip this
+step. For a build of your own (Windows PowerShell 7 with Docker Desktop in Linux-containers mode, or pwsh on Linux),
+push to a registry your nodes can pull from:
 
 ```powershell
 docker login registry.example.com
@@ -50,7 +52,15 @@ kubectl create secret generic hypervolume-auth -n hypervolume-system --from-file
 Remove-Item .\authKey
 ```
 
-**3. Install the chart** (from the repository root; the same command in bash and PowerShell):
+**3. Install the chart.** A released chart, from GHCR (its image is the release's; verify signatures with cosign,
+`docs/releasing.md`):
+
+```bash
+helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> -n hypervolume-system --create-namespace
+# k3s with a kubelet root other than /var/lib/kubelet: add --set kubeletDir=<dir> (values.k3s.yaml explains)
+```
+
+Or from a checkout of the repository (with your own image; the same command in bash and PowerShell):
 
 ```bash
 # kubeadm
