@@ -2,6 +2,7 @@ using System.Collections;
 using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Configuration;
 using HyperVolume.Csi.Devices;
+using HyperVolume.Csi.Provisioning;
 using HyperVolume.Csi.Services;
 using HyperVolume.Csi.Staging;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -43,6 +44,7 @@ public static class CsiApp
             builder.Services.AddAgentClient(options);
             builder.Services.AddDeviceLayer(options);
             builder.Services.AddNodeStaging(options);
+            builder.Services.AddVolumeProvisioning(options);
         }
 
         configureServices?.Invoke(builder.Services);
