@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using driver::HyperVolume.Csi.Agent;
 using driver::HyperVolume.Csi.Devices;
 using driver::HyperVolume.Csi.Hosting;
+using driver::HyperVolume.Csi.Provisioning;
 using driver::HyperVolume.Csi.Rules;
 using driver::HyperVolume.Csi.Staging;
 using HyperVolume.Csi.FakeAgent;
@@ -75,7 +76,7 @@ public sealed class LoopLocator(FakeAgentModel model, Guid vmId) : IBlockDeviceL
 }
 
 /// <summary>
-/// NodeStage → NodePublish → NodeUnpublish → NodeUnstage with the real inspector (O_EXCL, BLKGETSIZE64, O_DIRECT,
+/// CreateVolume → NodeStage → NodePublish → NodeUnpublish → NodeUnstage → DeleteVolume with the real inspector (O_EXCL, BLKGETSIZE64, O_DIRECT,
 /// blkid, wipefs), the real mkfs.xfs, mount, bind, ro remount and umount, the real flock, and the fake agent, on a loop
 /// device standing in for the hot-added disk. Needs root: <c>tools/run-root-tests.sh</c>.
 /// </summary>
@@ -91,8 +92,9 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
     private NodeUnstager _unstager = null!;
     private NodePublisher _publisher = null!;
     private Mounter _mounter = null!;
+    private VolumeProvisioner _provisioner = null!;
 
-    public Task InitializeAsync()
+    public async Task InitializeAsync()
     {
         _agent = AgentHarness.Start();
         _locator = new LoopLocator(_agent.Model, VmA);
@@ -108,7 +110,9 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
             StageTimings.Default, TimeProvider.System, NullLogger<NodeStager>.Instance);
         _unstager = new NodeUnstager(_agent.Client, _locator, inspector, _mounter, teardown, operations, TimeProvider.System, NullLogger<NodeUnstager>.Instance);
         _publisher = new NodePublisher(_mounter, NullLogger<NodePublisher>.Instance);
-        return Task.CompletedTask;
+        var cache = new AgentHandshakeCache();
+        cache.Record(await _agent.Client.HandshakeAsync(), DateTimeOffset.UtcNow);
+        _provisioner = new VolumeProvisioner(_agent.Client, cache, NullLogger<VolumeProvisioner>.Instance);
     }
 
     public async Task DisposeAsync()
@@ -125,14 +129,18 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
     }
 
     [RequiresRootFact]
-    public async Task Stage_Publish_Unpublish_Unstage_OnARealLoopDevice()
+    public async Task Create_Stage_Publish_Unpublish_Unstage_Delete_OnARealLoopDevice()
     {
-        _agent.Model.AddVolume(PoolName, "pvc-root", 512L * 1024 * 1024);
-        var volumeId = $"{_agent.Model.StorageId:D}/pvc-root";
+        var capability = NodePublisherTests.Capability(flags: "noatime");
+
+        // Create (fake agent): 512 MiB, the ID the node RPCs use.
+        var created = Assert.IsType<ProvisionedVolume>((await _provisioner.CreateAsync(
+            new CreateRequest("pvc-root", 512L * 1024 * 1024, 0, [capability], [], [], false, null), CancellationToken.None)).Value);
+        var volumeId = created.VolumeId;
+        Assert.Equal($"{_agent.Model.StorageId:D}/pvc-root", volumeId);
         var staging = Directory.CreateDirectory(_folder.File("staging")).FullName;
         var target = _folder.File("pods/uid/mount");
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        var capability = NodePublisherTests.Capability(flags: "noatime");
 
         // Stage: attach (fake agent), loop device found, blank → mkfs.xfs, mounted with noatime.
         Assert.Equal(CsiStatus.Ok, await _stager.StageAsync(new StageRequest(volumeId, staging, capability), CancellationToken.None));
@@ -162,8 +170,17 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
         Assert.Equal(CsiStatus.Ok, await _unstager.UnstageAsync(volumeId, staging, CancellationToken.None));
         Assert.IsType<NotAMountPoint>((await _mounter.IsMountPointAsync(staging, CancellationToken.None)).Value);
         Assert.Null(_agent.Model.Volume(PoolName, "pvc-root")!.AttachedTo);
-        Assert.DoesNotContain(loop.BackingFile, Tool.Run("losetup", "--list", "--noheadings", "--output", "BACK-FILE"), StringComparison.Ordinal);
+        // losetup --detach of a device something (udev's probe) still has open only sets autoclear; the kernel lets go on
+        // the last close, so give it a moment.
+        await Eventually(
+            () => !Tool.Run("losetup", "--list", "--noheadings", "--output", "BACK-FILE").Contains(loop.BackingFile, StringComparison.Ordinal),
+            "the loop device to be detached");
         Assert.Single(_agent.Received(DetachVolumeRequest.TypeName));
+
+        // Delete: the VHDX is gone; again → OK.
+        Assert.Equal(CsiStatus.Ok, await _provisioner.DeleteAsync(volumeId, CancellationToken.None));
+        Assert.Null(_agent.Model.Volume(PoolName, "pvc-root"));
+        Assert.Equal(CsiStatus.Ok, await _provisioner.DeleteAsync(volumeId, CancellationToken.None));
     }
 
     [RequiresRootFact]
