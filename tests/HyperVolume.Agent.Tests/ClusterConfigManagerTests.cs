@@ -173,14 +173,17 @@ public sealed class ClusterConfigManagerTests : IDisposable
         var expected = ClusterSettingsLoader.HashOf(File.ReadAllBytes(SharedPath));
         using var agent = NewAgent();
         var held = new FileStream(SharedPath, FileMode.Open, FileAccess.Read, FileShare.None);
-        var release = Task.Run(async () =>
+        // A dedicated thread, not a thread-pool task: on a busy CI runner the pool can be slow to run a continuation,
+        // which would hold the file longer than the retry window (seen on Windows CI).
+        var release = new Thread(() =>
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(150));
-            await held.DisposeAsync();
-        });
+            Thread.Sleep(TimeSpan.FromMilliseconds(150));
+            held.Dispose();
+        }) { IsBackground = true };
+        release.Start();
 
         await agent.StartAsync();
-        await release;
+        release.Join();
 
         Assert.Equal(expected, agent.Manager.Current.Hash);
         Assert.Equal(ClusterConfigSource.Shared, agent.Manager.Current.Source);
