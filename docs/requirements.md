@@ -12,7 +12,7 @@ Everything we write is C#. Go, Helm and the other CLIs below are **tools only**:
 | Git | any recent | source control | required | required |
 | GitHub CLI (`gh`) | any recent | PRs and releases | optional | optional |
 | WiX Toolset SDK | 7.0.1 (`global.json` `msbuild-sdks`) | the agent MSI | restored automatically by the build; no install. WiX v7 refuses to build until its Open Source Maintenance Fee EULA is accepted (`WIX7015`, https://wixtoolset.org/osmf/), so CI builds without the MSI (`build.ps1 -SkipInstaller`) | n/a (MSI builds on Windows only) |
-| Docker (with buildx) | 29.x engine, buildx 0.39 | root-only device tests (`tools/run-root-tests.sh`, Stage 5 onwards), CSI container image (`build-csi.ps1`, Stage 9 onwards) | Docker Desktop, Linux containers mode (WSL 2) | Docker Engine |
+| Docker (with buildx) | 29.x engine, buildx 0.39 | root-only device tests (`tools/run-root-tests.sh`, Stage 5 onwards), CSI container image (`build-csi.ps1`, Stage 9 onwards), the external-resizer startup check (`test/resizer/run-resizer-startup.sh`, Stage 10; pulls the pinned csi-resizer image) | Docker Desktop, Linux containers mode (WSL 2) | Docker Engine |
 | Helm | **v4.3.2** | Helm chart (Stage 11 onwards) | required to deploy | required to deploy |
 | kubectl | match your cluster's minor version | deploying and testing on a cluster | required to deploy | required to deploy |
 | kubeconform | v0.8.0 | validating `deploy/kubernetes` (CI `manifests` job, Stage 9) and the rendered chart (Stage 11) | optional | optional |
@@ -122,7 +122,7 @@ bash capture-sysfs.sh            # writes ./hypervolume-sysfs-capture.tar.gz
 | `csi-provisioner` | v6.4.1 | `sha256:9e76a2c599ffd7a66f08feeb62ddec61e3545eaa442f8f8f6a495569c0b06829` | needs Kubernetes ≥ 1.34 (storage/v1 VolumeAttributesClass); has `--snapshot-orphan-sweep-interval` (set to 0) |
 | `csi-node-driver-registrar` | v2.18.1 | `sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5` | |
 | `livenessprobe` | v2.20.1 | `sha256:d06ac4f9242654f278d9c8a4e343b0516542bfc614218d469959c6428765e97f` | `--http-endpoint` (`--health-port` is deprecated) |
-| `csi-resizer` | v2.3.1 | `sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc` | Stage 10 (resizer Deployment) |
+| `csi-resizer` | v2.3.1 | `sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc` | Stage 10 (`deploy/kubernetes/deployment-resizer.yaml`; flags checked against `--help`: `--csi-address`, `--leader-election`, `--timeout`, `--handle-volume-inuse-error`, `--http-endpoint`) |
 
 - **Driver image base:** `debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e`
   (index digest; xfsprogs 6.1.0, e2fsprogs 1.47.0, util-linux 2.38.1). Build stage `mcr.microsoft.com/dotnet/sdk:11.0`

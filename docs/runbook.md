@@ -1,6 +1,6 @@
 # HyperVolume CSI runbook
 
-Procedures for installing and operating the HyperVolume CSI driver (node DaemonSet from [`deploy/kubernetes`](../deploy/kubernetes/README.md)).
+Procedures for installing and operating the HyperVolume CSI driver (node DaemonSet and resizer Deployment from [`deploy/kubernetes`](../deploy/kubernetes/README.md)).
 Host-side commands are PowerShell, run **elevated** on a Hyper-V host; cluster-side commands are bash with `kubectl`
 pointed at the cluster. Design background: [`csi-design.md`](csi-design.md) (§n references point there).
 
@@ -84,12 +84,16 @@ Who can read the key afterwards: anyone with `get` on Secrets in `hypervolume-sy
 ```bash
 kubectl apply -k deploy/kubernetes
 kubectl -n "$NS" rollout status ds/"$DS" --timeout=5m
+kubectl -n "$NS" rollout status deploy/hypervolume-csi-resizer --timeout=2m
+# optional ext4 class: kubectl apply -f deploy/kubernetes/storageclass-ext4.yaml
 ```
 
 ### Step 4: verify
 
 ```bash
-kubectl -n "$NS" get pods -o wide                       # one pod per Linux node, 4/4 Running
+kubectl -n "$NS" get pods -o wide                       # one node pod per Linux node, 4/4 Running and Ready; resizer 2/2
+kubectl get --raw "/api/v1/namespaces/$NS/pods/<node pod>:9811/proxy/readyz"   # ok (else one reason per line)
+kubectl -n "$NS" logs deploy/hypervolume-csi-resizer -c csi-resizer | grep "trivial resizer"
 kubectl get csidriver csi.hypervolume.io
 kubectl get csinode -o custom-columns='NODE:.metadata.name,DRIVERS:.spec.drivers[*].name,NODEID:.spec.drivers[*].nodeID,KEYS:.spec.drivers[*].topologyKeys'
 #   every node lists csi.hypervolume.io, NODEID = its Hyper-V VM ID, KEYS = csi.hypervolume.io/storage
@@ -107,7 +111,8 @@ The driver log (JSON lines) should show, in order: `starting in Node mode`, `Sta
 | `invalidKey` / `missingKey` | Secret missing, wrong or from another pool | redo step 2 (`--pool` must match the VMs' pool) |
 | `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `cluster.json`; the agent log names the VM and reason |
 | provisioner container restarting, log `Failed to get node info` | agent not ready within 60 s of start (e.g. a brand-new VM the agent hasn't inventoried yet) | wait; it settles once the agent's inventory includes the VM |
-| `checkpointsEnabled` / `hasCheckpoints` warnings | node VM can take checkpoints | `Set-VM -CheckpointType Disabled`; remove existing checkpoints (README "Backups and checkpoints") |
+| `checkpointsEnabled` / `hasCheckpoints` warnings (and a `CheckpointWarning` Node event) | node VM can take checkpoints | `Set-VM -CheckpointType Disabled`; remove existing checkpoints (README "Backups and checkpoints") |
+| node pod 3/4 Ready: the driver container isn't Ready | `/readyz` failing: agent not ready, self-check failed, or storage ID changed | read the reasons (`readyz` above, or the driver log); §8 |
 
 ### First PVC
 
@@ -153,7 +158,8 @@ Never delete a `.lease` file or the `.vhdx` by hand. `node.kubernetes.io/out-of-
 
 ## 3. Orphaned volume
 The driver checks every 5 minutes (first after 1 minute) for disks the agent says are attached to its VM that nothing
-uses, and logs a Warning (report only, nothing is changed):
+uses, and logs a Warning, emits an `OrphanedVolume` Node event (once per volume per 30 minutes; §8) and counts it in
+`hypervolume_csi_orphan_volumes` (report only, nothing is changed):
 
 ```bash
 kubectl -n "$NS" logs -l app.kubernetes.io/name=hypervolume-csi -c hypervolume-csi --tail=-1 --prefix | grep "but nothing uses it"
@@ -224,8 +230,9 @@ failure.
 
 ## 6. Storage ID change
 A node's storage ID changes only if its host's VHDX root changed (a different CSV, `storage regenerate-id`, a
-restored copy). The node's PVs keep the old ID in their topology and volume IDs. Effects (design §12): the driver
-stops being ready for new volumes, unpublish keeps working, **unstage of old-root volumes stays `Aborted`** (the agent's
+restored copy). The node's PVs keep the old ID in their topology and volume IDs. Effects (design §12): the driver logs
+the change, emits a `StorageIdChanged` Node event, sets `hypervolume_csi_storage_id_changed` to 1 and fails `/readyz`
+(§8); old-root volumes report `StorageIdChanged` health; it never restarts or re-registers by itself. Unpublish keeps working, **unstage of old-root volumes stays `Aborted`** (the agent's
 `expectedStorageId` check refuses the detach) and those disks stay attached.
 
 ```bash
@@ -245,11 +252,85 @@ kubectl uncordon <node>
 Don't relabel the last node of a segment while its PVs are being deleted (no node could delete them). Never
 live-migrate node VMs between hosts with different VHDX roots.
 
-## 7. Uninstall
+## 7. Expansion
+StorageClasses have `allowVolumeExpansion: true`; volumes grow **online** and never shrink. Raise the PVC's request:
+
+```bash
+kubectl patch pvc <pvc> -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'
+kubectl get pvc <pvc> -w                    # capacity shows the new size once the node has grown it
+```
+
+What happens: the resizer Deployment (external-resizer in trivial mode) raises the PV's capacity and marks the PVC
+`FileSystemResizePending`; kubelet then calls NodeExpandVolume on the node that has the volume staged: the driver asks
+its agent to grow the VHDX (`resizeVolume`, with the volume's storage ID), rescans the SCSI disk's capacity until the
+guest sees the new size (≤ 30 s), and grows the filesystem (`xfs_growfs <staging mount>` / `resize2fs <device>`).
+A volume that isn't staged anywhere grows when a pod next uses it (kubelet calls NodeExpandVolume after NodeStage).
+
+| Pod event / PVC condition | Cause | Fix |
+|---|---|---|
+| `OutOfRange`: `agent: quotaExceeded: …` or `insufficientSpace` — *"the PVC stays FileSystemResizePending and kubelet retries"* | the pool's quota or the CSV's free space (beyond the reserve) doesn't allow the increase | raise the pool's quota or free space on the CSV; kubelet retries by itself. The PV already shows the new size (trivial mode) and a PVC can't be lowered, so fix the space |
+| `FailedPrecondition`: `agent: inCheckpointChain` | a checkpoint chains the disk | merge or delete the checkpoint (README "Backups and checkpoints") |
+| `Aborted`: *"… still shows N bytes … after a capacity rescan"* | the guest didn't see the grown disk yet | retried automatically; if it persists, `echo 1 > /sys/class/block/sdX/device/rescan` on the node and check `dmesg` |
+| `FailedPrecondition`: *"every mount of the volume is read-only"* | the filesystem was remounted read-only after errors | check the node's kernel log; the volume needs repair (its health shows `FilesystemReadOnly`) |
+| `Internal`: *"growing the xfs/ext4 filesystem … failed"* | `xfs_growfs`/`resize2fs` failed | the driver log has the tool's output |
+
+## 8. Readiness, metrics and events
+**Readiness.** The node pod's driver container is Ready when `/readyz` (port 9811) answers `ok`: the agent answered the
+last handshake (inventory ready, a storage ID), the startup self-check passed, and the node's storage ID hasn't changed
+since the driver started. Otherwise it answers 503 with one reason per line (`agent: …`, `self-check: …`,
+`storage ID changed from … to …`). Liveness stays process-only: a not-ready driver is never restarted, and it keeps
+serving unpublish/unstage. A DaemonSet rollout waits for each new pod to be Ready.
+
+```bash
+kubectl get --raw "/api/v1/namespaces/$NS/pods/<node pod>:9811/proxy/readyz"
+```
+
+**Metrics** (`/metrics` on port 9811 of every driver container, node and resizer; Prometheus text format; labels are
+bounded sets only, never a volume name):
+
+| Metric | Labels | What |
+|---|---|---|
+| `hypervolume_csi_rpc_duration_seconds` (histogram) | `method`, `code` | every CSI call: method name, gRPC status |
+| `hypervolume_csi_agent_request_duration_seconds` (histogram) | `request`, `result` | every agent request: wire type; `ok`, the agent's error code, or `unauthorized`, `keyUnavailable`, `unreachable`, `connectionLost`, `badReply`, `timeout`, `handshakeRefused` |
+| `hypervolume_csi_ready`, `hypervolume_csi_agent_ready`, `hypervolume_csi_self_check_passed`, `hypervolume_csi_storage_id_changed` | | 1/0: `/readyz` and its parts (node mode) |
+| `hypervolume_csi_handshake_warnings` | `code` | warnings in the last handshake (`checkpointsEnabled`, `hasCheckpoints`, `configOutOfSync`, `storageIdMismatch`) |
+| `hypervolume_csi_orphan_volumes`, `hypervolume_csi_orphan_volumes_reported_total` | | §3 |
+| `hypervolume_csi_node_events_total` | `reason` | events emitted (below) |
+| `hypervolume_csi_scsi_free_slots`, `hypervolume_csi_volumes_attached`, `hypervolume_csi_volumes_max` | | the VM's SCSI capacity (last handshake) |
+| `hypervolume_csi_pool_quota_bytes`, `hypervolume_csi_pool_used_virtual_bytes` | | the pool's quota (absent without one) and usage |
+| `hypervolume_csi_agent_connections`, `hypervolume_csi_agent_waiting` | | the agent connection pool |
+
+Useful alerts: `hypervolume_csi_ready == 0` for 10 minutes; `hypervolume_csi_storage_id_changed == 1`;
+`hypervolume_csi_orphan_volumes > 0`; `hypervolume_csi_handshake_warnings > 0`; `hypervolume_csi_scsi_free_slots == 0`;
+a rising rate of `hypervolume_csi_agent_request_duration_seconds_count{result!="ok"}`.
+
+**Node events.** The driver emits Warning events on its own Node (namespace `default`, source `csi.hypervolume.io`),
+at most one per condition per 30 minutes; the driver log has every finding too:
+
+```bash
+kubectl get events -n default --field-selector involvedObject.kind=Node,source=csi.hypervolume.io
+```
+
+| Reason | Meaning | Runbook |
+|---|---|---|
+| `OrphanedVolume` | a volume is attached to the node but nothing uses it (one event per volume) | §3 |
+| `StorageIdChanged` | the node's storage ID changed since the driver started | §6 |
+| `CheckpointWarning` | the node VM can take, or has, checkpoints | §1 step 4 table |
+| `AgentWarning` | the agent reports another host with a different `cluster.json` or storage ID | the agent log; `config validate` / `storage show` on each host |
+| `SelfCheckFailed` | the startup self-check failed (kubelet dir, propagation, host `/dev`) | §1 step 4 table; deploy README |
+| `NoFreeScsiSlots` | the node VM has no free SCSI location: new volumes can't attach | add a SCSI controller to the VM |
+
+**Volume health.** `NodeGetVolumeHealth` (CSI v1.14, alpha) reports per volume: `Inaccessible` `DeviceMissing` or
+`FilesystemIoError`, `Degraded` `FilesystemReadOnly`, `StorageIdChanged` or `InCheckpointChain` (from local facts and
+the last handshake, never a fresh agent call). Kubernetes may not call it yet; the driver logs each condition it
+reports at Warning.
+
+## 9. Uninstall
 1. Delete every workload and PVC using `hypervolume-*` StorageClasses and wait until their PVs are gone
    (`kubectl get pv | grep csi.hypervolume.io` empty; deletes need the node plugin running).
-2. `kubectl delete -k deploy/kubernetes` (the CSIDriver goes too; delete it last if PVs remain, since kubelet needs it
-   to unmount them).
+2. `kubectl delete -k deploy/kubernetes` (the node DaemonSet, the resizer and the CSIDriver; delete the CSIDriver last if
+   PVs remain, since kubelet needs it to unmount them), and `kubectl delete -f deploy/kubernetes/storageclass-ext4.yaml`
+   if it was applied.
 3. Volumes that were `Retain`ed or left behind remain as VHDX files on the CSV (`<VHDX root>\<pool folder>\*.vhdx`);
    delete those only through the agent (`deleteVolume`) or after confirming no VM has them attached.
 4. `kubectl delete secret hypervolume-auth -n hypervolume-system` (if the namespace wasn't deleted with step 2), and on

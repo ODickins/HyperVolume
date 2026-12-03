@@ -1,0 +1,109 @@
+# M2 checklist (owner, real Hyper-V)
+
+The Stage 10 (design §15, M2) items that need a real Hyper-V host and cluster, and the fault-injection tests (design
+§14.5) that can't be scripted with the fake agent. Everything scriptable runs in CI: `Faults/RootFaultTests`
+(RequiresRoot: driver killed mid-stage and restarted, agent unavailable, wrong key then rotation, checkpoint between
+NodeStage attempts and a chain, full SCSI controller, interrupted mkfs + runbook recovery, two driver processes on one
+flock dir), the online-expansion root tests (xfs and ext4), csi-sanity, and the external-resizer startup check.
+
+Run it after the [M1 checklist](m1-checklist.md) on the same cluster (kubeadm, optionally k3s; Linux nodes as VMs on
+two or more Hyper-V hosts sharing one CSV), with the Stage 10 image and `kubectl apply -k deploy/kubernetes` (now
+including the resizer Deployment). Record each result (pass/fail, notes, log excerpts) in the Stage 10 pull request.
+The shell helpers (`NS`, `DS`, `drv`, `pvof`) and command conventions are the M1 checklist's.
+
+```bash
+NS=hypervolume-system; DS=hypervolume-csi-node
+drv() { kubectl -n "$NS" get pod -l app.kubernetes.io/name=hypervolume-csi,app.kubernetes.io/component=node --field-selector spec.nodeName="$1" -o name; }
+pvof() { kubectl get pvc "$1" -o jsonpath='{.spec.volumeName}'; }
+readyz() { kubectl get --raw "/api/v1/namespaces/$NS/pods/${1#pod/}:9811/proxy/readyz"; }
+metrics() { kubectl get --raw "/api/v1/namespaces/$NS/pods/${1#pod/}:9811/proxy/metrics"; }
+```
+
+## 1. Install
+- [ ] `kubectl -n $NS get deploy hypervolume-csi-resizer`: 1/1 ready; its `csi-resizer` log has
+  `The CSI driver supports node resize only, using trivial resizer` and a leader lease
+  (`kubectl -n $NS get lease`).
+- [ ] Every node pod is Ready (the driver's `/readyz`): `readyz $(drv <node>)` → `ok`.
+- [ ] `metrics $(drv <node>) | grep -E '^hypervolume_csi_(ready|agent_ready|self_check_passed|storage_id_changed) '`
+  → `1 1 1 0`.
+- [ ] No Node events from a healthy install:
+  `kubectl get events -n default --field-selector involvedObject.kind=Node,source=csi.hypervolume.io` → none.
+
+## 2. Expansion
+- [ ] **Online, xfs**: a pod with a 1 GiB `hypervolume-xfs` PVC writes a file; `kubectl patch pvc <pvc> -p '{"spec":{"resources":{"requests":{"storage":"3Gi"}}}}'`;
+  within a minute `kubectl get pvc <pvc>` shows 3Gi, `kubectl exec <pod> -- df -h <mount>` shows ~3 GiB, the file is
+  intact, the driver log has `Expanded volume`, and on the host `& $agent volume show --pool <pool> --name <pv>` shows
+  the new virtual size. **Verify on a real host**: the guest sees the new size after the capacity rescan
+  (`/sys/class/block/sdX/device/rescan`) within the 30 s wait (the driver log has no "still shows").
+- [ ] **Online, ext4**: the same with `kubectl apply -f deploy/kubernetes/storageclass-ext4.yaml` and a `hypervolume-ext4`
+  PVC (1 GiB → 3 GiB, then 3 GiB → 40 GiB: past the reserved-GDT range, so the kernel's online resize must use meta_bg).
+- [ ] **Offline**: scale the pod's workload to 0 (volume unstaged), raise the PVC, scale back to 1: the PVC shows
+  `FileSystemResizePending` until the pod starts, then the new size (kubelet calls NodeExpandVolume after NodeStage).
+- [ ] **Over quota**: set a pool quota just above the current usage on the host, raise a PVC past it: the pod's events
+  show `OutOfRange` with `agent: quotaExceeded: …` and *"the PVC stays FileSystemResizePending and kubelet retries"*;
+  raise the quota and the expansion completes without other action.
+- [ ] **Read-only publish**: a pod mounting the PVC `readOnly: true` (another RWO pod writes): expansion still grows
+  the filesystem (through the staging mount).
+
+## 3. Stats and health
+- [ ] `kubectl get --raw /api/v1/nodes/<node>/proxy/stats/summary | jq '.pods[].volume[]? | select(.pvcRef) | {name: .pvcRef.name, capacityBytes, usedBytes, inodes}'`
+  shows each HyperVolume PVC's bytes and inodes (kubelet's NodeGetVolumeStats).
+- [ ] **Verify**: whether kubelet calls `NodeGetVolumeHealth` (CSI v1.14 alpha; the driver's replacement for the
+  removed `VolumeCondition`) and surfaces it (feature gate `CSIVolumeHealth`): with the gate on, the next step's
+  `DeviceMissing` should appear as a pod event; record what (if anything) Kubernetes shows.
+- [ ] Device removed underneath a staged volume (node: `echo 1 > /sys/class/block/sdX/device/delete` on a test
+  volume): the driver log has `Volume … health: Inaccessible DeviceMissing` on the next health call. Recover with the
+  stuck-volume runbook (delete the pod; unstage rescans and detaches).
+
+## 4. Node events, readiness, metrics
+- [ ] **Self-check failure**: deploy with a wrong `--kubelet-dir` (an overlay, M1 §6): `readyz` lists every
+  `self-check:` problem, the pod is not Ready, a `SelfCheckFailed` event is on the Node. Revert.
+- [ ] **Checkpoint warning**: `Set-VM <node-vm> -CheckpointType Standard`: within a minute a `CheckpointWarning`
+  event (`checkpointsEnabled`, "Set-VM -CheckpointType Disabled") on the Node and
+  `hypervolume_csi_handshake_warnings{code="checkpointsEnabled"} 1`. Take a checkpoint: a second event
+  (`hasCheckpoints`). Remove the checkpoint and set `Disabled` again: the gauges return to 0.
+- [ ] **Orphan**: the M1 orphan test (pod deleted while kubelet is down after an uncertain stage) also produces an
+  `OrphanedVolume` event on the Node, once per 30 minutes.
+- [ ] **SCSI slots**: fill a node VM's SCSI controller (attach throwaway VHDXs on the host until
+  `& $agent volume show` / the handshake reports no free slot): a `NoFreeScsiSlots` event; a new pod on that node
+  gets `ResourceExhausted` (`agent: noFreeSlot`) and is rescheduled elsewhere if the scheduler can.
+- [ ] **Storage-ID change** (a test cluster only): `& $agent storage regenerate-id --confirm` on one host: that
+  node's driver logs the change, `readyz` fails with `storage ID changed from … to …`, `hypervolume_csi_storage_id_changed 1`,
+  a `StorageIdChanged` event; the driver never restarts or re-registers. Unpublish works, unstage of an old-root volume
+  stays `Aborted`. Follow runbook §6 to recover; after deleting the plugin pod `readyz` is `ok`.
+- [ ] Prometheus can scrape port 9811 of every driver pod (or `metrics $(drv <node>)`): every series name and label
+  in the runbook's "Metrics"; no volume name or ID in any label.
+
+## 5. Real-host faults (design §14.5; not scriptable without Hyper-V)
+Each with a pod writing to a 1 GiB volume (`dd` loop with `fsync`), recording what the pod, the driver log and the
+agent log show, and that the data written before the fault is intact afterwards.
+- [ ] **Live migration** of a node VM while a volume is staged and in use: I/O continues; after the move, the
+  driver's next handshake shows the same VM ID and the new host; unstage/detach later works from the new host.
+- [ ] **Live migration during attach** (NodeStage in progress: start a pod, migrate at once) and **during detach**
+  (delete the pod, migrate at once): the operation either finishes or returns `Aborted` and the retry finishes; the
+  agent never leaves the VHDX attached to two VMs; no orphan after 10 minutes.
+- [ ] **Live migration during CreateVolume** (a new PVC, migrate the node it lands on): the PV is created once;
+  retries are idempotent (`created:false`).
+- [ ] **Quick migration / Saved state** of a node VM with a staged volume: after resume the pod's I/O continues.
+- [ ] **Guest reboot** (`reboot` in the node VM): pods come back; volumes are staged again (attach answers
+  `alreadyAttached`, the mount is the same filesystem); no orphan.
+- [ ] **VM Off** (Stop-VM -TurnOff) with a StatefulSet pod on it: force-delete the pod
+  (`kubectl delete pod --force --grace-period=0`); the replacement on another node gets `volumeInUse` naming the old
+  VM until its lease lapses or the VM's disks are detached on its host (stuck-volume runbook), then stages.
+- [ ] **Host failure** (power off a Hyper-V host in a failover cluster): the node VM restarts on another host; its
+  agent there serves it (same storage ID); volumes stage again; leases from the dead host expire.
+- [ ] **Transient CSV error during attach and delete** (e.g. move the CSV's owner node, or pause the CSV, while a PVC
+  is created/deleted): NodeStage returns `Unavailable`/`Aborted` and retries; DeleteVolume returns `Unavailable` and
+  the VHDX is deleted on a later retry (never orphaned).
+- [ ] **Gen1 VM or no SCSI controller**: NodeGetInfo fails `Unavailable` with the "add a SCSI controller" message and a
+  `NoFreeScsiSlots` event.
+- [ ] **DaemonSet rollout during a stage** (`kubectl -n $NS rollout restart ds/$DS` while a large volume's mkfs runs):
+  the old pod finishes the mkfs within its grace period (or refused to start it), the new pod's NodeStage joins after
+  the flock is released; no interrupted-mkfs volume.
+- [ ] **Agent service stopped** on a host (`Stop-Service HyperVolume.Agent`) for 2 minutes: that node's `readyz`
+  fails (`agent: …`), stages fail `Unavailable`, nothing is detached; after `Start-Service` everything recovers without
+  restarting the driver.
+
+## 6. Results
+Record per item: date, Kubernetes version, kernel, host build, image digest, pass/fail, notes. Failures become issues
+or plan items before Stage 11.

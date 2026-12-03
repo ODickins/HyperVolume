@@ -175,6 +175,8 @@ Status: done **except the owner's M1 checklist, which is pending** ([`m1-checkli
 
 **Exit:** csi-sanity green with the new capabilities; fault suite run and recorded.
 
+Status: done **except the real-Hyper-V items, which are pending** ([`m2-checklist.md`](m2-checklist.md): expansion on a real guest, kubelet's use of NodeGetVolumeHealth, the events/readiness/metrics on a cluster, and the real-host faults: live/quick migration, guest reboot, VM Off, host failure, transient CSV errors, Gen1 VM, rollout during mkfs, agent stopped). Commits 027ee97 (ext4), 1f178ff (NodeExpandVolume), ecd70b6 (stats + health), c59d347 (`/readyz`, `/metrics`, storage-ID tracking), 156e5d1 (Node events), c36d8f0 (resizer Deployment, expansion-enabled StorageClasses), 216b3b8 (resizer startup check in CI), d961460 (shutdown-test fix), afe4708 (fault suite) and the docs commit that adds this line. csi-sanity: 44 specs run, 44 pass (expansion, stats and health included), no `--ginkgo.skip`. Root/fault suite (`tools/run-root-tests.sh`): 21/21. Decisions: CSI v1.14 removed `VolumeCondition`, so the condition is `NodeGetVolumeHealth` (`GET_VOLUME_HEALTH`, alpha); ext4 is made with `-b 4096`, minimum 32 MiB; `/readyz` and `/metrics` on `--http-port` (default 9811) with a BCL-only Prometheus exporter (no new packages); `storageclass-ext4.yaml` is optional (not in the kustomization); the resizer runs with `--handle-volume-inuse-error=false` but keeps the upstream RBAC; the trivial-mode check runs in Docker without a cluster (the resizer reads the capabilities before it talks to the API server).
+
 ## Stage 11 — Helm chart
 **Goal:** a chart you can `helm install` after building the image.
 
