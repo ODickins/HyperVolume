@@ -12,19 +12,16 @@ public sealed record PublishRequest(string VolumeId, string StagingPath, string 
 /// NodePublishVolume / NodeUnpublishVolume (design §5): a bind mount of the staging path onto the target, <c>ro</c> when
 /// <c>readonly</c> or the access mode is read-only, idempotent, checked afterwards in the <b>host</b> mount namespace.
 /// No per-volume lock: kubelet serialises calls per target, and publishes of one volume to two targets may overlap.
+/// <c>SINGLE_NODE_SINGLE_WRITER</c> publishes at one target under <c>&lt;kubeletDir&gt;/pods</c> at a time
+/// (<see cref="NodePublishRules"/>).
 /// </summary>
-public sealed class NodePublisher(IMounter mounter, ILogger<NodePublisher> logger)
+public sealed class NodePublisher(IMounter mounter, string kubeletDir, ILogger<NodePublisher> logger)
 {
     public async Task<CsiStatus> PublishAsync(PublishRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(request.VolumeId))
         {
             return Invalid("volume_id is missing");
-        }
-
-        if (VolumeIds.Parse(request.VolumeId).Value is MalformedVolumeId malformed)
-        {
-            return new CsiStatus(StatusCode.NotFound, $"volume {request.VolumeId} isn't a volume this driver could have created: {malformed.Reason}");
         }
 
         if (string.IsNullOrEmpty(request.StagingPath))
@@ -59,6 +56,12 @@ public sealed class NodePublisher(IMounter mounter, ILogger<NodePublisher> logge
             return refusedFlags.ToStatus();
         }
 
+        // After every InvalidArgument check (CSI: a request missing a required field is INVALID_ARGUMENT whatever its ID).
+        if (VolumeIds.Parse(request.VolumeId).Value is MalformedVolumeId malformed)
+        {
+            return new CsiStatus(StatusCode.NotFound, $"volume {request.VolumeId} isn't a volume this driver could have created: {malformed.Reason}");
+        }
+
         var readOnly = request.Readonly || capability.IsReadOnlyMode;
 
         // The staging path must be mounted (in the host's view): NodeStage first.
@@ -87,6 +90,27 @@ public sealed class NodePublisher(IMounter mounter, ILogger<NodePublisher> logge
                     $"{request.TargetPath} is already a mount point (device {existing.Top.Device}, {(IsReadOnly(existing.Top) ? "ro" : "rw")}), incompatible with this publish (device {staging.Device}, {(readOnly ? "ro" : "rw")})");
             case MountTableUnavailable unavailable:
                 return new CsiStatus(StatusCode.Unavailable, $"the host mount table can't be read: {unavailable.Reason}");
+        }
+
+        // SINGLE_NODE_SINGLE_WRITER (ReadWriteOncePod): no second target while another one has it.
+        if (capability.Mode == global::Csi.V1.VolumeCapability.Types.AccessMode.Types.Mode.SingleNodeSingleWriter && staging.Device is { } device)
+        {
+            switch ((await mounter.MountsOfAsync(device, cancellationToken).ConfigureAwait(false)).Value)
+            {
+                case DeviceMounts mounts:
+                    var targets = mounts.Entries.Select(e => e.Target); // findmnt prints canonical paths; never stat other mounts
+                    if (NodePublishRules.Check(capability.Mode, HostPaths.Resolve(request.TargetPath), HostPaths.Resolve(Path.Combine(kubeletDir, "pods")), targets).Value
+                        is PublishedElsewhere elsewhere)
+                    {
+                        return new CsiStatus(
+                            StatusCode.FailedPrecondition,
+                            $"the volume's access mode is SINGLE_NODE_SINGLE_WRITER and it is already published at {elsewhere.OtherTarget}");
+                    }
+
+                    break;
+                case MountTableUnavailable unavailable:
+                    return new CsiStatus(StatusCode.Unavailable, $"the host mount table can't be read: {unavailable.Reason}");
+            }
         }
 
         // CSI: creating target_path is the SP's job (kubelet usually has already).

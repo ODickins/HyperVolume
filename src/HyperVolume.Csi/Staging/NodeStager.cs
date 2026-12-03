@@ -54,18 +54,6 @@ public sealed class NodeStager(
             return Refuse(PreAttachFailure.MissingField, "volume_id is missing");
         }
 
-        ParsedVolumeId volume;
-        switch (VolumeIds.Parse(request.VolumeId).Value)
-        {
-            case ParsedVolumeId parsed:
-                volume = parsed;
-                break;
-            case MalformedVolumeId malformed:
-                return Refuse(PreAttachFailure.MalformedVolumeId, $"volume {request.VolumeId} isn't a volume this driver could have created: {malformed.Reason}");
-            default:
-                throw new InvalidOperationException();
-        }
-
         if (string.IsNullOrEmpty(request.StagingPath) || !Path.IsPathRooted(request.StagingPath))
         {
             return Refuse(PreAttachFailure.MissingField, "staging_target_path is missing or not absolute");
@@ -91,6 +79,19 @@ public sealed class NodeStager(
                 break;
             case MountFlagsRefused refused:
                 return Refuse(PreAttachFailure.UnsupportedCapability, refused.Reason);
+            default:
+                throw new InvalidOperationException();
+        }
+
+        // After every InvalidArgument check (CSI: a request missing a required field is INVALID_ARGUMENT whatever its ID).
+        ParsedVolumeId volume;
+        switch (VolumeIds.Parse(request.VolumeId).Value)
+        {
+            case ParsedVolumeId parsed:
+                volume = parsed;
+                break;
+            case MalformedVolumeId malformed:
+                return Refuse(PreAttachFailure.MalformedVolumeId, $"volume {request.VolumeId} isn't a volume this driver could have created: {malformed.Reason}");
             default:
                 throw new InvalidOperationException();
         }

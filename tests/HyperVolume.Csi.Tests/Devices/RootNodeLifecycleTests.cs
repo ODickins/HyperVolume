@@ -109,7 +109,7 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
             new FakeIdentityProbe(new FakeGuest(_agent.Model, VmA, new FakeMounter())), teardown, operations, DiskIdentityPolicy.Warn,
             StageTimings.Default, TimeProvider.System, NullLogger<NodeStager>.Instance);
         _unstager = new NodeUnstager(_agent.Client, _locator, inspector, _mounter, teardown, operations, TimeProvider.System, NullLogger<NodeUnstager>.Instance);
-        _publisher = new NodePublisher(_mounter, NullLogger<NodePublisher>.Instance);
+        _publisher = new NodePublisher(_mounter, _folder.Path, NullLogger<NodePublisher>.Instance);
         var cache = new AgentHandshakeCache();
         cache.Record(await _agent.Client.HandshakeAsync(), DateTimeOffset.UtcNow);
         _provisioner = new VolumeProvisioner(_agent.Client, cache, NullLogger<VolumeProvisioner>.Instance);

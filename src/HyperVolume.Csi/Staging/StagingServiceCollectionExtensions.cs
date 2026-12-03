@@ -18,7 +18,7 @@ public static class StagingServiceCollectionExtensions
 
         services.AddSingleton(sp => new NodeInfoProvider(
             sp.GetRequiredService<AgentHandshakeCache>(), options.MaxVolumesHeadroom, sp.GetRequiredService<ILogger<NodeInfoProvider>>()));
-        services.AddSingleton(sp => new NodePublisher(sp.GetRequiredService<IMounter>(), sp.GetRequiredService<ILogger<NodePublisher>>()));
+        services.AddSingleton(sp => new NodePublisher(sp.GetRequiredService<IMounter>(), options.KubeletDir, sp.GetRequiredService<ILogger<NodePublisher>>()));
         services.AddSingleton<DeviceTeardown>();
         services.TryAddSingleton(StageTimings.Default);
         services.AddSingleton(sp => new NodeStager(

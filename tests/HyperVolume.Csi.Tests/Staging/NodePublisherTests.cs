@@ -22,7 +22,7 @@ public sealed class NodePublisherTests : IDisposable
 
     public NodePublisherTests()
     {
-        _publisher = new NodePublisher(_mounter, NullLogger<NodePublisher>.Instance);
+        _publisher = new NodePublisher(_mounter, _folder.Path, NullLogger<NodePublisher>.Instance);
         _staging = Directory.CreateDirectory(_folder.File("staging")).FullName;
         _target = _folder.File("pods/uid/volumes/mount");
         Directory.CreateDirectory(Path.GetDirectoryName(_target)!);
@@ -92,6 +92,38 @@ public sealed class NodePublisherTests : IDisposable
 
         _mounter.Add(_target, new DeviceNumber(8, 99));
         Assert.Equal(StatusCode.AlreadyExists, (await Publish(readOnly: false)).Code);
+    }
+
+    [LinuxFact]
+    public async Task Publish_SingleNodeSingleWriter_AtASecondTarget_IsFailedPrecondition()
+    {
+        // Found by csi-sanity: ReadWriteOncePod publishes at one target at a time (CSI: "exceeds capabilities").
+        var snsw = Capability(V1.VolumeCapability.Types.AccessMode.Types.Mode.SingleNodeSingleWriter);
+        var second = _folder.File("pods/uid-2/volumes/mount");
+        _mounter.Add(_staging, Device);
+        Assert.Equal(CsiStatus.Ok, await Publish(capability: snsw));
+        Assert.Equal(CsiStatus.Ok, await Publish(capability: snsw)); // idempotent at the same target
+
+        var status = await Publish(capability: snsw, target: second);
+
+        Assert.Equal(StatusCode.FailedPrecondition, status.Code);
+        Assert.Contains(_target, status.Message, StringComparison.Ordinal);
+        Assert.Single(_mounter.Calls, c => c.StartsWith("bind", StringComparison.Ordinal));
+
+        // Once unpublished, the other target may have it; other access modes never conflict.
+        Assert.Equal(CsiStatus.Ok, await _publisher.UnpublishAsync(VolumeId, _target, CancellationToken.None));
+        Assert.Equal(CsiStatus.Ok, await Publish(capability: snsw, target: second));
+        Assert.Equal(CsiStatus.Ok, await Publish(capability: Capability(V1.VolumeCapability.Types.AccessMode.Types.Mode.SingleNodeMultiWriter)));
+    }
+
+    [LinuxFact]
+    public async Task Publish_MalformedId_WithAMissingField_IsInvalidArgument()
+    {
+        // Found by csi-sanity: every InvalidArgument check comes before the malformed-ID NotFound.
+        _mounter.Add(_staging, Device);
+        Assert.Equal(StatusCode.InvalidArgument, (await Publish(volumeId: "not-an-id", target: "")).Code);
+        Assert.Equal(StatusCode.InvalidArgument, (await _publisher.PublishAsync(new PublishRequest("not-an-id", _staging, _target, null, false), CancellationToken.None)).Code);
+        Assert.Equal(StatusCode.InvalidArgument, (await Publish(volumeId: "not-an-id", capability: Capability(fsType: "btrfs"))).Code);
     }
 
     [LinuxFact]
