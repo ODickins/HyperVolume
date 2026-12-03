@@ -25,8 +25,13 @@ public sealed class AuthTestFixture : IDisposable
     private readonly TempDirectory _temp = new();
     private readonly Dictionary<Guid, VmSnapshot> _vms = [];
 
-    public AuthTestFixture()
+    /// <param name="controlsTimers">
+    /// The clock also drives timers (the key store's load timeout included), so a timeout fires only when a test
+    /// advances the clock past it, never by real time.
+    /// </param>
+    public AuthTestFixture(bool controlsTimers = false)
     {
+        Clock = new ManualTimeProvider(ManualTimeProvider.AtDefaultStart().GetUtcNow()) { ControlsTimers = controlsTimers };
         Root = _temp.Path;
         File.WriteAllText(VhdRootMarker.PathFor(Root), "");
         RootState = new FakeRootState(Root);
@@ -48,7 +53,7 @@ public sealed class AuthTestFixture : IDisposable
 
     public string Root { get; }
 
-    public ManualTimeProvider Clock { get; } = ManualTimeProvider.AtDefaultStart();
+    public ManualTimeProvider Clock { get; }
 
     public FakeRootState RootState { get; }
 

@@ -9,9 +9,14 @@ namespace HyperVolume.Agent.Tests;
 /// Review 4: one cache rule for every key-file state (R4-004), a bounded fallback when a reload can't tell (R4-005,
 /// R4-006), and no automatic key where a key existed before (R4-007).
 /// </summary>
+/// <remarks>
+/// Deterministic by construction: the clock drives the key store's load timeout too (a caller times out only when a test
+/// advances past it, never because a thread-pool thread was late), tests that need a reload to have reached a point wait
+/// for it (<c>readStarted</c>), and a rotation always gets a new last-write time (<see cref="WrittenEarlier"/>).
+/// </remarks>
 public sealed class PoolKeyCacheTests : IDisposable
 {
-    private readonly AuthTestFixture _f = new();
+    private readonly AuthTestFixture _f = new(controlsTimers: true);
     private int _stats;
     private int _reads;
     private volatile bool _statFails;
@@ -19,8 +24,39 @@ public sealed class PoolKeyCacheTests : IDisposable
 
     public void Dispose() => _f.Dispose();
 
-    /// <summary>An authoriser over its own key store that counts stats and reads, and fails them on demand.</summary>
-    private (RequestAuthoriser Authoriser, PoolKeyStore Store) Counting(TimeSpan? loadTimeout = null, ManualResetEventSlim? readGate = null)
+    /// <summary>
+    /// A read that hangs until the test opens the gate. Waiting doesn't hold a thread-pool thread, so a starved pool can't
+    /// delay the test's own continuations; the 30 s cap only keeps a regression from hanging the run.
+    /// </summary>
+    private sealed class ReadGate
+    {
+        private volatile TaskCompletionSource _open = Opened();
+
+        private static TaskCompletionSource Opened()
+        {
+            var open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            open.SetResult();
+            return open;
+        }
+
+        public void Close()
+        {
+            if (_open.Task.IsCompleted)
+            {
+                _open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+
+        public void Open() => _open.TrySetResult();
+
+        public Task PassAsync() => _open.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>
+    /// An authoriser over its own key store that counts stats and reads, and fails them on demand. A read releases
+    /// <paramref name="readStarted"/> (the reload has stat'ed the file and is reading it), then waits for <paramref name="readGate"/>.
+    /// </summary>
+    private (RequestAuthoriser Authoriser, PoolKeyStore Store) Counting(TimeSpan? loadTimeout = null, ReadGate? readGate = null, SemaphoreSlim? readStarted = null)
     {
         var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog)
         {
@@ -30,11 +66,16 @@ public sealed class PoolKeyCacheTests : IDisposable
                 return _statFails ? new KeyFileStatFailed("The specified network name is no longer available (test)")
                     : File.Exists(path) ? new KeyFileFound(File.GetLastWriteTimeUtc(path), new FileInfo(path).Length) : new KeyFileNotFound();
             },
-            Reader = (path, ct) =>
+            Reader = async (path, ct) =>
             {
                 Interlocked.Increment(ref _reads);
-                readGate?.Wait(TimeSpan.FromSeconds(30));
-                return _readBusy ? Task.FromResult<PoolKeyResult>(new PoolKeyBusy("held by a backup (test)")) : PoolKeyFiles.ReadAsync(path, _f.Acl.Verify, ct);
+                readStarted?.Release();
+                if (readGate is not null)
+                {
+                    await readGate.PassAsync();
+                }
+
+                return _readBusy ? new PoolKeyBusy("held by a backup (test)") : await PoolKeyFiles.ReadAsync(path, _f.Acl.Verify, ct);
             },
             LoadTimeout = loadTimeout ?? PoolKeyStore.DefaultLoadTimeout,
         };
@@ -43,6 +84,21 @@ public sealed class PoolKeyCacheTests : IDisposable
     }
 
     private static ErrorCode? CodeOf(AuthorisationResult result) => (result.Value as ErrorResponse)?.Code;
+
+    /// <summary>
+    /// Dates the pool's key file a minute back, as if it had been written long before the test rotates it. Otherwise the
+    /// rotated file can get the very same last-write time (NTFS stamps writes with a clock that ticks every ~15.6 ms) and
+    /// the same length, and the store rightly treats it as unchanged until <see cref="PoolKeyStore.RefreshInterval"/>.
+    /// </summary>
+    private static string WrittenEarlier(string poolPath, string key)
+    {
+        File.SetLastWriteTimeUtc(PoolKeyFiles.PathFor(poolPath), DateTime.UtcNow.AddMinutes(-1));
+        return key;
+    }
+
+    /// <summary>Waits until the reload in flight is reading the key file (its stat has run), with a generous limit.</summary>
+    private static async Task ReadHasStarted(SemaphoreSlim readStarted) =>
+        Assert.True(await readStarted.WaitAsync(TimeSpan.FromSeconds(30)), "the reload never reached the read");
 
     [Theory]
     [InlineData("found")]
@@ -172,24 +228,32 @@ public sealed class PoolKeyCacheTests : IDisposable
         var pool = AuthTestFixture.DefaultPool;
         var vm = _f.AddVm("node-1", pool);
         var key = _f.KeyFor(pool);
-        using var gate = new ManualResetEventSlim(initialState: true);
-        var (authoriser, store) = Counting(loadTimeout: TimeSpan.FromMilliseconds(200), readGate: gate);
+        var gate = new ReadGate();
+        using var readStarted = new SemaphoreSlim(0);
+        var loadTimeout = TimeSpan.FromMilliseconds(200);
+        var (authoriser, store) = Counting(loadTimeout, readGate: gate, readStarted: readStarted);
         Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
+        await ReadHasStarted(readStarted);
 
-        gate.Reset();
+        gate.Close();
         _f.Clock.Advance(PoolKeyStore.RefreshInterval);
-        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
+        var waiting = authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None);
+        await ReadHasStarted(readStarted);              // the reload is stuck reading
+        Assert.False(waiting.IsCompleted);              // and the caller waits for it until its timeout
+        Assert.True(_f.Clock.PendingTimers > 0);
+        _f.Clock.Advance(loadTimeout);
+        Assert.IsType<Authorised>((await waiting).Value);
         Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey(key + "x"), vm, CancellationToken.None)).Value);
 
         _f.Clock.Advance(PoolKeyStore.FreshWindow); // the stuck reload is now older than its timeout: nobody waits for it again
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
-        Assert.True(started.Elapsed < TimeSpan.FromMilliseconds(150), $"waited {started.Elapsed}");
+        var joined = authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None);
+        Assert.True(joined.IsCompleted, "a caller joining a reload past its timeout waited for it");
+        Assert.IsType<Authorised>((await joined).Value);
 
         _f.Clock.Advance(PoolKeyStore.MaxFallbackAge);
         Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)));
         Assert.Equal(2, _reads);                         // one stuck reload, joined by everyone after it
-        gate.Set();
+        gate.Open();
         await (store.InFlight(_f.PoolPath(pool)) ?? Task.CompletedTask);
         Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(key), vm, CancellationToken.None)).Value);
     }
@@ -201,8 +265,8 @@ public sealed class PoolKeyCacheTests : IDisposable
         // the old key for up to 2 min although the stat showed the file had changed.
         var pool = AuthTestFixture.Pool("cluster-a");
         var vm = _f.AddVm("node-1", pool);
-        var leaked = _f.KeyFor(pool);
         var poolPath = _f.PoolPath(pool);
+        var leaked = WrittenEarlier(poolPath, _f.KeyFor(pool));
         var (authoriser, _) = Counting();
         Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)).Value);
 
@@ -229,20 +293,31 @@ public sealed class PoolKeyCacheTests : IDisposable
     public async Task ARotatedFile_WhoseReadHangs_DoesNotKeepTheOldKeyAlive_ForATimedOutCaller()
     {
         // R5-004, timeout path: the caller gave up waiting and fell back to the old key, though the stat had shown a change.
+        // The caller times out only after the reload's stat has seen the new version (until then nothing shows a change,
+        // and a timed-out caller rightly gets the bounded fallback of rule 3, as for a hung stat).
         var pool = AuthTestFixture.Pool("cluster-a");
         var vm = _f.AddVm("node-1", pool);
-        var leaked = _f.KeyFor(pool);
         var poolPath = _f.PoolPath(pool);
-        using var gate = new ManualResetEventSlim(initialState: true);
-        var (authoriser, store) = Counting(loadTimeout: TimeSpan.FromMilliseconds(200), readGate: gate);
+        var leaked = WrittenEarlier(poolPath, _f.KeyFor(pool));
+        var gate = new ReadGate();
+        using var readStarted = new SemaphoreSlim(0);
+        var loadTimeout = TimeSpan.FromMilliseconds(200);
+        var (authoriser, store) = Counting(loadTimeout, readGate: gate, readStarted: readStarted);
         Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)).Value);
+        await ReadHasStarted(readStarted);
 
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero, force: true).Value);
-        gate.Reset();
+        gate.Close();
         _f.Clock.Advance(PoolKeyStore.FreshWindow);
+        var waiting = authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None);
+        await ReadHasStarted(readStarted);              // the stat has shown the change; the read of the new file hangs
+        Assert.False(waiting.IsCompleted);
+        Assert.True(_f.Clock.PendingTimers > 0);
+        _f.Clock.Advance(loadTimeout);                  // the caller times out
+        Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await waiting));
         Assert.Equal(ErrorCode.PoolKeyUnavailable, CodeOf(await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)));
 
-        gate.Set();
+        gate.Open();
         await (store.InFlight(poolPath) ?? Task.CompletedTask);
         Assert.IsType<UnauthorizedResponse>((await authoriser.AuthoriseAsync(new AuthKey(leaked), vm, CancellationToken.None)).Value);
         Assert.IsType<Authorised>((await authoriser.AuthoriseAsync(new AuthKey(TestKeys.KeyIn(poolPath)), vm, CancellationToken.None)).Value);
