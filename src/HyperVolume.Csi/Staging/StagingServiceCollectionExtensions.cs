@@ -35,6 +35,15 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<StageTimings>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<NodeStager>>()));
+        services.AddSingleton(sp => new NodeUnstager(
+            sp.GetRequiredService<IAgentClient>(),
+            sp.GetRequiredService<IBlockDeviceLocator>(),
+            sp.GetRequiredService<IDeviceInspector>(),
+            sp.GetRequiredService<IMounter>(),
+            sp.GetRequiredService<DeviceTeardown>(),
+            sp.GetRequiredService<VolumeOperations>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<NodeUnstager>>()));
         return services;
     }
 }

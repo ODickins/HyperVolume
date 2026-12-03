@@ -72,11 +72,10 @@ public sealed class EndToEndTests : IDisposable
     }
 
     [LinuxFact]
-    public async Task NodeMode_RpcsOfLaterStages_AreUnimplementedForNow()
+    public async Task NodeMode_ControllerRpcsOfStage7_AreUnimplementedForNow()
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "node");
 
-        await AssertUnimplemented(new Node.NodeClient(driver.Channel).NodeUnstageVolumeAsync(new NodeUnstageVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
         await AssertUnimplemented(new Controller.ControllerClient(driver.Channel).DeleteVolumeAsync(new DeleteVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
     }
 

@@ -41,6 +41,9 @@ public sealed class StagingHarness : IAsyncDisposable
         Stager = new NodeStager(
             Agent.Client, Cache, Guest, Inspector, Formatter, Mounter, Probe, Teardown, Operations, policy, FastTimings, TimeProvider.System,
             _loggers.CreateLogger<NodeStager>());
+        Unstager = new NodeUnstager(
+            Agent.Client, Guest, Inspector, Mounter, Teardown, Operations, TimeProvider.System, _loggers.CreateLogger<NodeUnstager>(),
+            new DeviceWaitOptions(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(20)));
     }
 
     public AgentHarness Agent { get; }
@@ -74,6 +77,10 @@ public sealed class StagingHarness : IAsyncDisposable
     public DeviceTeardown Teardown { get; }
 
     public NodeStager Stager { get; }
+
+    public NodeUnstager Unstager { get; }
+
+    public Task<CsiStatus> Unstage(string volumeId, string staging) => Unstager.UnstageAsync(volumeId, staging, CancellationToken.None);
 
     public CapturingLoggerProvider Logs { get; } = new();
 

@@ -8,11 +8,11 @@ namespace HyperVolume.Csi.Services;
 
 /// <summary>
 /// CSI Node in node mode: a thin adapter. Every decision lives in <c>Staging/</c> (<see cref="NodeInfoProvider"/>,
-/// <see cref="NodeStager"/>, <see cref="NodePublisher"/>) and <c>Rules/</c>; this class only copies fields out of the request (never logging it)
+/// <see cref="NodeStager"/>, <see cref="NodeUnstager"/>, <see cref="NodePublisher"/>) and <c>Rules/</c>; this class only copies fields out of the request (never logging it)
 /// and turns a failed <see cref="CsiStatus"/> into an <see cref="RpcException"/>. RPCs not overridden here answer
 /// Unimplemented (the generated base).
 /// </summary>
-public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, NodeStager stager) : Node.NodeBase
+public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, NodeStager stager, NodeUnstager unstager) : Node.NodeBase
 {
     public override Task<NodeGetCapabilitiesResponse> NodeGetCapabilities(NodeGetCapabilitiesRequest request, ServerCallContext context) =>
         Task.FromResult(Capabilities.Node(CsiMode.Node));
@@ -42,6 +42,12 @@ public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, 
         var status = await stager.StageAsync(
             new StageRequest(request.VolumeId, request.StagingTargetPath, request.VolumeCapability), context.CancellationToken).ConfigureAwait(false);
         return status.IsOk ? new NodeStageVolumeResponse() : throw Failed(status);
+    }
+
+    public override async Task<NodeUnstageVolumeResponse> NodeUnstageVolume(NodeUnstageVolumeRequest request, ServerCallContext context)
+    {
+        var status = await unstager.UnstageAsync(request.VolumeId, request.StagingTargetPath, context.CancellationToken).ConfigureAwait(false);
+        return status.IsOk ? new NodeUnstageVolumeResponse() : throw Failed(status);
     }
 
     public override async Task<NodePublishVolumeResponse> NodePublishVolume(NodePublishVolumeRequest request, ServerCallContext context)
