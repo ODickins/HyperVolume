@@ -153,6 +153,16 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
         Assert.Contains("errors=remount-ro", staged.Top.Options, StringComparison.Ordinal);
         await File.WriteAllTextAsync(Path.Combine(staging, "data.txt"), "ext4");
 
+        // NodeGetVolumeStats' statvfs (the real P/Invoke) and the device check.
+        var probe = new LinuxVolumeHealthProbe();
+        var usage = Assert.IsType<FilesystemUsage>(probe.Stat(staging).Value);
+        Assert.Equal(new DriveInfo(staging).TotalSize, usage.TotalBytes);
+        Assert.Equal(new DriveInfo(staging).AvailableFreeSpace, usage.AvailableBytes);
+        Assert.True(usage.UsedBytes > 0 && usage.TotalInodes > usage.FreeInodes && usage.UsedInodes > 0);
+        Assert.False(usage.ReadOnly);
+        Assert.True(probe.DeviceExists(loop.Number));
+        Assert.False(probe.DeviceExists(new DeviceNumber(4095, 4095)));
+
         Assert.Equal(CsiStatus.Ok, await _unstager.UnstageAsync(created.VolumeId, staging, CancellationToken.None));
         Assert.IsType<NotAMountPoint>((await _mounter.IsMountPointAsync(staging, CancellationToken.None)).Value);
 

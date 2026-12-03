@@ -50,6 +50,9 @@ public static class Capabilities
                 response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume));
                 response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter));
                 response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume));
+                response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.GetVolumeStats));
+                // CSI v1.14 removed VOLUME_CONDITION; volume health is NodeGetVolumeHealth's (alpha).
+                response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.GetVolumeHealth));
                 break;
             case CsiMode.Resizer:
                 response.Capabilities.Add(Rpc(NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume));

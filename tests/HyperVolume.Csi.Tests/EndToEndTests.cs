@@ -46,6 +46,8 @@ public sealed class EndToEndTests : IDisposable
         NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume,
         NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter,
         NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume,
+        NodeServiceCapability.Types.RPC.Types.Type.GetVolumeStats,
+        NodeServiceCapability.Types.RPC.Types.Type.GetVolumeHealth,
     ];
 
     [LinuxFact]

@@ -56,6 +56,13 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<NodeExpander>>()));
 
+        services.AddSingleton(sp => new VolumeStatsProvider(
+            sp.GetRequiredService<IMounter>(),
+            sp.GetRequiredService<IVolumeHealthProbe>(),
+            sp.GetRequiredService<IBlockDeviceLocator>(),
+            sp.GetRequiredService<AgentHandshakeCache>(),
+            sp.GetRequiredService<ILogger<VolumeStatsProvider>>()));
+
         // Startup self-check (design §3) and the orphan report (§12; report only).
         services.AddSingleton<SelfCheckState>();
         services.AddHostedService(sp => new SelfCheckService(

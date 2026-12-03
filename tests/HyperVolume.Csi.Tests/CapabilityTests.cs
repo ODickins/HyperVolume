@@ -68,7 +68,7 @@ public sealed class CapabilityTests
     }
 
     [LinuxFact]
-    public async Task NodeMode_Node_IsStageUnstage_SingleNodeMultiWriter_AndExpand()
+    public async Task NodeMode_Node_IsStageUnstage_SingleNodeMultiWriter_Expand_Stats_AndHealth()
     {
         var node = (NodeService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(NodeService)); // no dependencies needed
         var response = await node.NodeGetCapabilities(new V1.NodeGetCapabilitiesRequest(), null!);
@@ -76,7 +76,8 @@ public sealed class CapabilityTests
         Assert.Equal(
             [
                 V1.NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume, V1.NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter,
-                V1.NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume,
+                V1.NodeServiceCapability.Types.RPC.Types.Type.ExpandVolume, V1.NodeServiceCapability.Types.RPC.Types.Type.GetVolumeStats,
+                V1.NodeServiceCapability.Types.RPC.Types.Type.GetVolumeHealth,
             ],
             response.Capabilities.Select(c => c.Rpc.Type));
     }

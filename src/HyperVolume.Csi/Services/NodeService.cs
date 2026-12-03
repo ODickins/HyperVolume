@@ -1,6 +1,7 @@
 using Csi.V1;
 using Grpc.Core;
 using HyperVolume.Csi.Configuration;
+using HyperVolume.Csi.Devices;
 using HyperVolume.Csi.Rules;
 using HyperVolume.Csi.Staging;
 
@@ -12,7 +13,8 @@ namespace HyperVolume.Csi.Services;
 /// and turns a failed <see cref="CsiStatus"/> into an <see cref="RpcException"/>. RPCs not overridden here answer
 /// Unimplemented (the generated base).
 /// </summary>
-public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, NodeStager stager, NodeUnstager unstager, NodeExpander expander)
+public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, NodeStager stager, NodeUnstager unstager, NodeExpander expander,
+    VolumeStatsProvider stats)
     : Node.NodeBase
 {
     public override Task<NodeGetCapabilitiesResponse> NodeGetCapabilities(NodeGetCapabilitiesRequest request, ServerCallContext context) =>
@@ -78,6 +80,48 @@ public sealed class NodeService(NodeInfoProvider info, NodePublisher publisher, 
             CsiStatus status => throw Failed(status),
             _ => throw new InvalidOperationException(),
         };
+    }
+
+    public override async Task<NodeGetVolumeStatsResponse> NodeGetVolumeStats(NodeGetVolumeStatsRequest request, ServerCallContext context)
+    {
+        switch ((await stats.GetStatsAsync(request.VolumeId, request.VolumePath, context.CancellationToken).ConfigureAwait(false)).Value)
+        {
+            case FilesystemUsage usage:
+                var response = new NodeGetVolumeStatsResponse();
+                response.Usage.Add(new VolumeUsage
+                {
+                    Unit = VolumeUsage.Types.Unit.Bytes, Total = usage.TotalBytes, Available = usage.AvailableBytes, Used = usage.UsedBytes,
+                });
+                response.Usage.Add(new VolumeUsage
+                {
+                    Unit = VolumeUsage.Types.Unit.Inodes, Total = usage.TotalInodes, Available = usage.FreeInodes, Used = usage.UsedInodes,
+                });
+                return response;
+            case CsiStatus status:
+                throw Failed(status);
+            default:
+                throw new InvalidOperationException();
+        }
+    }
+
+    public override async Task<NodeGetVolumeHealthResponse> NodeGetVolumeHealth(NodeGetVolumeHealthRequest request, ServerCallContext context)
+    {
+        switch ((await stats.GetHealthAsync(request.VolumeId, request.VolumePublishPath, request.StagingTargetPath, context.CancellationToken).ConfigureAwait(false)).Value)
+        {
+            case VolumeHealthReport report:
+                var health = new VolumeHealth { VolumeId = request.VolumeId };
+                health.HealthStatuses.Add(report.Entries.Select(e => new VolumeHealth.Types.VolumeHealthEntry
+                {
+                    Status = e.Status == Rules.VolumeHealthStatus.Inaccessible ? VolumeHealthErrorType.Inaccessible : VolumeHealthErrorType.Degraded,
+                    Reason = e.Reason,
+                    Message = e.Message,
+                }));
+                return new NodeGetVolumeHealthResponse { VolumeHealth = health };
+            case CsiStatus status:
+                throw Failed(status);
+            default:
+                throw new InvalidOperationException();
+        }
     }
 
     private static RpcException Failed(CsiStatus status) => new(new Status(status.Code, status.Message));

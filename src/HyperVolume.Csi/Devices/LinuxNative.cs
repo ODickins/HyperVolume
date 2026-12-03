@@ -182,6 +182,55 @@ internal static partial class LinuxNative
         }
     }
 
+    /// <summary><c>ST_RDONLY</c> in <see cref="StatVfs.Flag"/>.</summary>
+    public const ulong ST_RDONLY = 1;
+
+    public const int EIO = 5;
+
+    /// <summary>
+    /// glibc's <c>struct statvfs</c> on 64-bit Linux (x86-64 and arm64: every field 64-bit, then six reserved ints).
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct StatVfs
+    {
+        public ulong BlockSize;
+        public ulong FragmentSize;
+        public ulong Blocks;
+        public ulong BlocksFree;
+        public ulong BlocksAvailable;
+        public ulong Files;
+        public ulong FilesFree;
+        public ulong FilesAvailable;
+        public ulong FsId;
+        public ulong Flag;
+        public ulong NameMax;
+        private int _spare0;
+        private int _spare1;
+        private int _spare2;
+        private int _spare3;
+        private int _spare4;
+        private int _spare5;
+    }
+
+    /// <summary><c>statvfs(3)</c> on a path (retried on <c>EINTR</c>); false with the errno on failure.</summary>
+    public static bool TryStatVfs(string path, out StatVfs stat, out int errno)
+    {
+        while (true)
+        {
+            if (StatVfsNative(path, out stat) == 0)
+            {
+                errno = 0;
+                return true;
+            }
+
+            errno = Marshal.GetLastPInvokeError();
+            if (errno != EINTR)
+            {
+                return false;
+            }
+        }
+    }
+
     public static string Describe(int errno) => $"{Marshal.GetPInvokeErrorMessage(errno)} (errno {errno})";
 
     [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
@@ -198,6 +247,9 @@ internal static partial class LinuxNative
 
     [LibraryImport("libc", EntryPoint = "realpath", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial IntPtr RealPathNative(string path, IntPtr resolved);
+
+    [LibraryImport("libc", EntryPoint = "statvfs", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int StatVfsNative(string path, out StatVfs stat);
 
     [LibraryImport("libc", EntryPoint = "free")]
     private static partial void Free(IntPtr pointer);
