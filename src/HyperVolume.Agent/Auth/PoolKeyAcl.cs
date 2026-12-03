@@ -8,23 +8,25 @@ namespace HyperVolume.Agent.Auth;
 public sealed record PoolKeyAclRestricted;
 
 /// <summary>
-/// Someone else can read the key file, or (for a pool folder) create or delete files in it or re-permission it.
-/// <see cref="Principals"/> names them (account names or SIDs). Logged at Error; the key is still used.
+/// Someone else can read the key file, or list or read the <c>_keys</c> folder. <see cref="Principals"/> names them
+/// (account names or SIDs). Logged at Error; the key is still used.
 /// </summary>
 public sealed record PoolKeyAclTooOpen(IReadOnlyList<string> Principals);
 
 /// <summary>
 /// Someone other than SYSTEM/Administrators can write, append to, delete, re-permission or take over the key file, or
-/// owns it: they could plant a key they know. The key file is not trusted (requests get <c>poolKeyUnavailable</c>).
+/// owns it; or (for <c>_keys</c>) owns the folder or can create, delete or replace files in it or re-permission it: they
+/// could plant a key they know. The key file (for <c>_keys</c>: every key file) is not trusted (requests get
+/// <c>poolKeyUnavailable</c>).
 /// </summary>
 public sealed record PoolKeyAclUnsafe(IReadOnlyList<string> Principals);
 
-/// <summary>The ACL couldn't be read. For a key file this fails closed like <see cref="PoolKeyAclUnsafe"/>.</summary>
+/// <summary>The ACL couldn't be read. For a key file or <c>_keys</c> this fails closed like <see cref="PoolKeyAclUnsafe"/>.</summary>
 public sealed record PoolKeyAclUnknown(string Reason);
 
 public union PoolKeyAclResult(PoolKeyAclRestricted, PoolKeyAclTooOpen, PoolKeyAclUnsafe, PoolKeyAclUnknown);
 
-/// <summary>Checks who can access a <c>_pool.json</c> and its pool folder. Production reads the Windows ACL; tests use a fake.</summary>
+/// <summary>Checks who can access a pool's key file and the <c>_keys</c> folder. Production reads the Windows ACL; tests use a fake.</summary>
 public interface IPoolKeyAclVerifier
 {
     /// <summary>The key file: <see cref="PoolKeyAclUnsafe"/> for write/owner exposure, <see cref="PoolKeyAclTooOpen"/> for read-only exposure.</summary>
@@ -37,18 +39,24 @@ public interface IPoolKeyAclVerifier
     /// </summary>
     PoolKeyAclResult Verify(FileStream file);
 
-    /// <summary>The pool folder: <see cref="PoolKeyAclTooOpen"/> when others can create or delete files in it (replace the key file).</summary>
-    PoolKeyAclResult VerifyFolder(string path);
+    /// <summary>
+    /// The <c>_keys</c> folder: <see cref="PoolKeyAclUnsafe"/> when someone else owns it or can create, delete or replace
+    /// files or folders in it, or re-permission or take it over (they could plant a key file);
+    /// <see cref="PoolKeyAclTooOpen"/> when someone else can only list or read it.
+    /// </summary>
+    PoolKeyAclResult VerifyKeysFolder(string path);
 }
 
 /// <summary>
-/// <c>_pool.json</c> inherits its pool folder's ACL (SYSTEM + Administrators only, see
-/// <see cref="Pools.RestrictedPoolFolderCreator"/>). For the file: an owner other than SYSTEM or Administrators (an
-/// owner can always change the DACL), or any other principal with an Allow entry granting write, append, delete,
-/// WRITE_DAC, WRITE_OWNER, GENERIC_WRITE or GENERIC_ALL, is <see cref="PoolKeyAclUnsafe"/>; one granting only read
-/// (or generic read/execute) is <see cref="PoolKeyAclTooOpen"/>. For the folder: a foreign owner, or an Allow entry
-/// (applying to the folder itself) granting create-files, delete-children, delete, WRITE_DAC, WRITE_OWNER or generic
-/// write/all, is <see cref="PoolKeyAclTooOpen"/>. Account names are only for log/CLI text and are cached per SID.
+/// Key files get their own protected DACL (SYSTEM + Administrators only, see <see cref="PoolKeyFiles"/>) in a protected
+/// <c>_keys</c> folder (see <see cref="Pools.RestrictedPoolFolderCreator"/>). For the file: an owner other than SYSTEM
+/// or Administrators (an owner can always change the DACL), or any other principal with an Allow entry granting write,
+/// append, delete, WRITE_DAC, WRITE_OWNER, GENERIC_WRITE or GENERIC_ALL, is <see cref="PoolKeyAclUnsafe"/>; one
+/// granting only read (or generic read/execute) is <see cref="PoolKeyAclTooOpen"/>. For <c>_keys</c>: a foreign owner,
+/// or any other principal with an Allow entry (inherit-only ones included: nothing else has a reason to be there)
+/// granting create-files, add-subdirectory, write, delete-child, delete, WRITE_DAC, WRITE_OWNER or generic write/all,
+/// is <see cref="PoolKeyAclUnsafe"/>; one granting only list/read (or generic read/execute) is
+/// <see cref="PoolKeyAclTooOpen"/>. Account names are only for log/CLI text and are cached per SID.
 /// </summary>
 public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
 {
@@ -62,8 +70,11 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
 
     private const FileSystemRights FileReadRights = FileSystemRights.ReadData | GenericReadOrExecute;
 
-    private const FileSystemRights FolderModifyRights = FileSystemRights.CreateFiles | FileSystemRights.DeleteSubdirectoriesAndFiles
+    // FileSystemRights.Write: create-files (WriteData), add-subdirectory (AppendData) and attribute writes.
+    private const FileSystemRights KeysFolderModifyRights = FileSystemRights.Write | FileSystemRights.DeleteSubdirectoriesAndFiles
         | FileSystemRights.Delete | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | GenericWriteOrAll;
+
+    private const FileSystemRights KeysFolderReadRights = FileSystemRights.ListDirectory | GenericReadOrExecute;
 
     private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdministratorsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
@@ -82,7 +93,7 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
             modify.Add($"{NameOf(owner)} (owner)");
         }
 
-        foreach (var (sid, rights, _) in OtherAllowRules(security))
+        foreach (var (sid, rights) in OtherAllowRules(security))
         {
             if ((rights & FileModifyRights) != 0)
             {
@@ -99,24 +110,32 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
             : new PoolKeyAclRestricted();
     }
 
-    public PoolKeyAclResult VerifyFolder(string path) => Check(() => new DirectoryInfo(path).GetAccessControl(), security =>
+    public PoolKeyAclResult VerifyKeysFolder(string path) => Check(() => new DirectoryInfo(path).GetAccessControl(), security =>
     {
-        var others = new List<string>();
+        var modify = new List<string>();
+        var read = new List<string>();
         if (ForeignOwner(security) is { } owner)
         {
-            others.Add($"{NameOf(owner)} (owner)");
+            modify.Add($"{NameOf(owner)} (owner)");
         }
 
-        foreach (var (sid, rights, inheritOnly) in OtherAllowRules(security))
+        // Inherit-only entries count too: _keys is created protected with SYSTEM + Administrators only, so any other
+        // entry was added by someone, and nothing else has a reason to be there.
+        foreach (var (sid, rights) in OtherAllowRules(security))
         {
-            // An inherit-only entry doesn't apply to the folder itself (its effect on the key file shows in Verify).
-            if (!inheritOnly && (rights & FolderModifyRights) != 0)
+            if ((rights & KeysFolderModifyRights) != 0)
             {
-                others.Add(NameOf(sid));
+                modify.Add(NameOf(sid));
+            }
+            else if ((rights & KeysFolderReadRights) != 0)
+            {
+                read.Add(NameOf(sid));
             }
         }
 
-        return others.Count > 0 ? new PoolKeyAclTooOpen([.. others.Distinct(StringComparer.Ordinal)]) : new PoolKeyAclRestricted();
+        return modify.Count > 0 ? new PoolKeyAclUnsafe([.. modify.Concat(read).Distinct(StringComparer.Ordinal)])
+            : read.Count > 0 ? new PoolKeyAclTooOpen([.. read.Distinct(StringComparer.Ordinal)])
+            : new PoolKeyAclRestricted();
     });
 
     private static PoolKeyAclResult Check<T>(Func<T> read, Func<T, PoolKeyAclResult> classify)
@@ -135,13 +154,13 @@ public sealed class WindowsPoolKeyAclVerifier : IPoolKeyAclVerifier
     private static SecurityIdentifier? ForeignOwner(FileSystemSecurity security) =>
         security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && owner != SystemSid && owner != AdministratorsSid ? owner : null;
 
-    private static IEnumerable<(SecurityIdentifier Sid, FileSystemRights Rights, bool InheritOnly)> OtherAllowRules(FileSystemSecurity security)
+    private static IEnumerable<(SecurityIdentifier Sid, FileSystemRights Rights)> OtherAllowRules(FileSystemSecurity security)
     {
         foreach (FileSystemAccessRule rule in security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
         {
             if (rule.AccessControlType == AccessControlType.Allow && rule.IdentityReference is SecurityIdentifier sid && sid != SystemSid && sid != AdministratorsSid)
             {
-                yield return (sid, rule.FileSystemRights, rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly));
+                yield return (sid, rule.FileSystemRights);
             }
         }
     }

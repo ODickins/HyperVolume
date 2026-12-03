@@ -25,6 +25,9 @@ public sealed class PoolKeyFileTests : IDisposable
 
         Assert.True(ready.Created);
         var path = PoolKeyFiles.PathFor(ready.Path);
+        Assert.Equal(Path.Combine(_f.Root, "_keys", "team-a.json"), path); // not in the pool folder: Hyper-V re-permissions it
+        Assert.Equal([_f.KeysFolder], _f.KeysFolderCreator.Created);    // _keys made by the restricted creator
+        Assert.Empty(Directory.GetFiles(ready.Path));
         var key = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(ready.Path).Value).Key;
         Assert.Matches("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", key.AuthKey);
         Assert.Equal(_f.Clock.GetUtcNow(), key.AuthKeyCreatedUtc);
@@ -80,7 +83,7 @@ public sealed class PoolKeyFileTests : IDisposable
     /// <summary>An authoriser over its own key store whose stat fails while <paramref name="failing"/> says so.</summary>
     private (RequestAuthoriser Authoriser, PoolKeyStore Store) WithFlakyStat(Func<bool> failing)
     {
-        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog)
+        var store = new PoolKeyStore(_f.Acl, _f.KeysFolderCreator, _f.Clock, _f.KeyLog)
         {
             Stat = path => failing() ? new KeyFileStatFailed("The specified network name is no longer available (test)") : DefaultStat(path),
         };
@@ -179,6 +182,67 @@ public sealed class PoolKeyFileTests : IDisposable
 
         Assert.Equal(ErrorCode.VhdRootUnavailable, Assert.IsType<ErrorResponse>((await _f.Authoriser.AuthoriseAsync(new AuthKey("x"), vm, CancellationToken.None)).Value).Code);
         Assert.False(Directory.Exists(_f.PoolPath(AuthTestFixture.Pool("team-a"))));
+        Assert.False(Directory.Exists(_f.KeysFolder));
+    }
+
+    [Fact]
+    public async Task KeysFolder_IsNotCreated_WithoutTheRootMarker_AndTheRequestGetsVhdRootUnavailable()
+    {
+        // With a CSV offline its path can resolve to the system drive: _keys, like every reserved folder, is created only
+        // while the marker exists (re-checked right before creating, as the monitor's view can be a poll interval old).
+        var pool = AuthTestFixture.Pool("team-a");
+        var vm = _f.AddVm("node-1", pool);
+        Directory.CreateDirectory(_f.PoolPath(pool)); // an existing, empty pool folder: its key would be created now
+        File.Delete(Storage.VhdRootMarker.PathFor(_f.Root));
+
+        var result = await _f.Authoriser.AuthoriseAsync(new AuthKey("x"), vm, CancellationToken.None);
+
+        Assert.Equal(ErrorCode.VhdRootUnavailable, Assert.IsType<ErrorResponse>(result.Value).Code);
+        Assert.False(Directory.Exists(_f.KeysFolder));
+        Assert.Empty(_f.KeysFolderCreator.Created);
+    }
+
+    [Fact]
+    public async Task LegacyPoolJson_IsNeverRead_WarnedOncePerPool_AndNeverDeleted()
+    {
+        // Keys used to live in <pool folder>\_pool.json. No migration (pre-release): it is never read or trusted, one
+        // Warning per pool says so, and it counts as "the pool had a key", so no new key is created behind the admin's back.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var poolPath = _f.PoolPath(pool);
+        Directory.CreateDirectory(poolPath);
+        var legacyKey = PoolKeyFiles.NewKey();
+        var legacy = Path.Combine(poolPath, "_pool.json");
+        var content = PoolKeyFiles.Serialise(new PoolKey(legacyKey, _f.Clock.GetUtcNow(), null, null));
+        File.WriteAllText(legacy, content);
+        File.WriteAllText(Path.Combine(poolPath, "_pool.lock"), "");
+
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", legacyKey), vm)).Value).Code);
+            _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        }
+
+        Assert.False(File.Exists(PoolKeyFiles.PathFor(poolPath)));
+        var warning = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Warning).Message;
+        Assert.Contains(legacy, warning, StringComparison.Ordinal);
+        Assert.Contains("no longer used", warning, StringComparison.Ordinal);
+        Assert.Contains("auth init --pool cluster-a", warning, StringComparison.Ordinal);
+        Assert.Contains("Secret", warning, StringComparison.Ordinal);
+        Assert.Contains("delete", warning, StringComparison.Ordinal);
+        Assert.Contains(_f.KeysFolder, warning, StringComparison.Ordinal);
+        Assert.Contains("the pool folder contains '_pool.", Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error).Message, StringComparison.Ordinal); // had a key: none created
+
+        // The admin runs 'auth init': the new key in _keys works, the legacy one never does, and the old file stays.
+        Assert.IsType<PoolFolderReady>(PoolKeyFiles.EnsureKeysFolder(_f.Root, _f.KeysFolderCreator).Value);
+        Assert.True(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, _f.Clock.GetUtcNow()).Value).Created);
+        var key = TestKeys.KeyIn(poolPath);
+        _f.Clock.Advance(PoolKeyStore.FreshWindow);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
+        Assert.Equal(UnauthorizedReason.InvalidKey, Assert.IsType<UnauthorizedResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", legacyKey), vm)).Value).Reason);
+        Assert.Equal(content, File.ReadAllText(legacy));
+        Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Warning);
+        Assert.DoesNotContain(_f.AllLogMessages, m => m.Contains(legacyKey[..8], StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -186,6 +250,7 @@ public sealed class PoolKeyFileTests : IDisposable
     {
         var poolPath = _f.PoolPath(AuthTestFixture.Pool("race"));
         Directory.CreateDirectory(poolPath);
+        Directory.CreateDirectory(_f.KeysFolder);
         using var start = new ManualResetEventSlim();
 
         var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
@@ -231,6 +296,7 @@ public sealed class PoolKeyFileTests : IDisposable
         var pool = AuthTestFixture.Pool("broken");
         var vm = _f.AddVm("node-1", pool);
         Directory.CreateDirectory(_f.PoolPath(pool));
+        Directory.CreateDirectory(_f.KeysFolder);
         var path = PoolKeyFiles.PathFor(_f.PoolPath(pool));
         File.WriteAllText(path, content);
 
@@ -263,6 +329,7 @@ public sealed class PoolKeyFileTests : IDisposable
         // AUTH-006: a key file the agent didn't create was never checked. (ACL-only changes: see AclOnlyChange_….)
         var poolPath = _f.PoolPath(AuthTestFixture.Pool("team-a"));
         Directory.CreateDirectory(poolPath);
+        Directory.CreateDirectory(_f.KeysFolder);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
         _f.Acl.Result = new PoolKeyAclTooOpen(["BUILTIN\\Users"]);
 
@@ -295,7 +362,7 @@ public sealed class PoolKeyFileTests : IDisposable
     /// first; one that runs on a request's own thread (<paramref name="caller"/>) is recorded and doesn't block.
     /// </summary>
     private PoolKeyStore BlockingStore(ManualResetEventSlim gate, SemaphoreSlim readStarted, Action? onRead = null, TimeSpan? loadTimeout = null, CallerThread? caller = null) =>
-        new(_f.Acl, _f.Clock, _f.KeyLog)
+        new(_f.Acl, _f.KeysFolderCreator, _f.Clock, _f.KeyLog)
         {
             Reader = (path, ct) =>
             {
@@ -362,6 +429,7 @@ public sealed class PoolKeyFileTests : IDisposable
         // thread may block on it (the reader here blocks synchronously, like a hung FileStream open).
         var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
         Directory.CreateDirectory(poolPath);
+        Directory.CreateDirectory(_f.KeysFolder);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
         using var gate = new ManualResetEventSlim();
         using var readStarted = new SemaphoreSlim(0);
@@ -390,6 +458,7 @@ public sealed class PoolKeyFileTests : IDisposable
         // caller's cancellation can end these waits.
         var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
         Directory.CreateDirectory(poolPath);
+        Directory.CreateDirectory(_f.KeysFolder);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
         using var gate = new ManualResetEventSlim();
         using var readStarted = new SemaphoreSlim(0);
@@ -418,6 +487,7 @@ public sealed class PoolKeyFileTests : IDisposable
         var pool = AuthTestFixture.DefaultPool;
         var poolPath = _f.PoolPath(pool);
         Directory.CreateDirectory(poolPath);
+        Directory.CreateDirectory(_f.KeysFolder);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
         using var gate = new ManualResetEventSlim();
         using var readStarted = new SemaphoreSlim(0);
@@ -457,7 +527,7 @@ public sealed class PoolKeyFileTests : IDisposable
         using var caller = new CallerThread();
         var checks = 0;
         var loadTimeout = TimeSpan.FromMilliseconds(200);
-        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog) { LoadTimeout = loadTimeout };
+        var store = new PoolKeyStore(_f.Acl, _f.KeysFolderCreator, _f.Clock, _f.KeyLog) { LoadTimeout = loadTimeout };
         var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>())
         {
             DirectoryExists = path =>
@@ -542,14 +612,23 @@ public sealed class PoolKeyFileTests : IDisposable
     {
         // The IsReservedFile filter is what the scan, listing, quota usage and checkpoint scans rely on first; a reserved
         // name dropped from the list is caught here (the end-to-end tests below can't see it, see the next test).
+        // The legacy key file and lock stay reserved in pool folders (never read; scans skip them).
         Assert.True(VolumeFiles.IsReservedFile("_pool.json"));
         Assert.True(VolumeFiles.IsReservedFile("_POOL.JSON"));
         Assert.True(VolumeFiles.IsReservedFile("_pool.lock"));
         Assert.True(VolumeFiles.IsReservedFile("_quota.lock"));
         Assert.False(VolumeFiles.IsReservedFile("pvc-a.vhdx"));
-        Assert.False(VolumeFiles.IsReservedFile(PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"));
-        Assert.Equal(VolumeFiles.PoolKeyFileName, PoolKeyFiles.FileName);
-        Assert.Equal(VolumeFiles.PoolKeyLockFileName, PoolKeyFiles.LockFileName);
+        Assert.Equal("_pool.json", VolumeFiles.LegacyPoolKeyFileName);
+        Assert.Equal("_pool.lock", VolumeFiles.LegacyPoolKeyLockFileName);
+
+        // Keys live in the reserved folder _keys: never a pool.
+        Assert.True(VolumeFiles.IsReservedFolder("_keys"));
+        Assert.True(VolumeFiles.IsReservedFolder("_KEYS"));
+        Assert.Null(VolumeFiles.PoolFolderOrNull("_keys"));
+        var root = Path.Combine(Path.GetTempPath(), "root");
+        Assert.Equal(Path.Combine(root, "_keys", "_default.json"), PoolKeyFiles.PathFor(Path.Combine(root, "_default")));
+        Assert.Equal(Path.Combine(root, "_keys", "prod.json"), PoolKeyFiles.PathFor(Path.Combine(root, "prod") + Path.DirectorySeparatorChar));
+        Assert.Equal(Path.Combine(root, "_keys", "prod.lock"), PoolKeyFiles.LockPathFor(Path.Combine(root, "prod")));
     }
 
     [Fact]
@@ -558,7 +637,7 @@ public sealed class PoolKeyFileTests : IDisposable
         // Why the end-to-end "is ignored" tests pass with or without IsReservedFile: every reserved name (and every key
         // temp file) starts with '_' and/or has neither a .vhdx nor a .lease extension, so Parse never yields a volume or
         // lease from it. The filter is defence in depth; this test pins the second guard.
-        foreach (var name in VolumeFiles.ReservedFiles.Append(PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"))
+        foreach (var name in VolumeFiles.ReservedFiles)
         {
             Assert.StartsWith("_", name, StringComparison.Ordinal);
             Assert.False(VolumeFiles.Parse(name) is { Kind: VolumeFileKind.Disk or VolumeFileKind.Lease, Name: not null }, name);
@@ -602,13 +681,14 @@ public sealed class PoolKeyFileTests : IDisposable
         // AUTH-003: an interrupted create must never leave an empty or partial _pool.json (a permanent poolKeyUnavailable).
         var poolPath = _f.PoolPath(AuthTestFixture.Pool("crash"));
         Directory.CreateDirectory(poolPath);
+        Directory.CreateDirectory(_f.KeysFolder);
 
         Assert.Throws<SimulatedCrashException>(() => PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch, () => throw new SimulatedCrashException()));
 
         Assert.False(File.Exists(PoolKeyFiles.PathFor(poolPath)));
         Assert.IsType<PoolKeyMissing>(PoolKeyFiles.Read(poolPath).Value);
         Assert.True(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value).Created);
-        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(_f.KeysFolder, "*.tmp"));
     }
 
     [Fact]
@@ -625,7 +705,7 @@ public sealed class PoolKeyFileTests : IDisposable
         var rotated = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(5)).Value).Key;
         Assert.Equal(key, rotated.PreviousAuthKey);
         Assert.Equal(rotated, Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key);
-        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(_f.KeysFolder, "*.tmp"));
     }
 
     [Fact]
@@ -634,16 +714,20 @@ public sealed class PoolKeyFileTests : IDisposable
         // R2-007: a leftover temp holds a key and the previous key; nothing ever removed it.
         var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
         _f.KeyFor(AuthTestFixture.DefaultPool);
-        var stale = Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp");
-        var fresh = Path.Combine(poolPath, PoolKeyFiles.FileName + ".fedcba9876543210fedcba9876543210.tmp");
+        var stale = Path.Combine(_f.KeysFolder, "_default.json.0123456789abcdef0123456789abcdef.tmp");
+        var fresh = Path.Combine(_f.KeysFolder, "_default.json.fedcba9876543210fedcba9876543210.tmp");
+        var otherPools = Path.Combine(_f.KeysFolder, "other.json.0123456789abcdef0123456789abcdef.tmp");
         File.WriteAllText(stale, "{}");
         File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
         File.WriteAllText(fresh, "{}");
+        File.WriteAllText(otherPools, "{}");
+        File.SetLastWriteTimeUtc(otherPools, DateTime.UtcNow.AddHours(-1));
 
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero).Value);
 
         Assert.False(File.Exists(stale));
         Assert.True(File.Exists(fresh));
+        Assert.True(File.Exists(otherPools)); // swept only under that pool's own lock
     }
 
     [Fact]
@@ -651,13 +735,14 @@ public sealed class PoolKeyFileTests : IDisposable
     {
         var poolPath = _f.PoolPath(AuthTestFixture.Pool("crashed"));
         Directory.CreateDirectory(poolPath);
-        var stale = Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp");
+        Directory.CreateDirectory(_f.KeysFolder);
+        var stale = Path.Combine(_f.KeysFolder, "crashed.json.0123456789abcdef0123456789abcdef.tmp");
         File.WriteAllText(stale, "{}");
         File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
 
         Assert.True(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value).Created);
 
-        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(_f.KeysFolder, "*.tmp"));
     }
 
     [Fact]
@@ -667,10 +752,11 @@ public sealed class PoolKeyFileTests : IDisposable
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
         var key = _f.KeyFor(AuthTestFixture.DefaultPool);
         var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
-        File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp"), "{");
-        File.WriteAllText(Path.Combine(poolPath, PoolKeyFiles.LockFileName), "");
+        File.WriteAllText(Path.Combine(_f.KeysFolder, "_default.json.0123456789abcdef0123456789abcdef.tmp"), "{");
+        File.WriteAllText(Path.Combine(poolPath, VolumeFiles.LegacyPoolKeyFileName), """{ "authKey": "legacy-key", "authKeyCreatedUtc": "2026-12-02T12:00:00Z" }""");
+        File.WriteAllText(Path.Combine(poolPath, VolumeFiles.LegacyPoolKeyLockFileName), "");
 
-        Assert.True(VolumeFiles.IsReservedFile(PoolKeyFiles.LockFileName));
+        Assert.True(VolumeFiles.IsReservedFile(VolumeFiles.LegacyPoolKeyLockFileName));
         Assert.Empty(Assert.IsType<VolumeListResponse>((await _f.SendAsync(AuthTestFixture.WithKey("listVolumes", key), vm)).Value).Volumes);
         Assert.Equal(key, TestKeys.KeyIn(poolPath));
     }
@@ -699,7 +785,7 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.Equal(3, attempts);
         Assert.Equal(key, rotated.PreviousAuthKey);
         Assert.Equal(rotated.AuthKey, TestKeys.KeyIn(poolPath));
-        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(_f.KeysFolder, "*.tmp"));
     }
 
     [Theory]
@@ -717,7 +803,7 @@ public sealed class PoolKeyFileTests : IDisposable
         Assert.IsType<PoolKeyBusy>(result.Value);
         Assert.True(attempts > 1);
         Assert.Equal(key, TestKeys.KeyIn(poolPath));
-        Assert.Empty(Directory.GetFiles(poolPath, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(_f.KeysFolder, "*.tmp"));
     }
 
     [Fact]
@@ -725,18 +811,18 @@ public sealed class PoolKeyFileTests : IDisposable
     {
         var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
         var key = _f.KeyFor(AuthTestFixture.DefaultPool);
-        // A directory squatting on every temp name isn't possible (they're unique), so make the folder refuse new files.
+        // A directory squatting on every temp name isn't possible (they're unique), so make _keys refuse new files.
         if (!OperatingSystem.IsWindows())
         {
-            var mode = File.GetUnixFileMode(poolPath);
-            File.SetUnixFileMode(poolPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            var mode = File.GetUnixFileMode(_f.KeysFolder);
+            File.SetUnixFileMode(_f.KeysFolder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
             try
             {
                 Assert.IsType<PoolKeyWriteFailed>(PoolKeyFiles.Rotate(poolPath, _f.Clock.GetUtcNow(), TimeSpan.Zero).Value);
             }
             finally
             {
-                File.SetUnixFileMode(poolPath, mode);
+                File.SetUnixFileMode(_f.KeysFolder, mode);
             }
 
             Assert.Equal(key, TestKeys.KeyIn(poolPath));
@@ -958,7 +1044,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
         var old = _f.KeyFor(AuthTestFixture.DefaultPool);
         Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm)).Value); // cached now
-        var otherHost = new PoolKeyStore(new FakeAclVerifier(), _f.Clock, new ListLogger<PoolKeyStore>());
+        var otherHost = new PoolKeyStore(new FakeAclVerifier(), new PlainPoolFolderCreator(), _f.Clock, new ListLogger<PoolKeyStore>());
         var poolPath = _f.PoolPath(AuthTestFixture.DefaultPool);
         Assert.IsType<PoolKeyFound>((await otherHost.GetAsync(poolPath, "_default", CancellationToken.None)).Value);
 
@@ -1098,6 +1184,8 @@ public sealed class RequestAuthorisationTests : IDisposable
     [InlineData("file-open")]
     [InlineData("file-unknown")]
     [InlineData("folder-open")]
+    [InlineData("folder-unsafe")]
+    [InlineData("folder-unknown")]
     public async Task AclAdvice_InTheAgentLog_IsToRotateWithoutAGracePeriod(string problem)
     {
         var vm = _f.AddVm("node-1", AuthTestFixture.DefaultPool);
@@ -1106,14 +1194,18 @@ public sealed class RequestAuthorisationTests : IDisposable
             case "file-unsafe": _f.Acl.Result = new PoolKeyAclUnsafe(["BUILTIN\\Users"]); break;
             case "file-open": _f.Acl.Result = new PoolKeyAclTooOpen(["BUILTIN\\Users"]); break;
             case "file-unknown": _f.Acl.Result = new PoolKeyAclUnknown("access denied (test)"); break;
-            default: _f.Acl.FolderResult = new PoolKeyAclTooOpen(["BUILTIN\\Users"]); break;
+            case "folder-open": _f.Acl.FolderResult = new PoolKeyAclTooOpen(["BUILTIN\\Users"]); break;
+            case "folder-unsafe": _f.Acl.FolderResult = new PoolKeyAclUnsafe(["BUILTIN\\Users"]); break;
+            default: _f.Acl.FolderResult = new PoolKeyAclUnknown("access denied (test)"); break;
         }
 
         var key = _f.KeyFor(AuthTestFixture.DefaultPool);
         await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm);
 
         var error = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error).Message;
-        Assert.Contains("'HyperVolume.Agent.exe auth rotate-key --confirm --grace-minutes 0'", error, StringComparison.Ordinal);
+        Assert.Contains(problem.StartsWith("folder", StringComparison.Ordinal)
+            ? "'HyperVolume.Agent.exe auth rotate-key [--pool <name>] --confirm --grace-minutes 0' for every pool"
+            : "'HyperVolume.Agent.exe auth rotate-key --confirm --grace-minutes 0'", error, StringComparison.Ordinal);
         Assert.DoesNotContain(key[..8], error, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -1121,7 +1213,7 @@ public sealed class RequestAuthorisationTests : IDisposable
     public async Task PlantedKeyFile_SwappedBackBeforeTheAclCheck_IsStillNotTrusted()
     {
         // R3-003: the key was read through one open and the ACL checked through later path opens. Someone who can create
-        // and delete files in the pool folder could plant their file for the read and restore the real one (owned by
+        // and delete files in the key folder could plant their file for the read and restore the real one (owned by
         // Administrators) before the check, and the planted key was trusted and cached. The ACL now comes from the
         // reading handle.
         var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
@@ -1164,21 +1256,88 @@ public sealed class RequestAuthorisationTests : IDisposable
     }
 
     [Fact]
-    public async Task PoolFolderOthersCanWriteTo_IsLoggedAtError_ButRequestsAreStillServed()
+    public async Task KeysFolderOthersCanOnlyListOrRead_IsLoggedAtErrorOnce_ButRequestsAreStillServed()
     {
-        var vm = _f.AddVm("node-1", AuthTestFixture.Pool("cluster-a"));
-        _f.Acl.FolderResult = new PoolKeyAclTooOpen(["NT AUTHORITY\\Authenticated Users"]);
-        var key = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        // Read-only exposure of _keys (like PoolKeyAclTooOpen for a file): reported, key still used. The folder is shared by
+        // every pool, so it is reported once, not once per pool.
+        var a = _f.AddVm("node-a", AuthTestFixture.Pool("cluster-a"));
+        var b = _f.AddVm("node-b", AuthTestFixture.Pool("cluster-b"));
+        _f.Acl.FolderResult = new PoolKeyAclTooOpen(["BUILTIN\\Users"]);
+        var keyA = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        var keyB = _f.KeyFor(AuthTestFixture.Pool("cluster-b"));
 
         for (var i = 0; i < 2; i++)
+        {
+            Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyA), a)).Value);
+            Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyB), b)).Value);
+            _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        }
+
+        var logged = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains("BUILTIN\\Users", logged.Message, StringComparison.Ordinal);
+        Assert.Contains(_f.KeysFolder, logged.Message, StringComparison.Ordinal);
+        Assert.All(_f.Acl.FoldersChecked, f => Assert.Equal(_f.KeysFolder, f));
+    }
+
+    [Theory]
+    [InlineData("unsafe")]
+    [InlineData("unknown")]
+    public async Task KeysFolderOthersCanModifyOrOwn_OrItsAclCantBeRead_EveryPoolsKeyIsUntrusted(string problem)
+    {
+        // The VHDX root grants Authenticated Users Modify on a real CSV: a _keys created (or re-permissioned) by someone
+        // else could hold a planted key file for any pool. Fail closed: no key in it is used, retryable poolKeyUnavailable,
+        // one Error naming the principals (never key material).
+        var a = _f.AddVm("node-a", AuthTestFixture.Pool("cluster-a"));
+        var b = _f.AddVm("node-b", AuthTestFixture.Pool("cluster-b"));
+        var keyA = _f.KeyFor(AuthTestFixture.Pool("cluster-a"));
+        var keyB = _f.KeyFor(AuthTestFixture.Pool("cluster-b"));
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        _f.Acl.FolderResult = problem == "unsafe"
+            ? new PoolKeyAclUnsafe(["CONTOSO\\mallory (owner)", "NT AUTHORITY\\Authenticated Users"])
+            : new PoolKeyAclUnknown("access denied (test)");
+
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyA), a)).Value).Code);
+            Assert.Equal(ErrorCode.PoolKeyUnavailable, Assert.IsType<ErrorResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyB), b)).Value).Code);
+            _f.Clock.Advance(PoolKeyStore.FreshWindow);
+        }
+
+        var error = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error).Message;
+        Assert.Contains(_f.KeysFolder, error, StringComparison.Ordinal);
+        Assert.Contains(problem == "unsafe" ? "CONTOSO\\mallory (owner), NT AUTHORITY\\Authenticated Users" : "access denied (test)", error, StringComparison.Ordinal);
+        Assert.DoesNotContain(keyA[..8], error, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(keyB[..8], error, StringComparison.OrdinalIgnoreCase);
+
+        // Fixed: trusted again at the next read, and that is logged.
+        _f.Acl.FolderResult = new PoolKeyAclRestricted();
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", keyA), a)).Value);
+        Assert.Contains(_f.KeyLog.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("restricted to SYSTEM and Administrators again", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PoolFolderAcl_IsNeverChecked_HyperVsEntriesThereDontMatter()
+    {
+        // Verified on a real host: Hyper-V re-permissions a pool folder when it attaches a disk from it (a capability SID
+        // with Full control, NT VIRTUAL MACHINE\Virtual Machines). With the key in the pool folder that locked the pool
+        // out ~30 s after the first attach. The key is in _keys now, and only _keys and the key file are checked.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        var key = _f.KeyFor(pool);
+        File.WriteAllText(Path.Combine(_f.PoolPath(pool), "pvc-a.vhdx"), ""); // attached: Hyper-V has been at the folder
+        _f.Acl.DuringFolderCheck = folder => Assert.NotEqual(_f.PoolPath(pool), folder);
+
+        for (var i = 0; i < 3; i++)
         {
             Assert.IsType<CapacityResponse>((await _f.SendAsync(AuthTestFixture.WithKey("capacity", key), vm)).Value);
             _f.Clock.Advance(PoolKeyStore.RefreshInterval);
         }
 
-        var logged = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error);
-        Assert.Contains("Authenticated Users", logged.Message, StringComparison.Ordinal);
-        Assert.Contains(_f.PoolPath(AuthTestFixture.Pool("cluster-a")), _f.Acl.FoldersChecked);
+        Assert.NotEmpty(_f.Acl.FoldersChecked);
+        Assert.All(_f.Acl.FoldersChecked, f => Assert.Equal(_f.KeysFolder, f));
+        Assert.DoesNotContain(_f.PoolPath(pool), _f.Acl.Checked);
+        Assert.DoesNotContain(_f.KeyLog.Entries, e => e.Level >= LogLevel.Warning);
     }
 
     [Fact]
@@ -1188,7 +1347,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         var pool = AuthTestFixture.Pool("cluster-a");
         var vm = _f.AddVm("node-1", pool);
         var reads = 0;
-        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog) { Reader = (path, ct) => { Interlocked.Increment(ref reads); return PoolKeyFiles.ReadAsync(path, ct); } };
+        var store = new PoolKeyStore(_f.Acl, _f.KeysFolderCreator, _f.Clock, _f.KeyLog) { Reader = (path, ct) => { Interlocked.Increment(ref reads); return PoolKeyFiles.ReadAsync(path, ct); } };
         var folders = new PoolFolders(_f.RootState, new PlainPoolFolderCreator(), store, new ListLogger<PoolFolders>());
         var authoriser = new RequestAuthoriser(_f.Reads, _f.RootState, folders, store, _f.Clock, _f.AuthoriserLog);
 
@@ -1323,6 +1482,18 @@ public sealed class RequestAuthorisationTests : IDisposable
         Assert.Contains(_f.QuotaLockLog, _f.AllLoggers);
         Assert.Contains(_f.PoolsLog, _f.AllLoggers);
         Assert.Contains(_f.ListenerLog, _f.AllLoggers);
+
+        // A legacy _pool.json holding a key (never read; one Warning) and an untrusted _keys (an Error naming principals).
+        var legacy = AuthTestFixture.Pool("legacy");
+        var legacyVm = _f.AddVm("node-4", legacy);
+        Directory.CreateDirectory(_f.PoolPath(legacy));
+        File.WriteAllText(Path.Combine(_f.PoolPath(legacy), "_pool.json"), PoolKeyFiles.Serialise(new PoolKey(current, _f.Clock.GetUtcNow(), old, _f.Clock.GetUtcNow())));
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), legacyVm);
+        _f.Acl.FolderResult = new PoolKeyAclUnsafe(["CONTOSO\\mallory (owner)"]);
+        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm);
+        Assert.Contains(_f.KeyLog.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("_pool.json", StringComparison.Ordinal));
+        Assert.Contains(_f.KeyLog.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("mallory", StringComparison.Ordinal));
 
         var logs = _f.AllLogMessages.ToList();
         Assert.NotEmpty(logs);

@@ -35,7 +35,7 @@ public sealed class AuthTestFixture : IDisposable
         Root = _temp.Path;
         File.WriteAllText(VhdRootMarker.PathFor(Root), "");
         RootState = new FakeRootState(Root);
-        Keys = new PoolKeyStore(Acl, Clock, KeyLog);
+        Keys = new PoolKeyStore(Acl, KeysFolderCreator, Clock, KeyLog);
         Folders = new PoolFolders(RootState, new PlainPoolFolderCreator(), Keys, FoldersLog);
         Reads = new ScriptedInventory(Inventory);
         Authoriser = new RequestAuthoriser(Reads, RootState, Folders, Keys, Clock, AuthoriserLog);
@@ -58,6 +58,12 @@ public sealed class AuthTestFixture : IDisposable
     public FakeRootState RootState { get; }
 
     public FakeAclVerifier Acl { get; } = new();
+
+    /// <summary>Creates <c>_keys</c> for the key store (records what it created).</summary>
+    public PlainPoolFolderCreator KeysFolderCreator { get; } = new();
+
+    /// <summary><c>&lt;Root&gt;\_keys</c>.</summary>
+    public string KeysFolder => VolumeFiles.KeysFolderPath(Root);
 
     public FakeHyperVHost HyperV { get; } = new();
 

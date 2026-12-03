@@ -54,16 +54,26 @@ Pools: one pool per Kubernetes cluster (README "Configuration", `cluster.json`).
 cluster's VMs are matched by a pool override; `Reconciler.AllowedVmNamePatterns` must include the node VMs.
 
 ### Step 2: the pool key into a Secret
-On **one** host (the key lives on the CSV, so every host sees it):
+On **one** host (the key lives on the CSV in `<VhdRoot>\_keys\<pool>.json`, `_keys\_default.json` for the default pool, so
+every host sees it):
 
 ```powershell
 & $agent auth init                  # creates the pool folder and key if missing; never replaces a key
 & $agent auth show-key              # add --pool <name> for a non-default pool
 ```
 
-`auth show-key` refuses a key whose file ACL the agent wouldn't trust (fix the ACL, then
+`auth show-key` refuses a key whose file ACL, or `_keys` folder ACL, the agent wouldn't trust (fix the ACL, then
 `auth rotate-key --confirm --grace-minutes 0`). It prints the key and the steps below. Copy the key to the clipboard
 from that window; **never put it on a command line or in a file in a repository.**
+
+`_keys` and each key file are SYSTEM + Administrators only (inheritance
+disabled); `auth list` shows both verdicts. If someone else owns `_keys` or can create, delete or re-permission files in
+it, **every** pool's requests get `poolKeyUnavailable` until it is restricted and every pool's key rotated with
+`--grace-minutes 0`. Pool folders are not checked: Hyper-V adds its own entries to a pool folder on the first attach.
+
+Upgrading from a build that kept keys in `<pool folder>\_pool.json`: that file is ignored (the agent logs a warning once
+per pool, and won't create a new key for that pool on its own). Run `auth init [--pool <name>]`, put the new key into
+the cluster's Secret (below), then delete the old `_pool.json` and `_pool.lock` by hand.
 
 On a machine with `kubectl` (bash), paste the key at the hidden prompt:
 

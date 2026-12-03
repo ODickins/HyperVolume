@@ -3,6 +3,7 @@ using System.Security.Principal;
 using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
+using Microsoft.Extensions.Logging;
 
 namespace HyperVolume.Agent.Tests;
 
@@ -26,6 +27,15 @@ public sealed class AuthCommandTests : IDisposable
     private string Root => _temp.Combine("root");
 
     private string PoolPath(string folder) => Path.Combine(Root, folder);
+
+    private string KeysFolder => Path.Combine(Root, "_keys");
+
+    /// <summary>A pool folder and <c>_keys</c>, without a key (for tests that write a key file by hand).</summary>
+    private void PoolFolderAndKeysFolder(string folder)
+    {
+        Directory.CreateDirectory(PoolPath(folder));
+        Directory.CreateDirectory(KeysFolder);
+    }
 
     private sealed record CommandRun(int ExitCode, string Output, string Error, ListLogSink Log)
     {
@@ -58,7 +68,10 @@ public sealed class AuthCommandTests : IDisposable
         Assert.Equal(AuthCommand.ExitSuccess, second.ExitCode);
         Assert.Contains("already has a key", second.Output, StringComparison.Ordinal);
         Assert.Equal(key, TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder)));
-        Assert.Equal([PoolPath(PoolNames.DefaultFolder)], _creator.Created);
+        Assert.Equal([PoolPath(PoolNames.DefaultFolder), KeysFolder], _creator.Created); // _keys with the restricted creator too
+        Assert.Equal(Path.Combine(KeysFolder, "_default.json"), PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder)));
+        Assert.True(File.Exists(Path.Combine(KeysFolder, "_default.json")));
+        Assert.False(File.Exists(Path.Combine(PoolPath(PoolNames.DefaultFolder), "_pool.json")));
         Assert.Single(_acl.Checked);
         Assert.DoesNotContain(key, first.Output + second.Output, StringComparison.Ordinal);
     }
@@ -421,21 +434,101 @@ public sealed class AuthCommandTests : IDisposable
 
         Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
         Assert.Contains("ACL TOO OPEN: BUILTIN\\Users", run.Output, StringComparison.Ordinal);
-        Assert.Contains("folder ACL ok", run.Output, StringComparison.Ordinal);
+        Assert.Contains("key folder ACL ok", run.Output, StringComparison.Ordinal);
+        Assert.Equal([KeysFolder], _acl.FoldersChecked.Distinct()); // never the pool folder (Hyper-V re-permissions it)
     }
 
     [Fact]
-    public void List_ReportsAnUnsafeKeyFile_AndATooOpenPoolFolder()
+    public void List_ReportsAnUnsafeKeyFile()
     {
-        // R2-004: a key file others can modify is not trusted; a folder others can create files in is reported.
+        // R2-004: a key file others can modify is not trusted.
         Auth("init");
         _acl.Result = new PoolKeyAclUnsafe(["S-1-5-21-1-2-3-1001 (owner)"]);
-        _acl.FolderResult = new PoolKeyAclTooOpen(["NT AUTHORITY\\Authenticated Users"]);
 
         var run = Auth("list");
 
         Assert.Contains("ACL UNSAFE, key not trusted (requests refused): S-1-5-21-1-2-3-1001 (owner)", run.Output, StringComparison.Ordinal);
-        Assert.Contains("FOLDER ACL TOO OPEN (others can create or delete files): NT AUTHORITY\\Authenticated Users", run.Output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("unsafe", "KEY FOLDER ACL UNSAFE, keys not trusted (requests refused): S-1-5-21-1-2-3-1001 (owner), NT AUTHORITY\\Authenticated Users")]
+    [InlineData("open", "KEY FOLDER ACL TOO OPEN: BUILTIN\\Users")]
+    [InlineData("unknown", "key folder ACL unknown, keys not trusted (requests refused): access denied (test)")]
+    public void List_ShowsTheKeysFolderVerdict_OnEveryPoolsLine(string problem, string expected)
+    {
+        Auth("init");
+        Auth("init", "--pool", "cluster-a");
+        _acl.FolderResult = problem switch
+        {
+            "unsafe" => new PoolKeyAclUnsafe(["S-1-5-21-1-2-3-1001 (owner)", "NT AUTHORITY\\Authenticated Users"]),
+            "open" => new PoolKeyAclTooOpen(["BUILTIN\\Users"]),
+            _ => new PoolKeyAclUnknown("access denied (test)"),
+        };
+
+        var run = Auth("list");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        var lines = run.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, lines.Count(l => l.Contains(expected, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void List_BeforeAnyKey_SaysThereIsNoKeyFolderYet_AndNeverListsKeysAsAPool()
+    {
+        Directory.CreateDirectory(PoolPath("cluster-a"));
+
+        var run = Auth("list");
+
+        Assert.Contains("no key folder yet", run.Output, StringComparison.Ordinal);
+        Auth("init");
+        Assert.DoesNotContain(Auth("list").Output.Split('\n'), l => l.StartsWith("_keys", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void List_MentionsALegacyPoolJson_WhichIsNeverRead()
+    {
+        Auth("init");
+        File.WriteAllText(Path.Combine(PoolPath(PoolNames.DefaultFolder), "_pool.json"), """{ "authKey": "legacy-key-0000", "authKeyCreatedUtc": "2026-12-02T12:00:00Z" }""");
+
+        var run = Auth("list");
+
+        var line = Assert.Single(run.Output.Split('\n'), l => l.StartsWith("_default", StringComparison.Ordinal));
+        Assert.Contains("old _pool.json in the pool folder is not used (delete it)", line, StringComparison.Ordinal);
+        Assert.Contains("key created 2026-12-02", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("legacy-key", run.Output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("unsafe")]
+    [InlineData("unknown")]
+    public void ShowKey_InAnUntrustedKeysFolder_IsRefused_AndRotateNeedsNoGrace(string problem)
+    {
+        // The same trust check as the agent's (R3-007): a key in a _keys others can write to may be planted.
+        Auth("init");
+        _acl.FolderResult = problem == "unsafe" ? new PoolKeyAclUnsafe(["CONTOSO\\mallory (owner)"]) : new PoolKeyAclUnknown("access denied (test)");
+        var key = TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder));
+
+        var show = Auth("show-key");
+        var rotate = Auth("rotate-key", "--confirm");
+
+        Assert.Equal(AuthCommand.ExitUsage, show.ExitCode);
+        Assert.Contains("key folder", show.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(key, show.Output + show.Error, StringComparison.Ordinal);
+        Assert.Equal(AuthCommand.ExitUsage, rotate.ExitCode);
+        Assert.Contains("--grace-minutes 0", rotate.Error, StringComparison.Ordinal);
+        Assert.Equal(key, TestKeys.KeyIn(PoolPath(PoolNames.DefaultFolder)));
+        Assert.Equal(AuthCommand.ExitSuccess, Auth("rotate-key", "--confirm", "--grace-minutes", "0").ExitCode);
+    }
+
+    [Fact]
+    public void Init_ReportsAnUnsafeKeysFolder()
+    {
+        _acl.FolderResult = new PoolKeyAclUnsafe(["CONTOSO\\mallory (owner)"]);
+
+        var run = Auth("init");
+
+        Assert.Equal(AuthCommand.ExitSuccess, run.ExitCode);
+        Assert.Contains($"ERROR: {KeysFolder} can be modified or is owned by CONTOSO\\mallory (owner)", run.Error, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -480,7 +573,7 @@ public sealed class AuthCommandTests : IDisposable
     public void List_WithAPoolWhoseKeyFileHasADuplicateProperty_ListsEveryPool()
     {
         Auth("init", "--pool", "good");
-        Directory.CreateDirectory(PoolPath("bad"));
+        PoolFolderAndKeysFolder("bad");
         File.WriteAllText(PoolKeyFiles.PathFor(PoolPath("bad")), DuplicateKeyFile);
 
         var run = Auth("list");
@@ -497,7 +590,7 @@ public sealed class AuthCommandTests : IDisposable
     [InlineData("rotate-key", "--confirm")]
     public void ShowAndRotate_OnADuplicatePropertyKeyFile_FailCleanly_AndChangeNothing(params string[] args)
     {
-        Directory.CreateDirectory(PoolPath(PoolNames.DefaultFolder));
+        PoolFolderAndKeysFolder(PoolNames.DefaultFolder);
         File.WriteAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder)), DuplicateKeyFile);
 
         var run = Auth(args);
@@ -510,7 +603,7 @@ public sealed class AuthCommandTests : IDisposable
     [Fact]
     public void Init_OnUnreadableKey_FailsAndNeverReplacesIt()
     {
-        Directory.CreateDirectory(PoolPath(PoolNames.DefaultFolder));
+        PoolFolderAndKeysFolder(PoolNames.DefaultFolder);
         File.WriteAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder)), "garbage");
 
         Assert.Equal(AuthCommand.ExitFailure, Auth("init").ExitCode);
@@ -557,7 +650,7 @@ public sealed class AuthCommandTests : IDisposable
         var key = TestKeys.KeyIn(poolPath);
         var before = File.ReadAllText(PoolKeyFiles.PathFor(poolPath));
 
-        var restore = DenyNewFiles(poolPath);
+        var restore = DenyNewFiles(KeysFolder);
         CommandRun run;
         try
         {
@@ -581,7 +674,7 @@ public sealed class AuthCommandTests : IDisposable
     [Fact]
     public void UnreadableKeyFile_AdviceNeverSaysToRemoveIt()
     {
-        Directory.CreateDirectory(PoolPath(PoolNames.DefaultFolder));
+        PoolFolderAndKeysFolder(PoolNames.DefaultFolder);
         File.WriteAllText(PoolKeyFiles.PathFor(PoolPath(PoolNames.DefaultFolder)), "garbage");
 
         foreach (var run in new[] { Auth("init"), Auth("rotate-key", "--confirm") })
@@ -621,44 +714,131 @@ internal static class Elevation
 /// <summary>Real Windows ACLs: these need Windows (PlatformNotSupportedException elsewhere).</summary>
 public sealed class PoolKeyAclWindowsTests : IDisposable
 {
+    /// <summary>The capability SID Hyper-V granted Full control on a real pool folder after its first attach (2026-12-03).</summary>
+    private const string HyperVCapabilitySid = "S-1-15-3-1024-2268835264-3721307629-241982045-173645152-1490879176-104643441-2915960892-1612460704";
+
+    /// <summary>NT VIRTUAL MACHINE\Virtual Machines.</summary>
+    private const string VirtualMachinesSid = "S-1-5-83-0";
+
     private readonly TempDirectory _temp = new();
 
     public void Dispose() => _temp.Dispose();
 
-    [ElevatedFact]
-    public void KeyFile_InheritsTheRestrictedPoolFolderAcl_AndAnExtraReaderIsReported()
+    private static SecurityIdentifier Users => new(WellKnownSidType.BuiltinUsersSid, null);
+
+    /// <summary>
+    /// A VHDX root like a real CSV one (Authenticated Users Modify and Users read, inherited by everything below it), with
+    /// a marker, and the path of a pool folder in it (not created).
+    /// </summary>
+    private string RootWithOpenAcl()
     {
-        var pool = _temp.Combine("pool");
-        new RestrictedPoolFolderCreator().Create(pool);
+        var root = _temp.Combine("root");
+        Directory.CreateDirectory(root);
+        var security = new DirectoryInfo(root).GetAccessControl();
+        const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null), FileSystemRights.Modify, inherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(root).SetAccessControl(security);
+        File.WriteAllText(VhdRootMarker.PathFor(root), "");
+        return Path.Combine(root, "pool");
+    }
+
+    /// <summary>Creates <c>_keys</c> (restricted, like the agent) and the pool's key file in it; returns the pool folder path.</summary>
+    private string PoolWithKey()
+    {
+        var pool = RootWithOpenAcl();
+        Assert.IsType<PoolFolderReady>(PoolKeyFiles.EnsureKeysFolder(PoolKeyFiles.RootOf(pool), new RestrictedPoolFolderCreator()).Value);
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        return pool;
+    }
+
+    private static void Grant(string path, SecurityIdentifier sid, FileSystemRights rights, InheritanceFlags inherit = InheritanceFlags.None, PropagationFlags propagation = PropagationFlags.None)
+    {
+        if (Directory.Exists(path))
+        {
+            var folder = new DirectoryInfo(path).GetAccessControl();
+            folder.AddAccessRule(new FileSystemAccessRule(sid, rights, inherit, propagation, AccessControlType.Allow));
+            new DirectoryInfo(path).SetAccessControl(folder);
+        }
+        else
+        {
+            var file = new FileInfo(path).GetAccessControl();
+            file.AddAccessRule(new FileSystemAccessRule(sid, rights, AccessControlType.Allow));
+            new FileInfo(path).SetAccessControl(file);
+        }
+    }
+
+    /// <summary>Asserts a protected DACL with exactly SYSTEM and Administrators full control, owned by Administrators.</summary>
+    private static void AssertRestrictedAndProtected(FileSystemSecurity security)
+    {
+        Assert.True(security.AreAccessRulesProtected);
+        var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
+        Assert.All(rules, r => Assert.False(r.IsInherited));
+        Assert.All(rules, r => Assert.Equal(AccessControlType.Allow, r.AccessControlType));
+        Assert.All(rules, r => Assert.True(r.FileSystemRights.HasFlag(FileSystemRights.FullControl)));
+        Assert.Equal(
+            new[] { new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) }.Select(s => s.Value).Order(),
+            rules.Select(r => ((SecurityIdentifier)r.IdentityReference).Value).Distinct().Order());
+        Assert.Equal(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), security.GetOwner(typeof(SecurityIdentifier)));
+    }
+
+    [ElevatedFact]
+    public void KeysFolder_IsCreatedProtectedAndRestricted_UnderARootEveryUserCanModify()
+    {
+        // Verified on a real host: the VHDX root inherits Authenticated Users Modify from the CSV root.
+        var pool = RootWithOpenAcl();
+
+        var ready = Assert.IsType<PoolFolderReady>(PoolKeyFiles.EnsureKeysFolder(PoolKeyFiles.RootOf(pool), new RestrictedPoolFolderCreator()).Value);
+
+        Assert.True(ready.Created);
+        Assert.Equal(PoolKeyFiles.KeysFolderFor(pool), ready.Path);
+        AssertRestrictedAndProtected(new DirectoryInfo(ready.Path).GetAccessControl());
+        Assert.IsType<PoolKeyAclRestricted>(new WindowsPoolKeyAclVerifier().VerifyKeysFolder(ready.Path).Value);
+    }
+
+    [ElevatedFact]
+    public void KeyFile_GetsItsOwnProtectedDacl_AndAnExtraReaderIsReported()
+    {
+        var pool = PoolWithKey();
         var path = PoolKeyFiles.PathFor(pool);
         var verifier = new WindowsPoolKeyAclVerifier();
 
+        AssertRestrictedAndProtected(new FileInfo(path).GetAccessControl());
         Assert.IsType<PoolKeyAclRestricted>(verifier.Verify(path).Value); // owner set to Administrators (needs an elevated run)
-        Assert.IsType<PoolKeyAclRestricted>(verifier.VerifyFolder(pool).Value);
 
-        var security = new FileInfo(path).GetAccessControl();
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.Read, AccessControlType.Allow));
-        new FileInfo(path).SetAccessControl(security);
+        Grant(path, Users, FileSystemRights.Read);
 
         Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(verifier.Verify(path).Value).Principals);
+    }
+
+    [ElevatedFact]
+    public void KeyFile_InheritsNothingGrantedOnTheKeysFolder_OnCreateAndRotate()
+    {
+        // Each version of the key file gets its own protected DACL, so an inheritable entry on _keys (which the folder check
+        // reports) can't open the key itself up.
+        var pool = RootWithOpenAcl();
+        var keys = Assert.IsType<PoolFolderReady>(PoolKeyFiles.EnsureKeysFolder(PoolKeyFiles.RootOf(pool), new RestrictedPoolFolderCreator()).Value).Path;
+        Grant(keys, Users, FileSystemRights.Read, InheritanceFlags.ObjectInherit, PropagationFlags.InheritOnly);
+        var verifier = new WindowsPoolKeyAclVerifier();
+
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        Assert.IsType<PoolKeyAclRestricted>(verifier.Verify(PoolKeyFiles.PathFor(pool)).Value);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(pool, DateTimeOffset.UnixEpoch, TimeSpan.Zero).Value);
+        Assert.IsType<PoolKeyAclRestricted>(verifier.Verify(PoolKeyFiles.PathFor(pool)).Value);
+        AssertRestrictedAndProtected(new FileInfo(PoolKeyFiles.PathFor(pool)).GetAccessControl());
     }
 
     [ElevatedFact]
     public void KeyFile_CheckedThroughTheReadingHandle_GivesTheSameVerdictAsByPath()
     {
         // R3-003: the agent takes the verdict from the handle it read the key through (GetAccessControl on the FileStream).
-        var pool = _temp.Combine("pool");
-        new RestrictedPoolFolderCreator().Create(pool);
-        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        var pool = PoolWithKey();
         var path = PoolKeyFiles.PathFor(pool);
         var verifier = new WindowsPoolKeyAclVerifier();
 
         Assert.IsType<PoolKeyAclRestricted>(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(pool, verifier.Verify).Value).Acl?.Value);
 
-        var security = new FileInfo(path).GetAccessControl();
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.WriteData, AccessControlType.Allow));
-        new FileInfo(path).SetAccessControl(security);
+        Grant(path, Users, FileSystemRights.WriteData);
 
         Assert.IsType<PoolKeyAclUnsafe>(Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(pool, verifier.Verify).Value).Acl?.Value);
     }
@@ -672,48 +852,76 @@ public sealed class PoolKeyAclWindowsTests : IDisposable
     public void KeyFile_WritableOrRepermissionableByOthers_IsReported_EvenWithoutRead(FileSystemRights rights)
     {
         // AUTH-006: write access lets a local user replace the key with one it knows; WRITE_DAC/WRITE_OWNER let it grant itself read.
-        var pool = _temp.Combine("pool");
-        new RestrictedPoolFolderCreator().Create(pool);
-        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        var pool = PoolWithKey();
         var path = PoolKeyFiles.PathFor(pool);
-        var security = new FileInfo(path).GetAccessControl();
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), rights, AccessControlType.Allow));
-        new FileInfo(path).SetAccessControl(security);
+        Grant(path, Users, rights);
 
         Assert.Single(Assert.IsType<PoolKeyAclUnsafe>(new WindowsPoolKeyAclVerifier().Verify(path).Value).Principals);
     }
 
-    [ElevatedFact]
-    public void RestrictedPoolFolder_IsOk_AndOneOthersCanCreateFilesIn_IsReported()
+    [ElevatedTheory]
+    [InlineData(FileSystemRights.CreateFiles, PropagationFlags.None)]
+    [InlineData(FileSystemRights.CreateDirectories, PropagationFlags.None)]
+    [InlineData(FileSystemRights.DeleteSubdirectoriesAndFiles, PropagationFlags.None)]
+    [InlineData(FileSystemRights.Delete, PropagationFlags.None)]
+    [InlineData(FileSystemRights.ChangePermissions, PropagationFlags.None)]
+    [InlineData(FileSystemRights.TakeOwnership, PropagationFlags.None)]
+    [InlineData(FileSystemRights.Modify, PropagationFlags.InheritOnly)]
+    public void KeysFolder_OthersCanCreateDeleteOrRepermission_IsUnsafe(FileSystemRights rights, PropagationFlags propagation)
     {
-        // R2-004: a principal with create-files + delete-children on the folder can replace _pool.json without any right on it.
-        var pool = _temp.Combine("pool");
-        new RestrictedPoolFolderCreator().Create(pool);
-        var verifier = new WindowsPoolKeyAclVerifier();
+        // Someone who can create or delete files in _keys could plant a key file (or delete the real one and put theirs
+        // there); one who can re-permission or take it over can give themselves that. Inherit-only entries count too.
+        var pool = PoolWithKey();
+        var keys = PoolKeyFiles.KeysFolderFor(pool);
+        Grant(keys, Users, rights, propagation == PropagationFlags.InheritOnly ? InheritanceFlags.ObjectInherit : InheritanceFlags.None, propagation);
 
-        Assert.IsType<PoolKeyAclRestricted>(verifier.VerifyFolder(pool).Value);
-
-        var security = new DirectoryInfo(pool).GetAccessControl();
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
-            FileSystemRights.CreateFiles | FileSystemRights.DeleteSubdirectoriesAndFiles, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
-        new DirectoryInfo(pool).SetAccessControl(security);
-
-        Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(verifier.VerifyFolder(pool).Value).Principals);
+        Assert.Single(Assert.IsType<PoolKeyAclUnsafe>(new WindowsPoolKeyAclVerifier().VerifyKeysFolder(keys).Value).Principals);
     }
 
     [ElevatedFact]
-    public void PoolFolder_InheritOnlyReadForOthers_IsNotAFolderProblem_ButTheKeyFileReportsIt()
+    public void KeysFolder_OthersCanOnlyList_IsTooOpen()
     {
-        var pool = _temp.Combine("pool");
-        new RestrictedPoolFolderCreator().Create(pool);
-        var security = new DirectoryInfo(pool).GetAccessControl();
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
-            FileSystemRights.Read, InheritanceFlags.ObjectInherit, PropagationFlags.InheritOnly, AccessControlType.Allow));
-        new DirectoryInfo(pool).SetAccessControl(security);
-        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
-        var verifier = new WindowsPoolKeyAclVerifier();
+        var pool = PoolWithKey();
+        var keys = PoolKeyFiles.KeysFolderFor(pool);
+        Grant(keys, Users, FileSystemRights.ListDirectory);
 
-        Assert.IsType<PoolKeyAclRestricted>(verifier.VerifyFolder(pool).Value);
-        Assert.IsType<PoolKeyAclTooOpen>(verifier.Verify(PoolKeyFiles.PathFor(pool)).Value);
+        Assert.Single(Assert.IsType<PoolKeyAclTooOpen>(new WindowsPoolKeyAclVerifier().VerifyKeysFolder(keys).Value).Principals);
+    }
+
+    [ElevatedFact]
+    public void KeysFolder_PreCreatedByAnotherUnderTheOpenRoot_IsUnsafe()
+    {
+        // The root grants Authenticated Users Modify: anyone could create _keys first. Such a folder inherits that grant (and
+        // would be owned by its creator), so it is never trusted; EnsureKeysFolder leaves an existing folder as it is.
+        var pool = RootWithOpenAcl();
+        var keys = PoolKeyFiles.KeysFolderFor(pool);
+        Directory.CreateDirectory(keys); // plain create: inherits the root's entries
+
+        Assert.False(Assert.IsType<PoolFolderReady>(PoolKeyFiles.EnsureKeysFolder(PoolKeyFiles.RootOf(pool), new RestrictedPoolFolderCreator()).Value).Created);
+        Assert.IsType<PoolKeyAclUnsafe>(new WindowsPoolKeyAclVerifier().VerifyKeysFolder(keys).Value);
+    }
+
+    [ElevatedFact]
+    public async Task PoolFolderWithHyperVEntries_DoesNotAffectTheKey()
+    {
+        // Verified on a real host 2026-12-03: after the first attach from a pool folder, Hyper-V adds Full control for a
+        // capability SID (also inheritable) and entries for NT VIRTUAL MACHINE\Virtual Machines. With the key in the pool
+        // folder, _pool.json inherited them and the whole pool was refused. Now the key is in _keys and nothing in the pool
+        // folder is checked.
+        var pool = RootWithOpenAcl();
+        new RestrictedPoolFolderCreator().Create(pool);
+        const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        Grant(pool, new SecurityIdentifier(HyperVCapabilitySid), FileSystemRights.FullControl);
+        Grant(pool, new SecurityIdentifier(HyperVCapabilitySid), FileSystemRights.FullControl, inherit, PropagationFlags.InheritOnly);
+        Grant(pool, new SecurityIdentifier(VirtualMachinesSid), FileSystemRights.Read | FileSystemRights.WriteData | FileSystemRights.AppendData);
+        Grant(pool, new SecurityIdentifier(VirtualMachinesSid), FileSystemRights.Read | FileSystemRights.WriteData | FileSystemRights.AppendData, InheritanceFlags.ContainerInherit, PropagationFlags.InheritOnly);
+        File.WriteAllText(Path.Combine(pool, "pvc-a.vhdx"), ""); // in use: inherits the entries above
+        Assert.IsType<PoolFolderReady>(PoolKeyFiles.EnsureKeysFolder(PoolKeyFiles.RootOf(pool), new RestrictedPoolFolderCreator()).Value);
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(pool, DateTimeOffset.UnixEpoch).Value);
+        var log = new ListLogger<PoolKeyStore>();
+        var store = new PoolKeyStore(new WindowsPoolKeyAclVerifier(), new RestrictedPoolFolderCreator(), TimeProvider.System, log);
+
+        Assert.IsType<PoolKeyFound>((await store.GetAsync(pool, "pool", CancellationToken.None)).Value);
+        Assert.DoesNotContain(log.Entries, e => e.Level >= LogLevel.Warning);
     }
 }

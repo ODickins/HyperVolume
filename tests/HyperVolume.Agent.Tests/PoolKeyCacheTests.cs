@@ -1,5 +1,6 @@
 using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Volumes;
 using HyperVolume.Protocol;
 using Microsoft.Extensions.Logging;
 
@@ -58,7 +59,7 @@ public sealed class PoolKeyCacheTests : IDisposable
     /// </summary>
     private (RequestAuthoriser Authoriser, PoolKeyStore Store) Counting(TimeSpan? loadTimeout = null, ReadGate? readGate = null, SemaphoreSlim? readStarted = null)
     {
-        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog)
+        var store = new PoolKeyStore(_f.Acl, _f.KeysFolderCreator, _f.Clock, _f.KeyLog)
         {
             Stat = path =>
             {
@@ -120,7 +121,7 @@ public sealed class PoolKeyCacheTests : IDisposable
             case "found": _f.Keys.Ensure(poolPath, pool.Name); key = TestKeys.KeyIn(poolPath); break;
             case "missing-in-use": File.WriteAllText(Path.Combine(poolPath, "pvc-a.vhdx"), ""); break;
             case "untrusted": _f.Keys.Ensure(poolPath, pool.Name); _f.Acl.Result = new PoolKeyAclUnsafe(["BUILTIN\\Users"]); break;
-            case "unreadable": File.WriteAllText(PoolKeyFiles.PathFor(poolPath), "not json"); break;
+            case "unreadable": Directory.CreateDirectory(_f.KeysFolder); File.WriteAllText(PoolKeyFiles.PathFor(poolPath), "not json"); break;
             case "stat-failing": _statFails = true; break;
             default:
                 if (OperatingSystem.IsWindows())
@@ -128,7 +129,8 @@ public sealed class PoolKeyCacheTests : IDisposable
                     return; // needs a folder the test can't write to: Unix permissions (Linux CI) only
                 }
 
-                File.SetUnixFileMode(poolPath, UnixFileMode.UserRead | UnixFileMode.UserExecute); // no key can be created
+                Directory.CreateDirectory(_f.KeysFolder);
+                File.SetUnixFileMode(_f.KeysFolder, UnixFileMode.UserRead | UnixFileMode.UserExecute); // no key can be created
                 break;
         }
 
@@ -156,9 +158,9 @@ public sealed class PoolKeyCacheTests : IDisposable
         }
         finally
         {
-            if (!OperatingSystem.IsWindows())
+            if (!OperatingSystem.IsWindows() && Directory.Exists(_f.KeysFolder))
             {
-                File.SetUnixFileMode(poolPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                File.SetUnixFileMode(_f.KeysFolder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
         }
     }
@@ -364,7 +366,7 @@ public sealed class PoolKeyCacheTests : IDisposable
         var vm = _f.AddVm("node-1", pool);
         _f.KeyFor(pool);
         var loads = 0;
-        var store = new PoolKeyStore(_f.Acl, _f.Clock, _f.KeyLog)
+        var store = new PoolKeyStore(_f.Acl, _f.KeysFolderCreator, _f.Clock, _f.KeyLog)
         {
             Reader = (_, _) =>
             {
@@ -390,16 +392,23 @@ public sealed class PoolKeyCacheTests : IDisposable
     }
 
     [Theory]
-    [InlineData(PoolKeyFiles.LockFileName)]
-    [InlineData(PoolKeyFiles.FileName + ".0123456789abcdef0123456789abcdef.tmp")]
-    public async Task MissingKeyFile_WhereAKeyExistedBefore_IsNotCreated(string evidence)
+    [InlineData(true, "cluster-a" + PoolKeyFiles.LockExtension)]
+    [InlineData(true, "cluster-a" + PoolKeyFiles.KeyExtension + ".0123456789abcdef0123456789abcdef.tmp")]
+    [InlineData(false, VolumeFiles.LegacyPoolKeyFileName)]
+    [InlineData(false, VolumeFiles.LegacyPoolKeyLockFileName)]
+    [InlineData(false, "pvc-1.vhdx")]
+    [InlineData(false, "pvc-1.lease")]
+    public async Task MissingKeyFile_WhereThePoolIsInUseOrHadAKey_IsNotCreated(bool inKeysFolder, string evidence)
     {
-        // R4-007: _pool.lock (left by every create and rotate) or a key temp file proves the pool had a key.
+        // R4-007: the pool's .lock in _keys (left by every create and rotate) or one of its key temp files proves the pool
+        // had a key; a volume or lease that it is in use; a legacy _pool.json / _pool.lock that it had a key (whose value
+        // its cluster's Secret still holds) under the old layout.
         var pool = AuthTestFixture.Pool("cluster-a");
         var vm = _f.AddVm("node-1", pool);
         var poolPath = _f.PoolPath(pool);
         Directory.CreateDirectory(poolPath);
-        File.WriteAllText(Path.Combine(poolPath, evidence), "");
+        Directory.CreateDirectory(_f.KeysFolder);
+        File.WriteAllText(Path.Combine(inKeysFolder ? _f.KeysFolder : poolPath, evidence), "");
 
         for (var i = 0; i < 3; i++)
         {
@@ -410,7 +419,24 @@ public sealed class PoolKeyCacheTests : IDisposable
         Assert.False(File.Exists(PoolKeyFiles.PathFor(poolPath)));
         var error = Assert.Single(_f.KeyLog.Entries, e => e.Level == LogLevel.Error).Message;
         Assert.Contains("auth init --pool cluster-a", error, StringComparison.Ordinal);
+        Assert.Contains(PoolKeyFiles.PathFor(poolPath), error, StringComparison.Ordinal);
         Assert.Contains(evidence, error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MissingKeyFile_AnotherPoolsLeftoversInTheKeyFolder_DontCount()
+    {
+        // The in-use evidence in _keys is scoped to the pool: another pool's lock or temp file says nothing about this one.
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = _f.AddVm("node-1", pool);
+        Directory.CreateDirectory(_f.PoolPath(pool));
+        Directory.CreateDirectory(_f.KeysFolder);
+        File.WriteAllText(Path.Combine(_f.KeysFolder, "cluster-ab" + PoolKeyFiles.LockExtension), "");
+        File.WriteAllText(Path.Combine(_f.KeysFolder, "cluster-b" + PoolKeyFiles.KeyExtension + ".0123456789abcdef0123456789abcdef.tmp"), "");
+
+        await _f.SendAsync(AuthTestFixture.WithKey("capacity", "wrong"), vm);
+
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(_f.PoolPath(pool)).Value);
     }
 
     [Fact]

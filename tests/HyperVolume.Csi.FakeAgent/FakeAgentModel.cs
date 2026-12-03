@@ -15,7 +15,7 @@ public sealed class FakePool(string name, string key)
 
     public long? QuotaBytes { get; set; }
 
-    /// <summary>The pool's <c>_pool.json</c> can't be read: every keyed request gets <c>poolKeyUnavailable</c>.</summary>
+    /// <summary>The pool's key file (<c>_keys\&lt;pool&gt;.json</c>) can't be used: every keyed request gets <c>poolKeyUnavailable</c>.</summary>
     public bool KeyUnavailable { get; set; }
 }
 

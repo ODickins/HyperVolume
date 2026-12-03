@@ -595,8 +595,10 @@ public sealed class FakeAclVerifier : IPoolKeyAclVerifier
 
     public List<string> Checked { get; } = [];
 
+    /// <summary>The <c>_keys</c> folder's verdict.</summary>
     public PoolKeyAclResult FolderResult { get; set; } = new PoolKeyAclRestricted();
 
+    /// <summary>Folders given to <see cref="VerifyKeysFolder"/>.</summary>
     public List<string> FoldersChecked { get; } = [];
 
     /// <summary>Key files checked through an open handle (a subset of <see cref="Checked"/>).</summary>
@@ -608,7 +610,7 @@ public sealed class FakeAclVerifier : IPoolKeyAclVerifier
     /// </summary>
     public Func<string, PoolKeyAclResult>? ByContent { get; set; }
 
-    /// <summary>Runs inside every folder check (e.g. to swap files between the read and the file check).</summary>
+    /// <summary>Runs inside every <c>_keys</c> folder check (e.g. to swap files between the read and the file check).</summary>
     public Action<string>? DuringFolderCheck { get; set; }
 
     public PoolKeyAclResult Verify(string path)
@@ -639,7 +641,7 @@ public sealed class FakeAclVerifier : IPoolKeyAclVerifier
         return byContent(reader.ReadToEnd());
     }
 
-    public PoolKeyAclResult VerifyFolder(string path)
+    public PoolKeyAclResult VerifyKeysFolder(string path)
     {
         lock (FoldersChecked)
         {
@@ -654,9 +656,9 @@ public sealed class FakeAclVerifier : IPoolKeyAclVerifier
 public static class TestKeys
 {
     public static PoolKeyStore Store(TimeProvider? timeProvider = null, ILogger<PoolKeyStore>? logger = null, IPoolKeyAclVerifier? acl = null) =>
-        new(acl ?? new FakeAclVerifier(), timeProvider ?? TimeProvider.System, logger ?? new ListLogger<PoolKeyStore>());
+        new(acl ?? new FakeAclVerifier(), new PlainPoolFolderCreator(), timeProvider ?? TimeProvider.System, logger ?? new ListLogger<PoolKeyStore>());
 
-    /// <summary>The key in a pool folder's <c>_pool.json</c> (which must exist and be valid).</summary>
+    /// <summary>The key in the pool's key file <c>_keys\&lt;pool folder&gt;.json</c> (which must exist and be valid).</summary>
     public static string KeyIn(string poolPath) =>
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key.AuthKey;
 }

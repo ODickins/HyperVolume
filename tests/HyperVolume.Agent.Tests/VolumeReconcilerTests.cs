@@ -391,8 +391,9 @@ public sealed class VolumeReconcilerTests : IDisposable
     // ---- Pools and name-based files ----
 
     [Fact]
-    public async Task ConfigAndHostsFolders_AreNeverPoolsOrVolumes_AndNeverWarnedAbout()
+    public async Task ConfigHostsAndKeysFolders_AreNeverPoolsOrVolumes_AndNeverWarnedAbout()
     {
+        Assert.Contains(VolumeFiles.KeysFolder, VolumeFiles.ReservedFolders);
         foreach (var folder in VolumeFiles.ReservedFolders)
         {
             Directory.CreateDirectory(_root.Combine(folder));
@@ -401,11 +402,13 @@ public sealed class VolumeReconcilerTests : IDisposable
         }
 
         File.WriteAllText(_root.Combine(VolumeFiles.ConfigFolder, "cluster.json"), "{}");
+        File.WriteAllText(_root.Combine(VolumeFiles.KeysFolder, "_default.json"), "{}");
+        File.WriteAllText(_root.Combine(VolumeFiles.KeysFolder, "_default.lock"), "");
         await Cycle();
 
         Assert.Empty(_inventory.Current!.Volumes);
         Assert.DoesNotContain(_inventory.Current.Pools.Keys, k => VolumeFiles.IsReservedFolder(k));
-        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning && (e.Message.Contains("_config", StringComparison.Ordinal) || e.Message.Contains("_hosts", StringComparison.Ordinal)));
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning && (e.Message.Contains("_config", StringComparison.Ordinal) || e.Message.Contains("_hosts", StringComparison.Ordinal) || e.Message.Contains("_keys", StringComparison.Ordinal)));
         Assert.True(File.Exists(_root.Combine(VolumeFiles.ConfigFolder, "pvc-a.lease")));
     }
 
@@ -449,9 +452,10 @@ public sealed class VolumeReconcilerTests : IDisposable
     }
 
     [Fact]
-    public async Task PoolKeyFile_IsIgnored_ByScanUsageAndOrphanHandling()
+    public async Task LegacyPoolKeyFile_IsIgnored_ByScanUsageAndOrphanHandling()
     {
-        // End to end: '_pool.json' would be ignored as an 'Other' file even without the IsReservedFile filter, so this
+        // A '_pool.json' left in a pool folder by an older build (keys live in _keys now) is never a volume or orphan,
+        // never warned about by the scan, and never deleted. End to end: '_pool.json' would be ignored as an 'Other' file even without the IsReservedFile filter, so this
         // guards the whole scan; the filter list itself is pinned by PoolKeyFileTests.ReservedFiles_AreExplicit.
         var managed = NewVolume();
         var keyFile = Path.Combine(_root.Combine(DefaultPool), "_pool.json");
@@ -753,7 +757,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         var vm = _hyperV.AddVm("node-1", VmState.Running, Tag("team-b"));
         await Cycle();
         Assert.True(Directory.Exists(_root.Combine("team-b")), "the reconciler creates folders for assigned pools");
-        Directory.Delete(_root.Combine("team-b"), recursive: true); // only its _pool.json: now see that the handshake recreates it
+        Directory.Delete(_root.Combine("team-b"), recursive: true); // empty (its key is in _keys): now see that the handshake recreates it
 
         _rootState.Available = false;
         Handshake.Handle(new HandshakeRequest(), TestCallers.Authorised(_inventory, vm.Id));

@@ -335,7 +335,7 @@ public sealed class VolumeReconciler(
             var folderName = Path.GetFileName(directory);
             if (VolumeFiles.IsReservedFolder(folderName))
             {
-                // _config and _hosts: HyperVolume's own folders, never pools or volumes.
+                // _config, _hosts and _keys: HyperVolume's own folders, never pools or volumes.
                 continue;
             }
 
@@ -356,7 +356,7 @@ public sealed class VolumeReconciler(
             {
                 if (VolumeFiles.IsReservedFile(Path.GetFileName(file)))
                 {
-                    // _pool.json (the pool's key), _quota.lock: never volumes, leases or orphans.
+                    // _quota.lock, a legacy _pool.json/_pool.lock: never volumes, leases or orphans.
                     continue;
                 }
 

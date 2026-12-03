@@ -5,7 +5,7 @@ namespace HyperVolume.Agent.Auth;
 /// <summary>The key file exists: its version (last-write time and length).</summary>
 internal sealed record KeyFileFound(DateTime LastWriteUtc, long Length);
 
-/// <summary>The file system confirmed there is no key file (or no pool folder).</summary>
+/// <summary>The file system confirmed there is no key file (or no <c>_keys</c> folder).</summary>
 internal sealed record KeyFileNotFound;
 
 /// <summary>The stat itself failed (I/O error, access denied, storage hiccup): whether the file exists is unknown.</summary>
@@ -14,26 +14,27 @@ internal sealed record KeyFileStatFailed(string Reason);
 internal union KeyFileStat(KeyFileFound, KeyFileNotFound, KeyFileStatFailed);
 
 /// <summary>
-/// The agent's view of each pool's <c>_pool.json</c> on the request path. One rule set for every outcome:
+/// The agent's view of each pool's key file (<c>&lt;VhdRoot&gt;\_keys\&lt;pool folder&gt;.json</c>) on the request path. One rule set for every outcome:
 /// <list type="number">
 /// <item>Every load result is cached, negative ones included. For <see cref="FreshWindow"/> after a load, requests are
 /// answered from it with <b>no file I/O at all</b>, whatever key they carry (R4-004).</item>
 /// <item>After that, the next request starts one reload: single-flight per file, on the thread pool, bounded by
 /// <see cref="LoadTimeout"/>. It checks the pool folder, stats the file, and reads it if it changed or was last read
-/// <see cref="RefreshInterval"/> ago (every read re-checks the ACLs, so ACL-only changes and same-size rotations are
-/// seen within 30 s).</item>
+/// <see cref="RefreshInterval"/> ago (every read re-checks the ACLs of the file and of <c>_keys</c>, so ACL-only changes
+/// and same-size rotations are seen within 30 s).</item>
 /// <item>A reload that can't tell (stat failed, file busy, load timed out) keeps using the last trusted key only while
 /// the file confirmed it less than <see cref="MaxFallbackAge"/> ago; after that, retryable <see cref="PoolKeyBusy"/>
 /// (R4-005, R4-006). Not when the stat showed the file changed (R5-004): a busy or slow read of a new version fails
 /// closed with <see cref="PoolKeyBusy"/> at once.</item>
 /// <item>A definite answer from the file (not found, untrusted, unreadable, a different key) replaces the cached one
-/// at once. A confirmed-missing file is created only in a new or empty pool folder (R2-005, R4-007).</item>
+/// at once. A confirmed-missing file is created only for a pool not in use (R2-005, R4-007), creating <c>_keys</c> if
+/// needed.</item>
 /// </list>
 /// Each problem is logged when it starts or changes, never per request; that includes a load that throws (R5-007), which
 /// is cached as a retryable <see cref="PoolKeyBusy"/> like any other result. Callers must have checked that the VHDX root
 /// is available. Never logs a key.
 /// </summary>
-public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvider, ILogger<PoolKeyStore> logger)
+public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, Pools.IPoolFolderCreator folderCreator, TimeProvider timeProvider, ILogger<PoolKeyStore> logger)
 {
     /// <summary>A load's result answers requests for this long without any file I/O.</summary>
     public static readonly TimeSpan FreshWindow = TimeSpan.FromSeconds(5);
@@ -67,6 +68,9 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     private readonly ConcurrentDictionary<string, string> _problems = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _reportedUnreadable = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (string Verdict, (DateTime, long) Version)> _aclReported = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Pool folders already checked for a legacy <c>_pool.json</c> (one Warning per pool per process).</summary>
+    private readonly ConcurrentDictionary<string, byte> _legacyChecked = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Stats a key file, telling "not found" from "the stat failed" (R3-008: <see cref="FileInfo.Exists"/> is false for
@@ -140,8 +144,8 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     internal Task? InFlight(string poolPath) => _loading.TryGetValue(PoolKeyFiles.PathFor(poolPath), out var load) ? load.Result.Task : null;
 
     /// <summary>
-    /// Creates the pool's key file if the file system confirms it is missing, in a new or empty pool folder only. Called
-    /// when the agent creates a pool folder; requests create a missing file through their reload.
+    /// Creates the pool's key file if the file system confirms it is missing, for a pool not in use only. Called when the
+    /// agent creates a pool folder; requests create a missing file through their reload.
     /// </summary>
     public void Ensure(string poolPath, string pool)
     {
@@ -193,6 +197,8 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
             return Remember(path, new PoolKeyFolderUnavailable(unavailable.Reason), previous);
         }
 
+        WarnAboutLegacyKeyFile(poolPath, pool);
+
         switch (Stat(path).Value)
         {
             case KeyFileNotFound:
@@ -227,8 +233,9 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     }
 
     /// <summary>
-    /// The file is confirmed missing: creates it (exclusively; a racing agent's file wins) unless the pool folder shows the
-    /// pool has been used, in which case it is <see cref="PoolKeyMissing"/> with one Error and only <c>auth init</c> creates it.
+    /// The file is confirmed missing: creates it (exclusively; a racing agent's file wins), and <c>_keys</c> first if
+    /// needed, unless the pool is in use or has had a key (<see cref="InUse"/>), in which case it is
+    /// <see cref="PoolKeyMissing"/> with one Error and only <c>auth init</c> creates it.
     /// </summary>
     private PoolKeyResult Create(string poolPath, string path, string pool)
     {
@@ -237,9 +244,21 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
             // R2-005 / R4-007: a pool that is or was in use must not silently get a new key: that would lock out every node
             // of the cluster with no hint why. A human restores the file or runs 'auth init' and updates the Secret.
             SetProblem(path, Missing, _ => logger.LogError(
-                "The key file {Path} of pool {Pool} is missing, but the pool folder is in use or has had a key ({Evidence}). The agent won't create a new key on its own: that pool's requests get poolKeyUnavailable. If the key file can't be restored, run 'HyperVolume.Agent.exe auth init{PoolArgument}' on a Hyper-V host and put the new key into the cluster's {Secret} Secret ('auth show-key').",
-                path, pool, evidence, pool == Pools.PoolNames.DefaultFolder ? "" : " --pool " + pool, RequestAuthoriser.SecretName));
+                "The key file {Path} of pool {Pool} is missing, but the pool is in use or has had a key ({Evidence}). The agent won't create a new key on its own: that pool's requests get poolKeyUnavailable. Restore the key file, or run 'HyperVolume.Agent.exe auth init{PoolArgument}' on a Hyper-V host and put the new key into the cluster's {Secret} Secret ('auth show-key').",
+                path, pool, evidence, PoolArgument(pool), RequestAuthoriser.SecretName));
             return Remember(path, new PoolKeyMissing(), read: null);
+        }
+
+        switch (PoolKeyFiles.EnsureKeysFolder(PoolKeyFiles.RootOf(poolPath), folderCreator).Value)
+        {
+            case Pools.PoolFolderUnavailable unavailable:
+                SetProblem(path, "keys folder", _ => logger.LogWarning(
+                    "Could not create the key folder for the key file of pool {Pool}: {Reason}. That pool's requests get vhdRootUnavailable until it can be created.",
+                    pool, unavailable.Reason));
+                return Remember(path, new PoolKeyFolderUnavailable(unavailable.Reason), read: null);
+            case Pools.PoolFolderReady { Created: true, Path: var keysFolder }:
+                logger.LogInformation("Created the key folder {KeysFolder} (SYSTEM and Administrators only) for pool {Pool}", keysFolder, pool);
+                break;
         }
 
         var result = PoolKeyFiles.Create(poolPath, timeProvider.GetUtcNow());
@@ -362,10 +381,11 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
     }
 
     /// <summary>
-    /// Why the pool folder counts as used (any file other than the key file itself and <c>_quota.lock</c>: a volume, a
-    /// lease, and also <c>_pool.lock</c> or a <c>_pool.json.*.tmp</c>, which only a key's create or rotate leaves,
-    /// R4-007), or null for a new or empty folder (or one from a pre-auth agent without volumes), where a key may be
-    /// created automatically.
+    /// Why the pool counts as used, or null for a new or empty one, where a key may be created automatically. Used: any
+    /// file in the pool folder other than <c>_quota.lock</c> (a volume, a lease, or a legacy <c>_pool.json</c> /
+    /// <c>_pool.lock</c>: the pool had a key under the old layout, and its cluster's Secret holds that key), or the
+    /// pool's own <c>.lock</c> or <c>.json.*.tmp</c> in <c>_keys</c>, which only a key's create or rotate leaves (R4-007).
+    /// A folder whose files can't be listed counts as used (don't create a key blind).
     /// </summary>
     private static string? InUse(string poolPath)
     {
@@ -374,9 +394,31 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
             var other = Directory.EnumerateFiles(poolPath)
                 .Select(Path.GetFileName)
                 .FirstOrDefault(name => name is not null
-                    && !string.Equals(name, PoolKeyFiles.FileName, StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(name, Volumes.VolumeFiles.QuotaLockFileName, StringComparison.OrdinalIgnoreCase));
-            return other is null ? null : $"it contains '{other}'";
+            if (other is not null)
+            {
+                return $"the pool folder contains '{other}'";
+            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // A new pool: nothing in it yet.
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"the pool folder's files can't be listed: {ex.Message}";
+        }
+
+        var lockName = Path.GetFileName(PoolKeyFiles.LockPathFor(poolPath));
+        var tempPrefix = Path.GetFileName(PoolKeyFiles.PathFor(poolPath)) + ".";
+        try
+        {
+            var leftover = Directory.EnumerateFiles(PoolKeyFiles.KeysFolderFor(poolPath), PoolKeyFiles.PoolFolderOf(poolPath) + ".*")
+                .Select(Path.GetFileName)
+                .FirstOrDefault(name => name is not null
+                    && (string.Equals(name, lockName, StringComparison.OrdinalIgnoreCase)
+                        || (name.StartsWith(tempPrefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))));
+            return leftover is null ? null : $"the key folder contains '{leftover}'";
         }
         catch (DirectoryNotFoundException)
         {
@@ -384,35 +426,75 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Can't tell: don't create a key blind.
-            return $"its files can't be listed: {ex.Message}";
+            return $"the key folder's files can't be listed: {ex.Message}";
+        }
+    }
+
+    private static string PoolArgument(string pool) => pool == Pools.PoolNames.DefaultFolder ? "" : " --pool " + pool;
+
+    /// <summary>
+    /// A <c>_pool.json</c> left in the pool folder by an older version is never read or trusted (Hyper-V re-permissions
+    /// pool folders); one Warning per pool per process tells the admin it is unused, how to get a key in <c>_keys</c>,
+    /// and to delete it. The agent never deletes it. Checked again on a later load only if the stat failed.
+    /// </summary>
+    private void WarnAboutLegacyKeyFile(string poolPath, string pool)
+    {
+        if (_legacyChecked.ContainsKey(poolPath))
+        {
+            return;
+        }
+
+        var legacy = Path.Combine(poolPath, Volumes.VolumeFiles.LegacyPoolKeyFileName);
+        switch (Volumes.VolumeFiles.Stat(legacy).Value)
+        {
+            case Volumes.VolumeFileFound when _legacyChecked.TryAdd(poolPath, 0):
+                logger.LogWarning(
+                    "The pool folder of pool {Pool} has {LegacyFile} from an older HyperVolume version. It is no longer used: pool keys live in {KeysFolder} now. If the pool has no key there yet, run 'HyperVolume.Agent.exe auth init{PoolArgument}' on a Hyper-V host and put the new key into the cluster's {Secret} Secret ('auth show-key'). Then delete {LegacyFile} (and {LegacyLock}, if present); the agent never deletes them.",
+                    pool, legacy, PoolKeyFiles.KeysFolderFor(poolPath), PoolArgument(pool), RequestAuthoriser.SecretName, legacy, Volumes.VolumeFiles.LegacyPoolKeyLockFileName);
+                break;
+            case Volumes.VolumeFileNotFound:
+                _legacyChecked.TryAdd(poolPath, 0);
+                break;
         }
     }
 
     /// <summary>
-    /// Checks the key file's and the pool folder's ACLs (R2-004), on every (re)load of the file, so an ACL-only change is
-    /// seen within <see cref="RefreshInterval"/>. The key file's verdict is the one taken through the handle the key was
-    /// read from (<see cref="PoolKeyFound.Acl"/>, R3-003): someone who can replace files in the folder can't get a
+    /// Checks the ACLs of the key file and of <c>_keys</c> (R2-004), on every (re)load of the file, so an ACL-only change
+    /// is seen within <see cref="RefreshInterval"/>. The key file's verdict is the one taken through the handle the key
+    /// was read from (<see cref="PoolKeyFound.Acl"/>, R3-003): someone who can replace files in the folder can't get a
     /// planted key trusted by restoring the real file before the check. Only a key this agent just created (whose value
     /// didn't come from the file) is checked by path. A key file that others can modify, re-permission or own, or whose ACL
-    /// can't be read, is not trusted: <see cref="PoolKeyUntrusted"/> (fail closed). Read-only exposure of the file, and a
-    /// folder others can create or delete files in, are logged at Error but don't refuse requests. Each problem is logged
-    /// when it first appears, when it changes, and for each new version of the file; not on every refresh.
+    /// can't be read, is not trusted: <see cref="PoolKeyUntrusted"/> (fail closed). The same for every key file when
+    /// <c>_keys</c> is owned by someone else, others can create, delete or re-permission files in it, or its ACL can't be
+    /// read: the VHDX root grants Authenticated Users Modify on a real CSV, so a <c>_keys</c> pre-created by another user
+    /// must not be trusted. Read-only exposure (of the file, or listing <c>_keys</c>) is logged at Error but doesn't
+    /// refuse requests. The pool folder isn't checked: Hyper-V legitimately re-permissions it. Each file problem is logged
+    /// when it first appears, when it changes, and for each new version of the file; a <c>_keys</c> problem when it first
+    /// appears or changes. Not on every refresh.
     /// </summary>
     private PoolKeyResult Vet(string path, (DateTime, long) version, string pool, PoolKeyResult found)
     {
         var fileAcl = found.Value is PoolKeyFound { Acl: { } fromHandle } ? fromHandle : acl.Verify(path);
         var folder = Path.GetDirectoryName(path)!;
-        switch (acl.VerifyFolder(folder).Value)
+        PoolKeyUntrusted? folderUntrusted = null;
+        switch (acl.VerifyKeysFolder(folder).Value)
         {
-            case PoolKeyAclTooOpen open:
-                ReportAcl(folder, version, $"open:{string.Join(",", open.Principals)}", () => logger.LogError(
-                    "The pool folder {PoolFolder} of pool {Pool} lets {Principals} create, delete or re-permission files in it: they could replace the key file. {Advice}",
-                    folder, pool, string.Join(", ", open.Principals), AuthCommand.UntrustedKeyAdvice(pool)));
+            case PoolKeyAclUnsafe @unsafe:
+                ReportAcl(folder, default, $"unsafe:{string.Join(",", @unsafe.Principals)}", () => logger.LogError(
+                    "The key folder {KeysFolder} is owned by, or lets, {Principals} create, delete, replace or re-permission files in it: someone could have planted a key file. The agent doesn't trust any key in it: every pool's requests get poolKeyUnavailable. {Advice}",
+                    folder, string.Join(", ", @unsafe.Principals), AuthCommand.UntrustedKeysFolderAdvice(folder)));
+                folderUntrusted = new PoolKeyUntrusted($"the key folder can be modified or is owned by {string.Join(", ", @unsafe.Principals)}");
                 break;
             case PoolKeyAclUnknown unknown:
-                ReportAcl(folder, version, $"unknown:{unknown.Reason}", () => logger.LogWarning(
-                    "Could not check the ACL of the pool folder {PoolFolder} of pool {Pool}: {Reason}", folder, pool, unknown.Reason));
+                ReportAcl(folder, default, $"unknown:{unknown.Reason}", () => logger.LogError(
+                    "Could not check the ACL of the key folder {KeysFolder}: {Reason}. The agent doesn't trust a key in a folder it can't check: every pool's requests get poolKeyUnavailable. {Advice}",
+                    folder, unknown.Reason, AuthCommand.UntrustedKeysFolderAdvice(folder)));
+                folderUntrusted = new PoolKeyUntrusted($"the key folder's ACL can't be read: {unknown.Reason}");
+                break;
+            case PoolKeyAclTooOpen open:
+                ReportAcl(folder, default, $"open:{string.Join(",", open.Principals)}", () => logger.LogError(
+                    "The key folder {KeysFolder} can be listed or read by {Principals}; only SYSTEM and Administrators should have access to it. {Advice}",
+                    folder, string.Join(", ", open.Principals), AuthCommand.UntrustedKeysFolderAdvice(folder)));
                 break;
             default:
                 ReportAclCleared(folder, pool);
@@ -435,10 +517,10 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, TimeProvider timeProvi
                 ReportAcl(path, version, $"open:{string.Join(",", open.Principals)}", () => logger.LogError(
                     "The key file {Path} of pool {Pool} is readable by {Principals}; only SYSTEM and Administrators should be able to read, change or own it. {Advice}",
                     path, pool, string.Join(", ", open.Principals), AuthCommand.UntrustedKeyAdvice(pool)));
-                return found;
+                return folderUntrusted ?? found;
             default:
                 ReportAclCleared(path, pool);
-                return found;
+                return folderUntrusted ?? found;
         }
     }
 

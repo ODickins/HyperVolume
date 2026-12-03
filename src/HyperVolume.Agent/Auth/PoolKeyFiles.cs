@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace HyperVolume.Agent.Auth;
 
 /// <summary>
-/// A pool's keys from <c>&lt;pool folder&gt;\_pool.json</c>. <see cref="ToString"/> never prints the keys: never log one,
+/// A pool's keys from <c>&lt;VhdRoot&gt;\_keys\&lt;pool folder&gt;.json</c>. <see cref="ToString"/> never prints the keys: never log one,
 /// any part of one, or a hash of one.
 /// </summary>
 public sealed record PoolKey(string AuthKey, DateTimeOffset AuthKeyCreatedUtc, string? PreviousAuthKey, DateTimeOffset? PreviousAuthKeyExpiresUtc)
@@ -29,7 +29,7 @@ public sealed record PoolKey(string AuthKey, DateTimeOffset AuthKeyCreatedUtc, s
 /// </summary>
 public sealed record PoolKeyFound(PoolKey Key, bool Created = false, PoolKeyAclResult? Acl = null);
 
-/// <summary>No <c>_pool.json</c> in the pool folder (or no pool folder).</summary>
+/// <summary>No key file for the pool in <c>_keys</c> (or no <c>_keys</c> folder).</summary>
 public sealed record PoolKeyMissing;
 
 /// <summary>The file exists but can't be read or parsed. Never overwritten automatically: a human has to look at it.</summary>
@@ -39,20 +39,21 @@ public sealed record PoolKeyUnreadable(string Reason);
 public sealed record PoolKeyBusy(string Reason);
 
 /// <summary>
-/// A new key file couldn't be written (temp file write, disk full, access denied on the pool folder, a failed move).
+/// A new key file couldn't be written (temp file write, disk full, access denied on <c>_keys</c>, a failed move).
 /// The existing key file, if any, is unchanged and still valid: never a reason to remove it.
 /// </summary>
 public sealed record PoolKeyWriteFailed(string Reason);
 
 /// <summary>
 /// The key file was read but isn't trusted: others can modify or own it, or its ACL can't be checked (see
-/// <c>PoolKeyStore</c>). Requests get <c>poolKeyUnavailable</c>. Only the agent's store returns this.
+/// <c>PoolKeyStore</c>), or the <c>_keys</c> folder it is in isn't restricted. Requests get <c>poolKeyUnavailable</c>.
+/// Only the agent's store returns this.
 /// </summary>
 public sealed record PoolKeyUntrusted(string Reason);
 
 /// <summary>
-/// The pool folder isn't there and can't be created right now (VHDX root unavailable, marker missing, an I/O error), so
-/// there is no key file to read. Only the agent's request-path load returns this (R3-006); requests get the retryable
+/// The pool folder or the <c>_keys</c> folder isn't there and can't be created right now (VHDX root unavailable, marker
+/// missing, an I/O error), so there is no key file to read or create. Only the agent's request-path load returns this (R3-006); requests get the retryable
 /// <c>vhdRootUnavailable</c>, as when the root itself is unavailable.
 /// </summary>
 public sealed record PoolKeyFolderUnavailable(string Reason);
@@ -68,23 +69,78 @@ public sealed record PoolKeyPreviousInGrace(DateTimeOffset PreviousExpiresUtc);
 public union PoolKeyRotateResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyPreviousInGrace, PoolKeyWriteFailed);
 
 /// <summary>
-/// <c>&lt;VhdRoot&gt;\&lt;pool folder&gt;\_pool.json</c>: <c>{authKey, authKeyCreatedUtc, previousAuthKey, previousAuthKeyExpiresUtc}</c>.
-/// Never written in place: created and rotated by writing a flushed temp file and moving it into place, so readers and
-/// crashes never see an empty or partial file. Creation and rotation are serialised by <c>_pool.lock</c>, so racing
-/// creators end up with exactly one key (a later one finds the file and reads it). An unreadable file is never replaced. Reasons in results never quote file content (it could contain a key).
+/// <c>&lt;VhdRoot&gt;\_keys\&lt;pool folder&gt;.json</c> (<c>_keys\_default.json</c> for the default pool):
+/// <c>{authKey, authKeyCreatedUtc, previousAuthKey, previousAuthKeyExpiresUtc}</c>. Not in the pool folder: Hyper-V
+/// re-permissions a pool folder when it attaches a disk from it (verified on a real host), and the key would inherit that.
+/// Every method takes the pool folder's path (<c>&lt;VhdRoot&gt;\&lt;pool folder&gt;</c>) and derives the key's paths
+/// from it. Never written in place: created and rotated by writing a flushed temp file (<c>&lt;pool folder&gt;.json.&lt;guid&gt;.tmp</c>)
+/// and moving it into place, so readers and crashes never see an empty or partial file; each version gets its own
+/// protected DACL (SYSTEM + Administrators, owner Administrators). Creation and rotation are serialised by
+/// <c>_keys\&lt;pool folder&gt;.lock</c>, so racing creators end up with exactly one key (a later one finds the file and
+/// reads it). An unreadable file is never replaced. Reasons in results never quote file content (it could contain a key).
 /// </summary>
 public static class PoolKeyFiles
 {
-    public const string FileName = Volumes.VolumeFiles.PoolKeyFileName;
+    /// <summary>The key file's extension: <c>_keys\&lt;pool folder&gt;.json</c>.</summary>
+    public const string KeyExtension = ".json";
 
-    /// <summary>Serialises rotations across hosts (see <see cref="Rotate(string, DateTimeOffset, TimeSpan)"/>).</summary>
-    public const string LockFileName = Volumes.VolumeFiles.PoolKeyLockFileName;
+    /// <summary>The rotation lock's extension: <c>_keys\&lt;pool folder&gt;.lock</c> (see <see cref="Rotate(string, DateTimeOffset, TimeSpan, bool)"/>).</summary>
+    public const string LockExtension = ".lock";
 
     private const int MaxBytes = 64 * 1024;
     private const int MaxKeyLength = 256;
     private const int Attempts = 5;
 
-    public static string PathFor(string poolPath) => Path.Combine(poolPath, FileName);
+    /// <summary>The VHDX root a pool folder path is in.</summary>
+    public static string RootOf(string poolPath) =>
+        Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(poolPath)) ?? throw new ArgumentException($"'{poolPath}' is not a pool folder path", nameof(poolPath));
+
+    /// <summary>The pool folder's name (<c>_default</c> or a normalised pool name).</summary>
+    public static string PoolFolderOf(string poolPath) => Path.GetFileName(Path.TrimEndingDirectorySeparator(poolPath));
+
+    /// <summary><c>&lt;VhdRoot&gt;\_keys</c> for the pool folder <paramref name="poolPath"/>.</summary>
+    public static string KeysFolderFor(string poolPath) => Volumes.VolumeFiles.KeysFolderPath(RootOf(poolPath));
+
+    /// <summary><c>&lt;VhdRoot&gt;\_keys\&lt;pool folder&gt;.json</c>.</summary>
+    public static string PathFor(string poolPath) => Path.Combine(KeysFolderFor(poolPath), PoolFolderOf(poolPath) + KeyExtension);
+
+    /// <summary><c>&lt;VhdRoot&gt;\_keys\&lt;pool folder&gt;.lock</c>: the pool's key create/rotate lock.</summary>
+    public static string LockPathFor(string poolPath) => Path.Combine(KeysFolderFor(poolPath), PoolFolderOf(poolPath) + LockExtension);
+
+    /// <summary>The search pattern for the pool's temp files in <c>_keys</c> (<c>&lt;pool folder&gt;.json.*.tmp</c>).</summary>
+    public static string TempPatternFor(string poolPath) => PoolFolderOf(poolPath) + KeyExtension + ".*.tmp";
+
+    /// <summary>
+    /// Creates <c>&lt;VhdRoot&gt;\_keys</c> if it doesn't exist, with <paramref name="creator"/> (production: SYSTEM +
+    /// Administrators only, inheritance disabled, owner Administrators), and only while the root's marker exists (the
+    /// caller has checked the root is available): with a CSV offline its path can resolve to the system drive. An
+    /// existing folder is left as it is; the key ACL check decides whether it can be trusted.
+    /// </summary>
+    public static Pools.PoolFolderResult EnsureKeysFolder(string root, Pools.IPoolFolderCreator creator)
+    {
+        ArgumentNullException.ThrowIfNull(creator);
+        var folder = Volumes.VolumeFiles.KeysFolderPath(root);
+        try
+        {
+            if (Directory.Exists(folder))
+            {
+                return new Pools.PoolFolderReady(folder, Created: false);
+            }
+
+            var marker = Storage.VhdRootMarker.PathFor(root);
+            if (!File.Exists(marker))
+            {
+                return new Pools.PoolFolderUnavailable($"the VHDX root marker '{marker}' is missing");
+            }
+
+            creator.Create(folder);
+            return new Pools.PoolFolderReady(folder, Created: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new Pools.PoolFolderUnavailable($"cannot create '{folder}': {ex.Message}");
+        }
+    }
 
     /// <summary>A new key: a random (v4) UUID, lowercase with dashes.</summary>
     public static string NewKey() => Guid.NewGuid().ToString("D");
@@ -183,11 +239,12 @@ public static class PoolKeyFiles
     }
 
     /// <summary>
-    /// Creates the file with a new key if it doesn't exist. Under <c>_pool.lock</c> (the rotation lock), the content is
-    /// written and flushed to a temp file, then moved into place without overwriting, so a crash never leaves an empty or
-    /// partial <c>_pool.json</c>, and racing agents end up with exactly one key: whoever gets the lock second finds the
-    /// file and reads it. (The lock, not the move, decides the race: a no-overwrite move is atomic on NTFS but is
-    /// check-then-rename in .NET on Linux.) An existing key is never replaced here. The pool folder must exist.
+    /// Creates the file with a new key if it doesn't exist. Under the pool's <c>.lock</c> (the rotation lock), the content
+    /// is written and flushed to a temp file, then moved into place without overwriting, so a crash never leaves an empty
+    /// or partial key file, and racing agents end up with exactly one key: whoever gets the lock second finds the file and
+    /// reads it. (The lock, not the move, decides the race: a no-overwrite move is atomic on NTFS but is check-then-rename
+    /// in .NET on Linux.) An existing key is never replaced here. <c>_keys</c> must exist (<see cref="EnsureKeysFolder"/>);
+    /// without it the result is <see cref="PoolKeyMissing"/>.
     /// </summary>
     public static PoolKeyResult Create(string poolPath, DateTimeOffset now) => Create(poolPath, now, beforeCommit: null);
 
@@ -249,9 +306,9 @@ public static class PoolKeyFiles
 
     /// <summary>
     /// <c>auth rotate-key</c>: a new current key; the old one becomes the previous key until <paramref name="now"/> +
-    /// <paramref name="grace"/>. Serialised across hosts by <c>_pool.lock</c> (an exclusive <see cref="FileShare.None"/>
-    /// handle, see <see cref="TryLock"/>); under it the file is re-read, the new content
-    /// written and flushed to a temp file, then moved over <c>_pool.json</c>. A crash at any point leaves either the old
+    /// <paramref name="grace"/>. Serialised across hosts by the pool's <c>.lock</c> in <c>_keys</c> (an exclusive
+    /// <see cref="FileShare.None"/> handle, see <see cref="TryLock"/>); under it the file is re-read, the new content
+    /// written and flushed to a temp file, then moved over the key file. A crash at any point leaves either the old
     /// or the new file, never an empty or partial one. Refuses a missing or unreadable file, and (unless
     /// <paramref name="force"/>) a file whose previous key is still in its grace period: rotating again would drop it at
     /// once, refusing nodes that haven't picked up the current key yet.
@@ -431,8 +488,8 @@ public static class PoolKeyFiles
             ? parsed
             : null;
 
-    /// <summary>A unique temp file beside the key file (<c>.tmp</c>: never a volume, lease or reserved name).</summary>
-    private static string TempPathFor(string poolPath) => Path.Combine(poolPath, $"{FileName}.{Guid.NewGuid():N}.tmp");
+    /// <summary>A unique temp file beside the key file in <c>_keys</c>: <c>&lt;pool folder&gt;.json.&lt;guid&gt;.tmp</c>.</summary>
+    private static string TempPathFor(string poolPath) => $"{PathFor(poolPath)}.{Guid.NewGuid():N}.tmp";
 
     /// <summary>Writes the whole file to a new path and flushes it to disk before anything points at it.</summary>
     private static void WriteNew(string path, PoolKey key)
@@ -444,7 +501,48 @@ public static class PoolKeyFiles
             stream.Flush(flushToDisk: true);
         }
 
+        Protect(path);
         GiveToAdministrators(path);
+    }
+
+    /// <summary>
+    /// Gives a new key file (the temp file, before it is moved into place) its own protected DACL: SYSTEM and
+    /// BUILTIN\Administrators full control, inheritance disabled, so nothing granted on <c>_keys</c> or above it can open
+    /// it up. Best effort, Windows only: if it fails, the file keeps what it inherited from <c>_keys</c> and the ACL check
+    /// reports anything else.
+    /// </summary>
+    private static void Protect(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            new FileInfo(path).SetAccessControl(RestrictedFileSecurity());
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException or IOException or SystemException)
+        {
+            // The ACL check reports what the file ended up with.
+        }
+    }
+
+    /// <summary>The key file's DACL: SYSTEM + BUILTIN\Administrators full control, protected (no inherited entries).</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public static System.Security.AccessControl.FileSecurity RestrictedFileSecurity()
+    {
+        var security = new System.Security.AccessControl.FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var sid in new[] { System.Security.Principal.WellKnownSidType.LocalSystemSid, System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid })
+        {
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                new System.Security.Principal.SecurityIdentifier(sid, null),
+                System.Security.AccessControl.FileSystemRights.FullControl,
+                System.Security.AccessControl.AccessControlType.Allow));
+        }
+
+        return security;
     }
 
     /// <summary>
@@ -474,14 +572,14 @@ public static class PoolKeyFiles
     }
 
     /// <summary>
-    /// Takes <c>_pool.lock</c>: an exclusive (<see cref="FileShare.None"/>) handle; a crashed holder's handle, and so the
+    /// Takes the pool's lock file <c>_keys\&lt;pool folder&gt;.lock</c>: an exclusive (<see cref="FileShare.None"/>) handle; a crashed holder's handle, and so the
     /// lock, goes with it. The file itself stays (never deleted on close: on Linux that would let a waiter lock an
     /// unlinked file while a third opener creates a new one); a file without a handle is not a lock. Null on success;
     /// otherwise why not (busy after retries, missing folder).
     /// </summary>
     private static PoolKeyResult? TryLock(string poolPath, out FileStream? handle)
     {
-        var path = Path.Combine(poolPath, LockFileName);
+        var path = LockPathFor(poolPath);
         handle = null;
         for (var attempt = 1; ; attempt++)
         {
@@ -511,15 +609,16 @@ public static class PoolKeyFiles
     internal static readonly TimeSpan StaleTempAge = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// Deletes leftover <c>_pool.json.&lt;guid&gt;.tmp</c> files (R2-007): each holds a key, and the previous key, so
-    /// keeping them would keep expired keys on disk. Called under <c>_pool.lock</c>, where nobody else writes a temp
-    /// file; the age check (file system time) is a second guard. Failures are ignored (retried next time).
+    /// Deletes this pool's leftover <c>_keys\&lt;pool folder&gt;.json.&lt;guid&gt;.tmp</c> files (R2-007): each holds a
+    /// key, and the previous key, so keeping them would keep expired keys on disk. Called under the pool's <c>.lock</c>,
+    /// where nobody else writes a temp file for this pool (other pools' temps are never touched); the age check (file
+    /// system time) is a second guard. Failures are ignored (retried next time).
     /// </summary>
     private static void SweepStaleTemps(string poolPath)
     {
         try
         {
-            foreach (var temp in Directory.EnumerateFiles(poolPath, FileName + ".*.tmp"))
+            foreach (var temp in Directory.EnumerateFiles(KeysFolderFor(poolPath), TempPatternFor(poolPath)))
             {
                 if (DateTime.UtcNow - File.GetLastWriteTimeUtc(temp) >= StaleTempAge)
                 {

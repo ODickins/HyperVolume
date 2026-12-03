@@ -95,18 +95,27 @@ public static class VolumeFiles
         };
     }
 
-    /// <summary><c>_config</c> (cluster.json) and <c>_hosts</c> (host status files): HyperVolume's own, never pools or volumes.</summary>
+    /// <summary>
+    /// <c>_config</c> (cluster.json), <c>_hosts</c> (host status files) and <c>_keys</c> (pool keys): HyperVolume's own,
+    /// never pools or volumes.
+    /// </summary>
     public const string ConfigFolder = "_config";
 
     public const string HostsFolder = "_hosts";
 
-    public static readonly IReadOnlyList<string> ReservedFolders = [ConfigFolder, HostsFolder];
+    /// <summary>The pools' key files (see <c>Auth.PoolKeyFiles</c>): <c>_keys\&lt;pool folder&gt;.json</c>.</summary>
+    public const string KeysFolder = "_keys";
 
-    /// <summary>The pool's key file (see <c>Auth.PoolKeyFiles</c>).</summary>
-    public const string PoolKeyFileName = "_pool.json";
+    public static readonly IReadOnlyList<string> ReservedFolders = [ConfigFolder, HostsFolder, KeysFolder];
 
-    /// <summary>Serialises key rotations across hosts (see <c>Auth.PoolKeyFiles.Rotate</c>).</summary>
-    public const string PoolKeyLockFileName = "_pool.lock";
+    /// <summary>
+    /// The pool's key file before keys moved to <c>_keys</c> (Hyper-V re-permissions a pool folder when it attaches a
+    /// disk from it, which opened the key up). Never read or trusted; still reserved, so scans skip it.
+    /// </summary>
+    public const string LegacyPoolKeyFileName = "_pool.json";
+
+    /// <summary>The old key rotation lock beside <see cref="LegacyPoolKeyFileName"/>. Never used; still reserved.</summary>
+    public const string LegacyPoolKeyLockFileName = "_pool.lock";
 
     /// <summary>The cross-host quota lock (see <c>Pools.PoolQuotaLock</c>).</summary>
     public const string QuotaLockFileName = "_quota.lock";
@@ -115,7 +124,7 @@ public static class VolumeFiles
     /// HyperVolume's own files in a pool folder: never volumes, leases, orphans or usage, never listed or warned about.
     /// Volume names can't start with <c>_</c> anyway; this makes the rule explicit wherever a pool folder is scanned.
     /// </summary>
-    public static readonly IReadOnlyList<string> ReservedFiles = [PoolKeyFileName, PoolKeyLockFileName, QuotaLockFileName];
+    public static readonly IReadOnlyList<string> ReservedFiles = [LegacyPoolKeyFileName, LegacyPoolKeyLockFileName, QuotaLockFileName];
 
     public static bool IsReservedFile(string fileName) =>
         ReservedFiles.Any(r => string.Equals(r, fileName, StringComparison.OrdinalIgnoreCase));
@@ -126,6 +135,8 @@ public static class VolumeFiles
     public static string ConfigFolderPath(string root) => Path.Combine(root, ConfigFolder);
 
     public static string HostsFolderPath(string root) => Path.Combine(root, HostsFolder);
+
+    public static string KeysFolderPath(string root) => Path.Combine(root, KeysFolder);
 
     /// <summary>Canonical pool folder name for a folder found under the root, or null if it isn't a pool folder.</summary>
     public static string? PoolFolderOrNull(string folderName)

@@ -96,7 +96,8 @@ public enum ErrorCode
     ClusterConfigUnavailable,
 
     /// <summary>
-    /// The caller's pool key file (<c>_pool.json</c>) can't be read right now (unreadable, being written by another host).
+    /// The caller's pool key file (<c>_keys\&lt;pool folder&gt;.json</c> in the VHDX root) can't be used right now (missing in a
+    /// pool in use, unreadable, not trusted because of its or <c>_keys</c>' ACL, being written by another host).
     /// Retry: it needs a human if it persists; the agent never overwrites it.
     /// </summary>
     [JsonStringEnumMemberName("poolKeyUnavailable")]

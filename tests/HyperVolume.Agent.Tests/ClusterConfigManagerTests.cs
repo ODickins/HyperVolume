@@ -404,6 +404,8 @@ public sealed class ClusterConfigManagerTests : IDisposable
     [InlineData("_config")]
     [InlineData("_hosts")]
     [InlineData("_CONFIG")]
+    [InlineData("_keys")]
+    [InlineData("_Keys")]
     public void ReservedFolders_AreNeverPools(string folder)
     {
         Assert.True(VolumeFiles.IsReservedFolder(folder));

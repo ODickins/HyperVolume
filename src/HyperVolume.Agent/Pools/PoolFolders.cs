@@ -20,8 +20,10 @@ public interface IPoolFolderCreator
 }
 
 /// <summary>
-/// New pool folders get SYSTEM and BUILTIN\Administrators full control with inheritance from the parent disabled.
-/// Hyper-V grants each VM access to the individual VHDX files it attaches, so nothing else needs rights.
+/// New pool folders (and the reserved <c>_config</c>, <c>_hosts</c> and <c>_keys</c>) get SYSTEM and
+/// BUILTIN\Administrators full control with inheritance from the parent disabled, owner BUILTIN\Administrators.
+/// Hyper-V grants each VM access to the individual VHDX files it attaches (and, verified on a real host, adds its own
+/// entries to a pool folder when it attaches a disk from it), so nothing else needs rights.
 /// </summary>
 public sealed class RestrictedPoolFolderCreator : IPoolFolderCreator
 {
@@ -135,8 +137,8 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
             creator.Create(path);
             logger.LogInformation("Created pool folder {PoolFolder} for pool {Pool}", path, pool.Name);
 
-            // The pool's key is created with its folder (exclusively: a racing agent's key wins). It inherits the
-            // folder's SYSTEM + Administrators ACL.
+            // The pool's key is created with its folder (exclusively: a racing agent's key wins), in <VhdRoot>\_keys
+            // (created if needed, SYSTEM + Administrators only), never in the pool folder: Hyper-V re-permissions it.
             keys.Ensure(path, pool.Name);
             return new PoolFolderReady(path, Created: true);
         }
