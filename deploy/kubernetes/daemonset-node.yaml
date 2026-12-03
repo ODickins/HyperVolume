@@ -56,6 +56,7 @@ spec:
             - --endpoint=unix:///csi/csi.sock
             - --key-file=/etc/hypervolume/auth/authKey
             - --kubelet-dir=/var/lib/kubelet
+            - --http-port=9811
           env:
             # The orphan check reads this Node's status.volumesInUse.
             - name: NODE_NAME
@@ -73,6 +74,19 @@ spec:
             - name: healthz
               containerPort: 9808
               protocol: TCP
+            # The driver's own /readyz and /metrics.
+            - name: http
+              containerPort: 9811
+              protocol: TCP
+          # Ready = the agent answers (handshake with inventory and a storage ID), the startup self-check passed, and
+          # the node's storage ID hasn't changed since the driver started. Not ready never restarts anything.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           # Process health only (CSI Probe through the liveness-probe sidecar); agent health is not liveness.
           livenessProbe:
             httpGet:

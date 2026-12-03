@@ -1,0 +1,124 @@
+# The resizer (design §2): external-resizer in trivial mode beside the driver in --mode resizer, which answers only
+# Identity, ControllerGetCapabilities (empty) and NodeGetCapabilities (EXPAND_VOLUME). Key-less: no Secret, no vsock,
+# no host access; both containers non-root (65532), read-only root filesystem, no capabilities. The real expansion
+# happens on the node (NodeExpandVolume: agent resizeVolume, SCSI rescan, xfs_growfs / resize2fs).
+#
+# One replica with leader election (a second replica during a rollout waits for the lease). Verified locally with
+# test/resizer/run-resizer-startup.sh: the pinned external-resizer selects trivial mode against this driver.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hypervolume-csi-resizer
+  namespace: hypervolume-system
+  labels:
+    app.kubernetes.io/name: hypervolume-csi
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: resizer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hypervolume-csi
+      app.kubernetes.io/component: resizer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hypervolume-csi
+        app.kubernetes.io/part-of: hypervolume
+        app.kubernetes.io/component: resizer
+      annotations:
+        kubectl.kubernetes.io/default-container: csi-resizer
+    spec:
+      serviceAccountName: hypervolume-csi-resizer
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        kubernetes.io/os: linux
+      containers:
+        - name: hypervolume-csi
+          image: ghcr.io/odickins/hypervolume-csi:0.1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --mode=resizer
+            - --endpoint=unix:///csi/csi.sock
+            - --http-port=9811
+          ports:
+            - name: http
+              containerPort: 9811
+              protocol: TCP
+          # /readyz is always ok in resizer mode once the socket is served; /metrics has the per-RPC counts.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+
+        - name: csi-resizer
+          image: registry.k8s.io/sig-storage/csi-resizer:v2.3.1@sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc
+          imagePullPolicy: IfNotPresent
+          args:
+            - --csi-address=/csi/csi.sock
+            - --leader-election
+            - --timeout=120s
+            # No ControllerExpandVolume can fail "in use" (trivial mode), so no Pod informer is needed.
+            - --handle-volume-inuse-error=false
+            - --http-endpoint=:9812
+          ports:
+            - name: resizer
+              containerPort: 9812
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz/leader-election
+              port: resizer
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+
+      volumes:
+        - name: socket-dir
+          emptyDir: {}
