@@ -35,6 +35,9 @@ jobs:
           for project in HyperVolume.Transport.Tests HyperVolume.Protocol.Tests HyperVolume.Csi.Tests; do
             dotnet test "tests/$project" --no-build --logger "trx;LogFileName=$project.trx" --results-directory artifacts/test-results
           done
+      # The pinned external-resizer against the built driver in resizer mode (Docker, no cluster): it must pick trivial mode.
+      - name: external-resizer startup (trivial mode)
+        run: test/resizer/run-resizer-startup.sh --configuration Debug
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
