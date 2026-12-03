@@ -46,4 +46,7 @@ public sealed record CsiOptions
     /// encoding is verified on a real host; <see cref="Rules.DiskIdentityRules"/>).
     /// </summary>
     public Rules.DiskIdentityPolicy DiskIdentity { get; init; } = Rules.DiskIdentityPolicy.Warn;
+
+    /// <summary>SCSI slots kept back from <c>max_volumes_per_node</c> (<c>--max-volumes-headroom</c>, 0–64, default 1; chart <c>maxVolumesHeadroom</c>).</summary>
+    public int MaxVolumesHeadroom { get; init; } = Rules.NodeInfoRules.DefaultHeadroom;
 }

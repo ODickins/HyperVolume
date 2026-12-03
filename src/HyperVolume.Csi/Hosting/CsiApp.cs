@@ -3,6 +3,7 @@ using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Configuration;
 using HyperVolume.Csi.Devices;
 using HyperVolume.Csi.Services;
+using HyperVolume.Csi.Staging;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 namespace HyperVolume.Csi.Hosting;
@@ -41,6 +42,7 @@ public static class CsiApp
         {
             builder.Services.AddAgentClient(options);
             builder.Services.AddDeviceLayer(options);
+            builder.Services.AddNodeStaging(options);
         }
 
         configureServices?.Invoke(builder.Services);

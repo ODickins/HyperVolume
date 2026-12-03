@@ -38,6 +38,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(TimeSpan.FromSeconds(30), options.AgentClient.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(90), options.AgentClient.VolumeOperationTimeout);
         Assert.Equal(DiskIdentityPolicy.Warn, options.DiskIdentity);
+        Assert.Equal(1, options.MaxVolumesHeadroom);
     }
 
     [LinuxFact]
@@ -61,7 +62,7 @@ public sealed class OptionsTests : IDisposable
         var options = Options.Load(
             "--mode=node", "--endpoint", "unix:///var/lib/kubelet/plugins/csi.hypervolume.io/csi.sock", $"--key-file={_keyFile}",
             "--log-level", "debug", "--agent-port", "50001", "--kubelet-dir", "/var/lib/k0s/kubelet/", "--plugin-dir=/plugins/hv",
-            "--shutdown-timeout", "30", "--disk-identity", "Strict");
+            "--shutdown-timeout", "30", "--disk-identity", "Strict", "--max-volumes-headroom", "0");
 
         Assert.Equal("/var/lib/kubelet/plugins/csi.hypervolume.io/csi.sock", options.SocketPath);
         Assert.Equal(LogLevel.Debug, options.LogLevel);
@@ -70,6 +71,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal("/plugins/hv", options.PluginDir);
         Assert.Equal(TimeSpan.FromSeconds(30), options.ShutdownTimeout);
         Assert.Equal(DiskIdentityPolicy.Strict, options.DiskIdentity);
+        Assert.Equal(0, options.MaxVolumesHeadroom);
         Assert.Equal(DiskIdentityPolicy.Off, Options.Load("--mode", "resizer", "--disk-identity=off").DiskIdentity);
     }
 
@@ -181,6 +183,7 @@ public sealed class OptionsTests : IDisposable
     [InlineData("--kubelet-dir", "var/lib/kubelet")]
     [InlineData("--plugin-dir", "plugins")]
     [InlineData("--disk-identity", "loose")]
+    [InlineData("--max-volumes-headroom", "65")]
     public void BadValues_AreReported(string option, string value)
     {
         var error = Assert.Single(Options.Errors("--mode", "resizer", option, value));

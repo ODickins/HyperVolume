@@ -33,6 +33,7 @@ public sealed class AgentHandshakeCache
 {
     private readonly Lock _gate = new();
     private CachedHandshake? _current;
+    private Rules.AgentFailure? _lastFailure;
     private AgentReadiness _readiness = new(false, "No handshake with the agent yet.", DateTimeOffset.MinValue);
 
     /// <summary>The last successful handshake (it may be older than the last attempt: see <see cref="Readiness"/>).</summary>
@@ -60,11 +61,37 @@ public sealed class AgentHandshakeCache
 
     public bool IsReady => Readiness.IsReady;
 
+    /// <summary>
+    /// The last attempt's failure (null when it returned a handshake, ready or not), for NodeGetInfo's error code
+    /// (<see cref="Rules.ErrorMapping"/>, NodeGetInfo column).
+    /// </summary>
+    public Rules.AgentFailure? LastFailure
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _lastFailure;
+            }
+        }
+    }
+
+    /// <summary>Raised (outside the lock) after every recorded attempt; NodeGetInfo waits on it.</summary>
+    public event Action? Recorded;
+
     /// <summary>Records one handshake attempt's outcome; returns the readiness it implies.</summary>
     public AgentReadiness Record(HandshakeResult result, DateTimeOffset now)
     {
+        var readiness = RecordLocked(result, now);
+        Recorded?.Invoke();
+        return readiness;
+    }
+
+    private AgentReadiness RecordLocked(HandshakeResult result, DateTimeOffset now)
+    {
         lock (_gate)
         {
+            _lastFailure = Rules.ErrorMapping.TryGetHandshake(result, out _, out var lastFailure) ? (Rules.AgentFailure?)null : lastFailure;
             switch (result.Value)
             {
                 case HandshakeResponse handshake:

@@ -67,7 +67,8 @@ public sealed class CapabilityTests
     [LinuxFact]
     public async Task NodeMode_Node_IsStageUnstageAndSingleNodeMultiWriter()
     {
-        var response = await new NodeService().NodeGetCapabilities(new V1.NodeGetCapabilitiesRequest(), null!);
+        var node = (NodeService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(NodeService)); // no dependencies needed
+        var response = await node.NodeGetCapabilities(new V1.NodeGetCapabilitiesRequest(), null!);
 
         Assert.Equal(
             [V1.NodeServiceCapability.Types.RPC.Types.Type.StageUnstageVolume, V1.NodeServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],

@@ -44,6 +44,7 @@ public static class CsiOptionsLoader
         ["--plugin-dir"] = "PluginDir",
         ["--shutdown-timeout"] = "ShutdownTimeoutSeconds",
         ["--disk-identity"] = "DiskIdentity",
+        ["--max-volumes-headroom"] = "MaxVolumesHeadroom",
         ["--config"] = "Config",
     };
 
@@ -53,7 +54,7 @@ public static class CsiOptionsLoader
         "Usage: HyperVolume.Csi --mode node|resizer [--endpoint unix:///csi/csi.sock] [--key-file <path>] " +
         "[--log-level Information] [--agent-port 54810] [--agent-connections 2] [--agent-timeout 30] [--agent-volume-timeout 90] " +
         "[--kubelet-dir /var/lib/kubelet] [--plugin-dir <path>] " +
-        "[--shutdown-timeout <seconds>] [--disk-identity off|warn|strict] [--config <settings.json>]";
+        "[--shutdown-timeout <seconds>] [--disk-identity off|warn|strict] [--max-volumes-headroom 1] [--config <settings.json>]";
 
     public static CsiOptionsResult Load(IReadOnlyList<string> args, IEnumerable<KeyValuePair<string, string?>> environment)
     {
@@ -165,6 +166,7 @@ public static class CsiOptionsLoader
             : $"{kubeletDir}/plugins/csi.hypervolume.io";
         var shutdownTimeout = ParseShutdownTimeout(config["ShutdownTimeoutSeconds"], errors);
         var diskIdentity = ParseDiskIdentity(config["DiskIdentity"], errors);
+        var headroom = ParseInt("--max-volumes-headroom", config["MaxVolumesHeadroom"], 0, 64, Rules.NodeInfoRules.DefaultHeadroom, errors);
         var defaults = new Agent.AgentClientOptions();
         var agentClient = defaults with
         {
@@ -207,6 +209,7 @@ public static class CsiOptionsLoader
             ShutdownTimeout = shutdownTimeout,
             AgentClient = agentClient,
             DiskIdentity = diskIdentity,
+            MaxVolumesHeadroom = headroom,
         };
     }
 
