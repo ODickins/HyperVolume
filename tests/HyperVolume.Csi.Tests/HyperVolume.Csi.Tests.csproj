@@ -44,6 +44,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\HyperVolume.Csi\HyperVolume.Csi.csproj" Aliases="driver" />
     <ProjectReference Include="..\HyperVolume.Csi.FakeAgent\HyperVolume.Csi.FakeAgent.csproj" />
+    <!-- Built alongside, not referenced: the fault suite (Faults/RootFaultTests) runs it as a separate driver process. -->
+    <ProjectReference Include="..\HyperVolume.Csi.SanityHost\HyperVolume.Csi.SanityHost.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <!--
