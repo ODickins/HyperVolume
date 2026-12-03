@@ -165,7 +165,7 @@ public sealed class StorageIdTests : IDisposable
 
         Assert.False(response.InventoryReady);
         Assert.Equal(marker.StorageId, response.StorageId);
-        Assert.Equal(new ClusterConfigInfo(ClusterConfigSource.Shared, "test", 1, config.Current.AppliedAtUtc), response.ClusterConfig);
+        Assert.Equal(new ClusterConfigInfo(ClusterConfigSource.Shared), response.ClusterConfig);
 
         rootState.Available = false;
         config.Current = ClusterConfigStatus.None;
@@ -189,8 +189,12 @@ public sealed class StorageIdTests : IDisposable
         var response = Assert.IsType<HandshakeResponse>(handler.Handle(new HandshakeRequest(), new CallerContext(Guid.NewGuid(), TestCallers.NoPool)).Value);
 
         Assert.Equal([HandshakeWarningCode.ConfigOutOfSync, HandshakeWarningCode.StorageIdMismatch], response.Warnings.Select(w => w.Code));
-        Assert.Contains("HV02 applied beef", response.Warnings[0].Message, StringComparison.Ordinal);
-        Assert.Contains("HV03 reports 11111111-2222-3333-4444-555555555555", response.Warnings[1].Message, StringComparison.Ordinal);
+        // Generic messages: other hosts' names, hashes and storage IDs stay in the agent log.
+        Assert.Equal([HandshakeHandler.ConfigOutOfSyncMessage, HandshakeHandler.StorageIdMismatchMessage], response.Warnings.Select(w => w.Message));
+        foreach (var leak in new[] { "HV02", "beef", "HV03", "11111111-2222-3333-4444-555555555555" })
+        {
+            Assert.DoesNotContain(response.Warnings, w => w.Message.Contains(leak, StringComparison.OrdinalIgnoreCase));
+        }
     }
 
     // ---- storage show / regenerate-id ----

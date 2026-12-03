@@ -44,7 +44,9 @@ public sealed class VhdRootProbeTests : IDisposable
         var error = new VhdRootUnavailable(@"C:\x", "offline").ToProtocolError();
 
         Assert.Equal(ErrorCode.VhdRootUnavailable, error.Code);
-        Assert.Contains("offline", error.Message, StringComparison.Ordinal);
+        Assert.Equal(VhdRootUnavailable.WireMessage, error.Message);
+        Assert.DoesNotContain("offline", error.Message, StringComparison.Ordinal); // the reason is for the agent log
+        Assert.DoesNotContain(@"C:\x", error.Message, StringComparison.Ordinal);
     }
 }
 

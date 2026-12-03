@@ -70,13 +70,19 @@ public sealed class PoolRequestHandler(
                 break;
             case DiskSpaceUnavailable unavailable:
                 logger.LogError("Free space of pool {Pool} can't be read: {Reason}", pool.Pool.Name, unavailable.Reason);
-                return Error(ErrorCode.NotReady, $"The free space of pool '{pool.Pool.Name}' can't be read ({unavailable.Reason}); retry later.");
+                return Error(ErrorCode.NotReady, $"The free space of pool '{pool.Pool.Name}' can't be read; retry later. The agent log on the Hyper-V host has the reason.");
             default:
                 return Error(ErrorCode.InternalError, "Unexpected disk space result.");
         }
 
-        if ((await capacity.MeasureUsageAsync(pool.PoolPath, cancellationToken).ConfigureAwait(false)).Value is not PoolUsageNow usage)
+        var usageResult = await capacity.MeasureUsageAsync(pool.PoolPath, cancellationToken).ConfigureAwait(false);
+        if (usageResult.Value is not PoolUsageNow usage)
         {
+            if (usageResult.Value is PoolUsageUnknown unknown)
+            {
+                logger.LogWarning("Usage of pool {Pool} is unknown: {Reason}", pool.Pool.Name, unknown.Reason);
+            }
+
             return Error(ErrorCode.NotReady, $"Pool '{pool.Pool.Name}' usage is unknown (a disk's virtual size can't be read); retry later.");
         }
 
@@ -84,12 +90,8 @@ public sealed class PoolRequestHandler(
         return new CapacityResponse
         {
             Pool = pool.Pool.Name,
-            CsvTotalBytes = space.TotalBytes,
-            CsvFreeBytes = space.FreeBytes,
-            ReserveBytes = space.ReserveBytes,
             QuotaBytes = quotaBytes,
             UsedVirtualBytes = usage.VirtualBytes,
-            UsedFileBytes = usage.FileBytes,
             AllocatableBytes = PoolCapacity.Allocatable(space, quotaBytes, usage.VirtualBytes),
         };
     }
@@ -236,7 +238,7 @@ public sealed class PoolRequestHandler(
                     key, problem, suppressed);
             }
 
-            return Error(ErrorCode.NotReady, $"Whether volume {key} exists can't be told right now ({problem}); retry.");
+            return Error(ErrorCode.NotReady, $"Whether volume {key} exists can't be told right now (file system error); retry.");
         }
 
         var children = (await checkpoints.FindChildrenAsync(root, pool.PoolPath, cancellationToken).ConfigureAwait(false))
@@ -262,9 +264,7 @@ public sealed class PoolRequestHandler(
         {
             Pool = pool.Pool.Name,
             Name = entry.Name,
-            Path = entry.Path,
             VirtualSizeBytes = entry.VirtualSizeBytes,
-            FileSizeBytes = entry.FileSizeBytes,
             LeaseOwnerVmId = entry.LeaseOwnerVmId,
             LeaseOwnerVmName = entry.LeaseOwnerVmName,
             LeaseOwnerHostName = entry.LeaseOwnerHostName,
@@ -277,7 +277,7 @@ public sealed class PoolRequestHandler(
             ControllerNumber = disk?.ControllerNumber,
             ControllerLocation = disk?.ControllerLocation,
             ControllerVmbusId = disk?.ControllerVmbusId,
-            AttachedPath = disk?.Path,
+            AttachedFile = disk is null ? null : VolumeFiles.FileNameOf(disk.Path),
             VirtualDiskId = virtualDiskId,
         };
     }
@@ -318,9 +318,7 @@ public sealed class PoolRequestHandler(
         var entry = new VolumeListEntry
         {
             Name = key.Name,
-            Path = file.FullName,
             VirtualSizeBytes = virtualSize,
-            FileSizeBytes = file.Length,
             LeaseOwnerVmId = null,
             LeaseOwnerVmName = null,
             LeaseOwnerHostName = null,
@@ -345,9 +343,11 @@ public sealed class PoolRequestHandler(
                 // Unreadable: no owner to report, but it counts as held until it expires (as everywhere else).
                 return entry with { LeaseExpiresUtc = corrupt.HeldUntilUtc, Attached = !corrupt.IsExpired(now) };
             case LeaseContended contended:
-                return Error(ErrorCode.NotReady, $"The lease file of {key} is busy ({contended.Reason}); retry.");
+                logger.LogWarning("The lease file of volume {Volume} is busy ({Reason}); answered notReady", key, contended.Reason);
+                return Error(ErrorCode.NotReady, $"The lease file of {key} is busy; retry.");
             case LeaseRootUnavailable unavailable:
-                return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
+                logger.LogWarning("The lease of volume {Volume} can't be read ({Reason}); answered vhdRootUnavailable", key, unavailable.Reason);
+                return Error(ErrorCode.VhdRootUnavailable, VhdRootUnavailable.WireMessage);
             default:
                 return entry;
         }

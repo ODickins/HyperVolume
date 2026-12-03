@@ -11,14 +11,12 @@ public class ProtocolCodecTests
     {
         AgentVersion = "0.1.0",
         HostName = "HV01",
-        HostFqdn = "hv01.example.local",
         CallerVmId = VmId,
-        VhdRootAvailable = true,
         InventoryReady = true,
-        Pool = new PoolDetails("prod-k3s", @"C:\ClusterStorage\Volume1\hypervolume\prod-k3s", false, 2000, 12.5, 3.25),
-        AttachedDisks = [new AttachedDisk("prod-k3s", "pvc-0f3c", @"C:\ClusterStorage\Volume1\hypervolume\prod-k3s\pvc-0f3c.vhdx", 0, 3, Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), @"C:\ClusterStorage\Volume1\hypervolume\prod-k3s\pvc-0f3c.vhdx", false)],
+        Pool = new PoolDetails("prod-k3s", 2000, 12.5),
+        AttachedDisks = [new AttachedDisk("prod-k3s", "pvc-0f3c", 0, 3, Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), "pvc-0f3c.vhdx", false)],
         StorageId = Guid.Parse("5b8e1c2d-7a64-4f1e-9c3b-2d0e8f7a6b51"),
-        ClusterConfig = new ClusterConfigInfo(ClusterConfigSource.LastKnownGood, "ab12", 1, new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero)),
+        ClusterConfig = new ClusterConfigInfo(ClusterConfigSource.LastKnownGood),
     };
 
     private static HandshakeRefusedResponse SampleRefusal(PoolRefusalReason reason) => new()
@@ -62,7 +60,7 @@ public class ProtocolCodecTests
         var json = Utf8(ProtocolCodec.Encode(new AgentResponse(SampleHandshake())));
 
         Assert.Equal(
-            """{"type":"handshake","protocolVersion":1,"agentVersion":"0.1.0","hostName":"HV01","hostFqdn":"hv01.example.local","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","vhdRootAvailable":true,"inventoryReady":true,"pool":{"name":"prod-k3s","path":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s","isDefault":false,"quotaGB":2000,"usedVirtualGB":12.5,"usedFileGB":3.25},"attachedDisks":[{"pool":"prod-k3s","name":"pvc-0f3c","path":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s\\pvc-0f3c.vhdx","controllerNumber":0,"controllerLocation":3,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedPath":"C:\\ClusterStorage\\Volume1\\hypervolume\\prod-k3s\\pvc-0f3c.vhdx","inCheckpointChain":false}],"scsiControllerCount":null,"scsiFreeSlots":null,"managedAttachedCount":null,"maxManagedVolumes":null,"warnings":[],"storageId":"5b8e1c2d-7a64-4f1e-9c3b-2d0e8f7a6b51","clusterConfig":{"source":"lastKnownGood","hash":"ab12","schemaVersion":1,"appliedAtUtc":"2026-12-02T12:00:00+00:00"}}""",
+            """{"type":"handshake","protocolVersion":1,"agentVersion":"0.1.0","hostName":"HV01","callerVmId":"8f2b6c1e-3a4d-4e5f-9a0b-1c2d3e4f5a6b","inventoryReady":true,"pool":{"name":"prod-k3s","quotaGB":2000,"usedVirtualGB":12.5},"attachedDisks":[{"pool":"prod-k3s","name":"pvc-0f3c","controllerNumber":0,"controllerLocation":3,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedFile":"pvc-0f3c.vhdx","inCheckpointChain":false}],"scsiControllerCount":null,"scsiFreeSlots":null,"managedAttachedCount":null,"maxManagedVolumes":null,"warnings":[],"storageId":"5b8e1c2d-7a64-4f1e-9c3b-2d0e8f7a6b51","clusterConfig":{"source":"lastKnownGood"}}""",
             json);
     }
 
@@ -78,9 +76,7 @@ public class ProtocolCodecTests
         Assert.Equal(original.ProtocolVersion, handshake.ProtocolVersion);
         Assert.Equal(original.AgentVersion, handshake.AgentVersion);
         Assert.Equal(original.HostName, handshake.HostName);
-        Assert.Equal(original.HostFqdn, handshake.HostFqdn);
         Assert.Equal(original.CallerVmId, handshake.CallerVmId);
-        Assert.Equal(original.VhdRootAvailable, handshake.VhdRootAvailable);
         Assert.Equal(original.InventoryReady, handshake.InventoryReady);
         Assert.Equal(original.Pool, handshake.Pool);
         Assert.Equal(original.AttachedDisks, handshake.AttachedDisks);
@@ -91,7 +87,7 @@ public class ProtocolCodecTests
     {
         var response = SampleHandshake() with
         {
-            AttachedDisks = [new AttachedDisk("p", "pvc-a", @"C:\r\p\pvc-a.vhdx", 0, 2, Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), @"C:\r\p\pvc-a_6F1C2D3E-0000-4000-8000-0000000000E2.avhdx", true)],
+            AttachedDisks = [new AttachedDisk("p", "pvc-a", 0, 2, Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), "pvc-a_6F1C2D3E-0000-4000-8000-0000000000E2.avhdx", true)],
             Warnings =
             [
                 new HandshakeWarning(HandshakeWarningCode.CheckpointsEnabled, "enabled"),
@@ -104,7 +100,7 @@ public class ProtocolCodecTests
 
         var disk = doc.RootElement.GetProperty("attachedDisks")[0];
         Assert.True(disk.GetProperty("inCheckpointChain").GetBoolean());
-        Assert.EndsWith(".avhdx", disk.GetProperty("attachedPath").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith(".avhdx", disk.GetProperty("attachedFile").GetString(), StringComparison.Ordinal);
         Assert.Equal("""[{"code":"checkpointsEnabled","message":"enabled"},{"code":"hasCheckpoints","message":"has"}]""",
             doc.RootElement.GetProperty("warnings").GetRawText());
         var decoded = Assert.IsType<HandshakeResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value).Value);
@@ -135,7 +131,7 @@ public class ProtocolCodecTests
                 new HandshakeWarning(HandshakeWarningCode.ConfigOutOfSync, "sync"),
                 new HandshakeWarning(HandshakeWarningCode.StorageIdMismatch, "id"),
             ],
-            ClusterConfig = new ClusterConfigInfo(ClusterConfigSource.None, null, null, null),
+            ClusterConfig = new ClusterConfigInfo(ClusterConfigSource.None),
             StorageId = null,
         };
 
@@ -144,7 +140,7 @@ public class ProtocolCodecTests
 
         Assert.Equal("""[{"code":"configOutOfSync","message":"sync"},{"code":"storageIdMismatch","message":"id"}]""", doc.RootElement.GetProperty("warnings").GetRawText());
         Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("storageId").ValueKind);
-        Assert.Equal("""{"source":"none","hash":null,"schemaVersion":null,"appliedAtUtc":null}""", doc.RootElement.GetProperty("clusterConfig").GetRawText());
+        Assert.Equal("""{"source":"none"}""", doc.RootElement.GetProperty("clusterConfig").GetRawText());
         var decoded = Assert.IsType<HandshakeResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value).Value);
         Assert.Equal(response.Warnings, decoded.Warnings);
         Assert.Equal(response.ClusterConfig, decoded.ClusterConfig);
@@ -152,7 +148,7 @@ public class ProtocolCodecTests
     [Fact]
     public void HandshakeResponse_UnresolvedController_EncodesNullVmbusId_AndRoundTrips()
     {
-        var response = SampleHandshake() with { AttachedDisks = [new AttachedDisk("p", "pvc-a", "x", 1, 7, null, "x", false)] };
+        var response = SampleHandshake() with { AttachedDisks = [new AttachedDisk("p", "pvc-a", 1, 7, null, "pvc-a.vhdx", false)] };
 
         var bytes = ProtocolCodec.Encode(new AgentResponse(response));
         using var doc = JsonDocument.Parse(bytes);
@@ -165,13 +161,14 @@ public class ProtocolCodecTests
     [Fact]
     public void HandshakeResponse_NotReady_EncodesNullPoolAndNoDisks()
     {
-        var response = SampleHandshake() with { VhdRootAvailable = false, InventoryReady = false, Pool = null, AttachedDisks = [] };
+        var response = SampleHandshake() with { InventoryReady = false, Pool = null, AttachedDisks = [] };
 
         using var doc = JsonDocument.Parse(ProtocolCodec.Encode(new AgentResponse(response)));
 
         Assert.False(doc.RootElement.TryGetProperty("vhdRoot", out _));
         Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("pool").ValueKind);
-        Assert.False(doc.RootElement.GetProperty("vhdRootAvailable").GetBoolean());
+        Assert.False(doc.RootElement.TryGetProperty("vhdRootAvailable", out _));
+        Assert.False(doc.RootElement.TryGetProperty("hostFqdn", out _));
         Assert.False(doc.RootElement.GetProperty("inventoryReady").GetBoolean());
         Assert.Equal(0, doc.RootElement.GetProperty("attachedDisks").GetArrayLength());
     }
@@ -179,14 +176,14 @@ public class ProtocolCodecTests
     [Fact]
     public void HandshakeResponse_DefaultPoolWithUnlimitedQuota_Encodes()
     {
-        var response = SampleHandshake() with { Pool = new PoolDetails("_default", @"C:\root\_default", true, null, 0, 0) };
+        var response = SampleHandshake() with { Pool = new PoolDetails("_default", null, 0) };
 
         using var doc = JsonDocument.Parse(ProtocolCodec.Encode(new AgentResponse(response)));
 
         var pool = doc.RootElement.GetProperty("pool");
         Assert.Equal("_default", pool.GetProperty("name").GetString());
-        Assert.True(pool.GetProperty("isDefault").GetBoolean());
         Assert.Equal(JsonValueKind.Null, pool.GetProperty("quotaGB").ValueKind);
+        Assert.Equal("""{"name":"_default","quotaGB":null,"usedVirtualGB":0}""", pool.GetRawText());
     }
 
     [Fact]

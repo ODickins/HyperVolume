@@ -206,9 +206,7 @@ public sealed class NodeUnstageRulesTests
     {
         Pool = "p",
         Name = "pvc-1",
-        Path = @"C:\ClusterStorage\Volume1\hypervolume\p\pvc-1.vhdx",
         VirtualSizeBytes = 1L << 30,
-        FileSizeBytes = 1L << 20,
         LeaseOwnerVmId = null,
         LeaseOwnerVmName = null,
         LeaseOwnerHostName = null,
@@ -221,6 +219,6 @@ public sealed class NodeUnstageRulesTests
         ControllerNumber = attachedToCaller ? 0 : null,
         ControllerLocation = attachedToCaller ? lun : null,
         ControllerVmbusId = attachedToCaller ? vmbus : null,
-        AttachedPath = attachedToCaller ? "x.vhdx" : null,
+        AttachedFile = attachedToCaller ? "pvc-1.vhdx" : null,
     };
 }

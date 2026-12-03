@@ -658,7 +658,6 @@ public sealed class PoolKeyFileTests : IDisposable
 
         Assert.Empty(list.Volumes);
         Assert.Equal(0, capacity.UsedVirtualBytes);
-        Assert.Equal(0, capacity.UsedFileBytes);
     }
 
     [Fact]

@@ -12,7 +12,7 @@ namespace HyperVolume.Agent.Tests;
 public sealed partial class VolumeRequestHandlerTests
 {
     private Task<AgentResponse> GetVolume(string name, VirtualMachine? vm = null, string? expectedStorageId = null, PoolRequestHandler? handler = null) =>
-        (handler ?? _poolHandler).GetVolumeAsync(new GetVolumeRequest { Name = name, ExpectedStorageId = expectedStorageId }, As(vm ?? _vm), CancellationToken.None);
+        WireDisclosure.Check((handler ?? _poolHandler).GetVolumeAsync(new GetVolumeRequest { Name = name, ExpectedStorageId = expectedStorageId }, As(vm ?? _vm), CancellationToken.None), _root.Path);
 
     private async Task<VolumeInfoResponse> Info(string name, VirtualMachine? vm = null) =>
         Assert.IsType<VolumeInfoResponse>((await GetVolume(name, vm)).Value);
@@ -34,9 +34,7 @@ public sealed partial class VolumeRequestHandlerTests
 
         Assert.Equal(DefaultPool, info.Pool);
         Assert.Equal("pvc-a", info.Name);
-        Assert.Equal(DiskPath("pvc-a"), info.Path);
         Assert.Equal(GiB, info.VirtualSizeBytes);
-        Assert.Equal(new FileInfo(DiskPath("pvc-a")).Length, info.FileSizeBytes);
         Assert.Null(info.LeaseOwnerVmId);
         Assert.Null(info.LeaseExpiresUtc);
         Assert.False(info.Attached);
@@ -47,7 +45,7 @@ public sealed partial class VolumeRequestHandlerTests
         Assert.Null(info.ControllerNumber);
         Assert.Null(info.ControllerLocation);
         Assert.Null(info.ControllerVmbusId);
-        Assert.Null(info.AttachedPath);
+        Assert.Null(info.AttachedFile);
         Assert.Null(info.VirtualDiskId);
     }
 
@@ -65,7 +63,7 @@ public sealed partial class VolumeRequestHandlerTests
         Assert.Equal(attached.ControllerNumber, info.ControllerNumber);
         Assert.Equal(attached.ControllerLocation, info.ControllerLocation);
         Assert.Equal(attached.ControllerVmbusId, info.ControllerVmbusId);
-        Assert.Equal(DiskPath("pvc-a"), info.AttachedPath);
+        Assert.Equal("pvc-a.vhdx", info.AttachedFile);
         Assert.Equal(attached.VirtualDiskId, info.VirtualDiskId);
         Assert.Equal(FakeHyperVHost.DiskIdFor(DiskPath("pvc-a")), info.VirtualDiskId);
         Assert.True(info.Attached);
@@ -87,7 +85,7 @@ public sealed partial class VolumeRequestHandlerTests
         var info = await Info("pvc-a");
 
         Assert.False(info.AttachedToCaller);
-        Assert.Null(info.AttachedPath);
+        Assert.Null(info.AttachedFile);
         Assert.True(info.Attached); // the lease is still live until the reconciler releases it
         Assert.Equal(queries + 1, _hyperV.VmQueries);
     }
@@ -109,7 +107,7 @@ public sealed partial class VolumeRequestHandlerTests
         Assert.True(info.AttachedThroughChain);
         Assert.True(info.InCheckpointChain);
         Assert.Equal(1, info.CheckpointChildCount);
-        Assert.Equal(avhdx, info.AttachedPath);
+        Assert.Equal(Path.GetFileName(avhdx), info.AttachedFile);
         Assert.Equal(1, info.ControllerLocation);
         Assert.Equal(FakeHyperVHost.ControllerVmbusIdFor(0), info.ControllerVmbusId);
     }

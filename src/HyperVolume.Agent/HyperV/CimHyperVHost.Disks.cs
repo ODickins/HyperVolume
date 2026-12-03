@@ -53,7 +53,7 @@ public sealed partial class CimHyperVHost
                 {
                     if (error is not null)
                     {
-                        return new HyperVError($"Creating {path}: {error}");
+                        return new HyperVError($"Creating {path}: {error}", error.Code);
                     }
                 }
 
@@ -62,7 +62,7 @@ public sealed partial class CimHyperVHost
             }
             catch (CimException ex)
             {
-                return new HyperVError($"Hyper-V WMI call failed creating {path}: {ex.Message} (native error {ex.NativeErrorCode})");
+                return new HyperVError($"Hyper-V WMI call failed creating {path}: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
             }
         }, cancellationToken);
 
@@ -89,7 +89,7 @@ public sealed partial class CimHyperVHost
                 {
                     if (error is not null)
                     {
-                        return new HyperVError($"Resizing {path}: {error}");
+                        return new HyperVError($"Resizing {path}: {error}", error.Code);
                     }
                 }
 
@@ -98,7 +98,7 @@ public sealed partial class CimHyperVHost
             }
             catch (CimException ex)
             {
-                return new HyperVError($"Hyper-V WMI call failed resizing {path}: {ex.Message} (native error {ex.NativeErrorCode})");
+                return new HyperVError($"Hyper-V WMI call failed resizing {path}: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
             }
         }, cancellationToken);
 
@@ -112,7 +112,7 @@ public sealed partial class CimHyperVHost
             }
             catch (CimException ex)
             {
-                return new HyperVError($"Hyper-V WMI call failed attaching {path}: {ex.Message} (native error {ex.NativeErrorCode})");
+                return new HyperVError($"Hyper-V WMI call failed attaching {path}: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
             }
         }, cancellationToken);
 
@@ -144,7 +144,7 @@ public sealed partial class CimHyperVHost
         IReadOnlyList<ScsiController> vmControllers = [];
         (int ControllerNumber, int Location) slot = default;
         string? driveId = null;
-        string? driveError = null;
+        WmiFailure? driveError = null;
         for (var attempt = 1; attempt <= 2; attempt++)
         {
             // Same resolver and occupancy as QueryMachines, so numbers and free-slot counts match the inventory.
@@ -176,7 +176,7 @@ public sealed partial class CimHyperVHost
 
         if (driveError is not null || driveId is null)
         {
-            return new HyperVError($"Adding a disk drive at SCSI {slot.ControllerNumber}:{slot.Location}: {driveError ?? "the new drive could not be found"}");
+            return new HyperVError($"Adding a disk drive at SCSI {slot.ControllerNumber}:{slot.Location}: {driveError?.Description ?? "the new drive could not be found"}", driveError?.Code);
         }
 
         using var disk = new CimInstance(diskDefault);
@@ -190,8 +190,8 @@ public sealed partial class CimHyperVHost
             var cleanup = QuerySingle(session, $"SELECT * FROM {RasdClass} WHERE InstanceID = '{EscapeWql(driveId)}'") is { } emptyDrive
                 ? RemoveResourceSettings(session, service, emptyDrive, cancellationToken)
                 : null;
-            return new HyperVError($"Inserting {path} at SCSI {slot.ControllerNumber}:{slot.Location}: {diskError ?? "the new disk could not be found"}"
-                + (cleanup is null ? "" : $"; removing the empty drive also failed: {cleanup}"));
+            return new HyperVError($"Inserting {path} at SCSI {slot.ControllerNumber}:{slot.Location}: {diskError?.Description ?? "the new disk could not be found"}"
+                + (cleanup is null ? "" : $"; removing the empty drive also failed: {cleanup}"), diskError?.Code);
         }
 
         logger.LogDebug("Attached {Path} to VM {VmId} at SCSI {Controller}:{Location}", path, vmId, slot.ControllerNumber, slot.Location);
@@ -245,7 +245,7 @@ public sealed partial class CimHyperVHost
             .FirstOrDefault();
 
     /// <summary>AddResourceSettings for one setting. Returns the new setting's InstanceID (when WMI reports it) or an error.</summary>
-    private static (string? InstanceId, string? Error) AddResourceSetting(
+    private static (string? InstanceId, WmiFailure? Error) AddResourceSetting(
         CimSession session, CimInstance service, CimInstance systemSettings, CimInstance setting, CancellationToken cancellationToken)
     {
         using var parameters = new CimMethodParametersCollection
@@ -268,7 +268,7 @@ public sealed partial class CimHyperVHost
     }
 
     /// <summary>Invokes a method and waits for its job. The caller disposes the result.</summary>
-    private static (CimMethodResult Result, string? Error) InvokeAndWait(
+    private static (CimMethodResult Result, WmiFailure? Error) InvokeAndWait(
         CimSession session, CimInstance target, string method, CimMethodParametersCollection parameters, CancellationToken cancellationToken)
     {
         var result = session.InvokeMethod(Namespace, target, method, parameters);
@@ -277,9 +277,18 @@ public sealed partial class CimHyperVHost
         {
             ReturnCompleted => null,
             ReturnJobStarted when result.OutParameters["Job"]?.Value is CimInstance job => WaitForJob(session, job, cancellationToken),
-            ReturnJobStarted => "WMI reported a job but returned no job reference",
-            _ => $"{method} returned {returnValue}",
+            ReturnJobStarted => new WmiFailure("WMI reported a job but returned no job reference", "no job reference"),
+            _ => new WmiFailure($"{method} returned {returnValue}", $"returned {returnValue}"),
         };
         return (result, error);
     }
+}
+
+/// <summary>
+/// A failed WMI method or job: <see cref="Description"/> (Hyper-V's own text, which can name files) for the agent log, and
+/// <see cref="Code"/> (the return value, job error code or native error) for the reply to a VM.
+/// </summary>
+internal sealed record WmiFailure(string Description, string Code)
+{
+    public override string ToString() => Description;
 }

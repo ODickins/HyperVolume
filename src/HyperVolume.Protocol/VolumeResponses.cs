@@ -17,8 +17,6 @@ public sealed record VolumeResponse
 
     public required string Name { get; init; }
 
-    public required string Path { get; init; }
-
     /// <summary>The volume's virtual size as the guest sees it.</summary>
     public required long SizeBytes { get; init; }
 
@@ -49,8 +47,6 @@ public sealed record VolumeAttachedResponse
     public required string Pool { get; init; }
 
     public required string Name { get; init; }
-
-    public required string Path { get; init; }
 
     /// <summary>Index of the SCSI controller in the VM (host-side numbering; not visible in the guest).</summary>
     public required int ControllerNumber { get; init; }

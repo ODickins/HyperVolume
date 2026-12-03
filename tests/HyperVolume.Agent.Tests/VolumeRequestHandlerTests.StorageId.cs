@@ -14,19 +14,19 @@ public sealed partial class VolumeRequestHandlerTests
     private void GiveRootStorageId() => _rootState.Marker = new StorageMarker(RootStorageId, _time.GetUtcNow(), "hv01");
 
     private Task<AgentResponse> CreateExpecting(string? expected, string name = "pvc-new") =>
-        _handler.CreateAsync(new CreateVolumeRequest { Name = name, SizeBytes = GiB, ExpectedStorageId = expected }, As(_vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.CreateAsync(new CreateVolumeRequest { Name = name, SizeBytes = GiB, ExpectedStorageId = expected }, As(_vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> AttachExpecting(string? expected, string name = "pvc-a") =>
-        _handler.AttachAsync(new AttachVolumeRequest { Name = name, ExpectedStorageId = expected }, As(_vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.AttachAsync(new AttachVolumeRequest { Name = name, ExpectedStorageId = expected }, As(_vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> DetachExpecting(string? expected, string name = "pvc-a") =>
-        _handler.DetachAsync(new DetachVolumeRequest { Name = name, ExpectedStorageId = expected }, As(_vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.DetachAsync(new DetachVolumeRequest { Name = name, ExpectedStorageId = expected }, As(_vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> ResizeExpecting(string? expected, string name = "pvc-a") =>
-        _handler.ResizeAsync(new ResizeVolumeRequest { Name = name, SizeBytes = 2 * GiB, ExpectedStorageId = expected }, As(_vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.ResizeAsync(new ResizeVolumeRequest { Name = name, SizeBytes = 2 * GiB, ExpectedStorageId = expected }, As(_vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> DeleteExpecting(string? expected, string name = "pvc-a") =>
-        _handler.DeleteAsync(new DeleteVolumeRequest { Name = name, ExpectedStorageId = expected }, As(_vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.DeleteAsync(new DeleteVolumeRequest { Name = name, ExpectedStorageId = expected }, As(_vm), CancellationToken.None), _root.Path);
 
     [Fact]
     public async Task StorageIdMismatch_RefusesEveryMutatingRequest_BeforeAnythingIsTouched()
@@ -65,9 +65,9 @@ public sealed partial class VolumeRequestHandlerTests
         await Inventory();
         Directory.Delete(_root.Combine("small"), recursive: true);
 
-        var response = await _handler.CreateAsync(
+        var response = await WireDisclosure.Check(_handler.CreateAsync(
             new CreateVolumeRequest { Name = "pvc-a", SizeBytes = 3 * MiB, ExpectedStorageId = OtherStorageId },
-            As(small), CancellationToken.None);
+            As(small), CancellationToken.None), _root.Path);
 
         Assert.Equal(ErrorCode.StorageIdMismatch, ErrorCodeOf(response));
         Assert.False(Directory.Exists(_root.Combine("small")));

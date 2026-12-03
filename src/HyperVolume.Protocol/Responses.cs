@@ -6,17 +6,16 @@ namespace HyperVolume.Protocol;
 /// A managed VHDX currently attached to the calling VM. <see cref="Name"/> is the CSI volume name (= PV name).
 /// <see cref="ControllerVmbusId"/> is the SCSI controller's VMBus device ID as the guest sees it
 /// (<c>/sys/bus/vmbus/devices/&lt;id&gt;</c>); null if the agent couldn't read it. In the guest, LUN = <see cref="ControllerLocation"/>.
-/// <see cref="Path"/> is the volume's <c>.vhdx</c>; <see cref="AttachedPath"/> is the file Hyper-V actually has attached, which
-/// differs (a checkpoint <c>.avhdx</c>) when <see cref="InCheckpointChain"/> is true.
+/// <see cref="AttachedFile"/> is the file name (no folder) of the file Hyper-V actually has attached: <c>&lt;name&gt;.vhdx</c>,
+/// or a checkpoint <c>.avhdx</c> when <see cref="InCheckpointChain"/> is true.
 /// </summary>
 public sealed record AttachedDisk(
     string Pool,
     string Name,
-    string Path,
     int ControllerNumber,
     int ControllerLocation,
     Guid? ControllerVmbusId,
-    string AttachedPath,
+    string AttachedFile,
     bool InCheckpointChain);
 
 /// <summary>Machine-readable handshake warnings.</summary>
@@ -30,7 +29,7 @@ public enum HandshakeWarningCode
     [JsonStringEnumMemberName("hasCheckpoints")]
     HasCheckpoints,
 
-    /// <summary>Another live agent on this storage has applied a different cluster.json (hosts and hashes in the message).</summary>
+    /// <summary>Another live agent on this storage has applied a different cluster.json (the hosts and hashes are in the agent log).</summary>
     [JsonStringEnumMemberName("configOutOfSync")]
     ConfigOutOfSync,
 
@@ -57,20 +56,20 @@ public enum ClusterConfigSource
     None,
 }
 
-/// <summary>The cluster settings the agent is running on. <see cref="Hash"/> is the SHA-256 of the file's bytes (lowercase hex).</summary>
-public sealed record ClusterConfigInfo(ClusterConfigSource Source, string? Hash, int? SchemaVersion, DateTimeOffset? AppliedAtUtc);
+/// <summary>
+/// Where the agent's cluster settings came from (hash, schema version and apply time are host-side only: the agent log
+/// and <c>_hosts</c> status files).
+/// </summary>
+public sealed record ClusterConfigInfo(ClusterConfigSource Source);
 
 /// <summary>
 /// The pool the calling VM belongs to. <see cref="Name"/> is the pool's folder name under the VHDX root
-/// (<c>_default</c> for the default pool). Usage figures are in GiB (2^30 bytes), rounded to 2 decimals.
+/// (<c>_default</c> for the default pool). Usage is the sum of the pool's virtual sizes in GiB (2^30 bytes), rounded to 2 decimals.
 /// </summary>
 public sealed record PoolDetails(
     string Name,
-    string? Path,
-    bool IsDefault,
     long? QuotaGB,
-    double UsedVirtualGB,
-    double UsedFileGB);
+    double UsedVirtualGB);
 
 /// <summary>Reply to <see cref="HandshakeRequest"/> when the calling VM may use the agent.</summary>
 public sealed record HandshakeResponse
@@ -85,14 +84,11 @@ public sealed record HandshakeResponse
 
     public required string AgentVersion { get; init; }
 
+    /// <summary>The Hyper-V host's short name (for debugging; never its FQDN).</summary>
     public required string HostName { get; init; }
-
-    public required string HostFqdn { get; init; }
 
     /// <summary>The caller's VM ID as seen by the host on the socket. Never taken from the request.</summary>
     public required Guid CallerVmId { get; init; }
-
-    public required bool VhdRootAvailable { get; init; }
 
     /// <summary>
     /// False until the agent's inventory includes the calling VM (first reconcile not finished, or the VM is

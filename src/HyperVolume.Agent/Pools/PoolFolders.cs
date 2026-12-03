@@ -81,6 +81,9 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
     // Pool folders seen to exist (or created) in this process's lifetime, for EnsureSeen. Instance state, not static.
     private readonly ConcurrentDictionary<string, byte> _seen = new(StringComparer.OrdinalIgnoreCase);
 
+    // The last failure logged per pool, so a failure that persists is logged once (requests only get a generic reply).
+    private readonly ConcurrentDictionary<string, string> _failureLogged = new(StringComparer.Ordinal);
+
     /// <summary>
     /// <see cref="Ensure"/> for the handshake (the CSI's 20 s keep-alive): once the folder has been seen to exist in this
     /// process's lifetime, no file-system call at all, only the in-memory root state. Until then (and for creation) it
@@ -131,11 +134,12 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
             // The monitor's view can be up to one poll interval old: re-check the marker right before creating.
             if (!File.Exists(VhdRootMarker.PathFor(ready.Path)))
             {
-                return new PoolFolderUnavailable($"the VHDX root marker '{VhdRootMarker.PathFor(ready.Path)}' is missing");
+                return Failed(pool, $"the VHDX root marker '{VhdRootMarker.PathFor(ready.Path)}' is missing");
             }
 
             creator.Create(path);
             logger.LogInformation("Created pool folder {PoolFolder} for pool {Pool}", path, pool.Name);
+            _failureLogged.TryRemove(pool.Name, out _);
 
             // The pool's key is created with its folder (exclusively: a racing agent's key wins), in <VhdRoot>\_keys
             // (created if needed, SYSTEM + Administrators only), never in the pool folder: Hyper-V re-permissions it.
@@ -144,7 +148,22 @@ public sealed class PoolFolders(IVhdRootState vhdRoot, IPoolFolderCreator creato
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new PoolFolderUnavailable($"cannot create '{path}': {ex.Message}");
+            return Failed(pool, $"cannot create '{path}': {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// A folder that can't be created. The reason (which names paths) is logged here, once until it changes; a VM is only
+    /// ever told that its pool's folder is unavailable.
+    /// </summary>
+    private PoolFolderUnavailable Failed(PoolInfo pool, string reason)
+    {
+        if (!_failureLogged.TryGetValue(pool.Name, out var last) || last != reason)
+        {
+            _failureLogged[pool.Name] = reason;
+            logger.LogWarning("The folder of pool {Pool} can't be used: {Reason}", pool.Name, reason);
+        }
+
+        return new PoolFolderUnavailable(reason);
     }
 }

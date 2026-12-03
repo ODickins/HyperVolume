@@ -111,7 +111,7 @@ public sealed class AgentReadinessTests : IAsyncLifetime
     {
         var handshake = new HandshakeResponse
         {
-            AgentVersion = "1", HostName = "h", HostFqdn = "h", CallerVmId = VmA, VhdRootAvailable = true, InventoryReady = true,
+            AgentVersion = "1", HostName = "h", CallerVmId = VmA, InventoryReady = true,
             AttachedDisks = [], StorageId = null,
         };
 

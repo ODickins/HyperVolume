@@ -50,9 +50,7 @@ public sealed class NodeExpandRulesTests
     {
         Pool = "p",
         Name = "pvc-a",
-        Path = "x",
         VirtualSizeBytes = GiB,
-        FileSizeBytes = 1,
         LeaseOwnerVmId = null,
         LeaseOwnerVmName = null,
         LeaseOwnerHostName = null,
@@ -65,7 +63,7 @@ public sealed class NodeExpandRulesTests
         ControllerNumber = 0,
         ControllerLocation = lun,
         ControllerVmbusId = vmbus,
-        AttachedPath = null,
+        AttachedFile = null,
     };
 
     public static TheoryData<string, VolumeInfoResponse, StatusCode?> PlacementCases => new()

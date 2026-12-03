@@ -74,7 +74,12 @@ public sealed record DiskRemoved;
 /// <summary>A VHDX's virtual (maximum) size, as the guest sees it.</summary>
 public sealed record VirtualDiskSize(long VirtualSizeBytes);
 
-public sealed record HyperVError(string Message);
+/// <summary>
+/// A failed Hyper-V call. <see cref="Message"/> is for the agent log: it can quote paths and raw WMI text. A reply to a VM
+/// carries only a generic description and <see cref="WmiCode"/> (e.g. <c>job error 32768</c>, <c>returned 4096</c>,
+/// <c>native error 5</c>), which names no file.
+/// </summary>
+public sealed record HyperVError(string Message, string? WmiCode = null);
 
 public union VirtualMachineQueryResult(VirtualMachineList, HyperVError);
 

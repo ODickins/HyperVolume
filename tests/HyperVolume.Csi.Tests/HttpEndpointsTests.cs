@@ -156,9 +156,7 @@ public sealed class HttpEndpointsTests : IDisposable
     {
         AgentVersion = "test",
         HostName = "h",
-        HostFqdn = "h.example",
         CallerVmId = Guid.NewGuid(),
-        VhdRootAvailable = storageId is not null,
         InventoryReady = true,
         AttachedDisks = [],
         MaxManagedVolumes = 60,

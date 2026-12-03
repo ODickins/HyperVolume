@@ -283,23 +283,20 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
         {
             AgentVersion = AgentVersion,
             HostName = HostName,
-            HostFqdn = HostName + ".example.test",
             CallerVmId = vm.VmId,
-            VhdRootAvailable = RootAvailable,
             InventoryReady = true,
-            Pool = new PoolDetails(pool.Name, $@"C:\ClusterStorage\Volume1\hypervolume\{pool.Name}", pool.Name == "_default",
-                pool.QuotaBytes / (1024 * MiB), Gb(used.Sum(v => v.SizeBytes)), Gb(used.Sum(v => v.FileSizeBytes))),
+            Pool = new PoolDetails(pool.Name, pool.QuotaBytes / (1024 * MiB), Gb(used.Sum(v => v.SizeBytes))),
             AttachedDisks = [.. attached
                 .OrderBy(v => v.ControllerNumber).ThenBy(v => v.ControllerLocation)
-                .Select(v => new AttachedDisk(v.Pool, v.Name, PathOf(v.Pool, v.Name), v.ControllerNumber, v.ControllerLocation,
-                    vm.ControllerVmbusId(v.ControllerNumber), v.InCheckpointChain ? PathOf(v.Pool, v.Name)[..^5] + "_A1B2.avhdx" : PathOf(v.Pool, v.Name), v.InCheckpointChain))],
+                .Select(v => new AttachedDisk(v.Pool, v.Name, v.ControllerNumber, v.ControllerLocation,
+                    vm.ControllerVmbusId(v.ControllerNumber), AttachedFileOf(v), v.InCheckpointChain))],
             ScsiControllerCount = vm.ScsiControllerCount,
             ScsiFreeSlots = (vm.ScsiControllerCount * vm.SlotsPerController) - Attached(vm.VmId).Count() - 1,
             ManagedAttachedCount = attached.Count,
             MaxManagedVolumes = vm.MaxManagedVolumes,
             Warnings = warnings,
             StorageId = RootAvailable ? StorageId : null,
-            ClusterConfig = new ClusterConfigInfo(ClusterConfigSource.Shared, "fakehash", 1, timeProvider.GetUtcNow()),
+            ClusterConfig = new ClusterConfigInfo(ClusterConfigSource.Shared),
         };
     }
 
@@ -529,9 +526,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
         {
             Pool = pool.Name,
             Name = name,
-            Path = PathOf(pool.Name, name),
             VirtualSizeBytes = volume.SizeBytes,
-            FileSizeBytes = volume.FileSizeBytes,
             LeaseOwnerVmId = volume.Lease is { Corrupt: false } lease ? lease.OwnerVmId : null,
             LeaseOwnerVmName = volume.Lease is { Corrupt: false } named ? named.OwnerVmName : null,
             LeaseOwnerHostName = volume.Lease is { Corrupt: false } hosted ? hosted.OwnerHostName : null,
@@ -544,7 +539,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
             ControllerNumber = mine ? volume.ControllerNumber : null,
             ControllerLocation = mine ? volume.ControllerLocation : null,
             ControllerVmbusId = mine ? vm.ControllerVmbusId(volume.ControllerNumber) : null,
-            AttachedPath = mine ? PathOf(pool.Name, name) : null,
+            AttachedFile = mine ? AttachedFileOf(volume) : null,
             VirtualDiskId = mine && !volume.InCheckpointChain ? volume.VirtualDiskId : null,
         };
     }
@@ -557,12 +552,8 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
         return new CapacityResponse
         {
             Pool = pool.Name,
-            CsvTotalBytes = CsvTotalBytes,
-            CsvFreeBytes = CsvFreeBytes,
-            ReserveBytes = ReserveBytes,
             QuotaBytes = pool.QuotaBytes,
             UsedVirtualBytes = usedVirtual,
-            UsedFileBytes = Volumes.Values.Where(v => v.Pool == pool.Name).Sum(v => v.FileSizeBytes),
             AllocatableBytes = allocatable,
         };
     }
@@ -574,9 +565,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
         Volumes = [.. Volumes.Values.Where(v => v.Pool == pool.Name).OrderBy(v => v.Name, StringComparer.Ordinal).Select(v => new VolumeListEntry
         {
             Name = v.Name,
-            Path = PathOf(v.Pool, v.Name),
             VirtualSizeBytes = v.SizeBytes,
-            FileSizeBytes = v.FileSizeBytes,
             LeaseOwnerVmId = v.Lease is { Corrupt: false } lease ? lease.OwnerVmId : null,
             LeaseOwnerVmName = v.Lease?.OwnerVmName,
             LeaseOwnerHostName = v.Lease?.OwnerHostName,
@@ -621,7 +610,6 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
     {
         Pool = volume.Pool,
         Name = volume.Name,
-        Path = PathOf(volume.Pool, volume.Name),
         ControllerNumber = volume.ControllerNumber,
         ControllerLocation = volume.ControllerLocation,
         ControllerVmbusId = vm.ControllerVmbusId(volume.ControllerNumber),
@@ -634,7 +622,6 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
     {
         Pool = volume.Pool,
         Name = volume.Name,
-        Path = PathOf(volume.Pool, volume.Name),
         SizeBytes = volume.SizeBytes,
         Created = created,
         Resized = resized,
@@ -644,7 +631,9 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
 
     private static ErrorResponse Error(ErrorCode code, string message) => new() { Code = code, Message = message };
 
-    public static string PathOf(string pool, string name) => $@"C:\ClusterStorage\Volume1\hypervolume\{pool}\{name}.vhdx";
+    /// <summary>The attached file's name as the agent reports it (never a folder): the <c>.vhdx</c>, or a checkpoint <c>.avhdx</c>.</summary>
+    public static string AttachedFileOf(FakeVolume volume) =>
+        volume.InCheckpointChain ? $"{volume.Name}_A1B2C3D4-0000-4000-8000-000000000001.avhdx" : $"{volume.Name}.vhdx";
 
     private static double Gb(long bytes) => Math.Round(bytes / (1024.0 * MiB), 2);
 

@@ -25,8 +25,9 @@ public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoo
         {
             case null:
                 return Error(ErrorCode.NotReady, "The agent's inventory doesn't include this VM yet; retry shortly.");
-            case PoolRefused refused:
-                return Error(ErrorCode.PoolRefused, refused.Message);
+            case PoolRefused:
+                // As from the authoriser: the reason's details (tags, pool names) are for the agent log only.
+                return Error(ErrorCode.PoolRefused, HandshakeHandler.RefusalMessage);
             case PoolAssigned assigned when !caller.IsAuthorisedFor(assigned.Pool.Name):
                 return Error(ErrorCode.NotReady, "This VM's pool assignment changed during the request; retry.");
             case PoolAssigned assigned:
@@ -50,7 +51,8 @@ public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoo
         return poolFolders.Ensure(pool).Value switch
         {
             PoolFolderReady ready => new CallerPool(caller.VmId, pool, ready.Path),
-            PoolFolderUnavailable folderUnavailable => Error(ErrorCode.VhdRootUnavailable, folderUnavailable.Reason),
+            // The reason names paths: PoolFolders logs it, the VM gets the generic root message.
+            PoolFolderUnavailable => Error(ErrorCode.VhdRootUnavailable, VhdRootUnavailable.WireMessage),
             _ => Error(ErrorCode.InternalError, "Unexpected pool folder result."),
         };
     }

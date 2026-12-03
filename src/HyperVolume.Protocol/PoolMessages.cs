@@ -37,8 +37,8 @@ public sealed record ListVolumesRequest : IAuthenticatedRequest
 }
 
 /// <summary>
-/// Reply to <see cref="CapacityRequest"/>. CSV figures are for the volume holding the pool folder.
-/// <see cref="AllocatableBytes"/> = min(quota remaining if a quota is set, csvFree − reserve), never below 0.
+/// Reply to <see cref="CapacityRequest"/>. <see cref="AllocatableBytes"/> = min(quota remaining if a quota is set, the CSV's
+/// free space beyond the reserve), never below 0. The CSV figures themselves stay on the host.
 /// </summary>
 public sealed record CapacityResponse
 {
@@ -52,18 +52,10 @@ public sealed record CapacityResponse
 
     public required string Pool { get; init; }
 
-    public required long CsvTotalBytes { get; init; }
-
-    public required long CsvFreeBytes { get; init; }
-
-    public required long ReserveBytes { get; init; }
-
     /// <summary>Null = unlimited.</summary>
     public required long? QuotaBytes { get; init; }
 
     public required long UsedVirtualBytes { get; init; }
-
-    public required long UsedFileBytes { get; init; }
 
     public required long AllocatableBytes { get; init; }
 }
@@ -76,12 +68,8 @@ public sealed record VolumeListEntry
 {
     public required string Name { get; init; }
 
-    public required string Path { get; init; }
-
     /// <summary>Null if Hyper-V couldn't read it.</summary>
     public required long? VirtualSizeBytes { get; init; }
-
-    public required long FileSizeBytes { get; init; }
 
     public required Guid? LeaseOwnerVmId { get; init; }
 
@@ -144,7 +132,7 @@ public sealed record GetVolumeRequest : IAuthenticatedRequest
 /// Reply to <see cref="GetVolumeRequest"/>: the <see cref="VolumeListEntry"/> fields (lease fields from the lease file,
 /// covering every host) plus where the volume is attached to the <b>caller</b>, from a live Hyper-V listing taken for
 /// this request. <see cref="AttachedToCaller"/> false → the placement fields are null. <see cref="AttachedThroughChain"/>:
-/// the caller has it through a checkpoint <c>.avhdx</c> (<see cref="AttachedPath"/>), which must never be detached.
+/// the caller has it through a checkpoint <c>.avhdx</c> (<see cref="AttachedFile"/>), which must never be detached.
 /// <see cref="ControllerVmbusId"/> is null when attached but the controller's VMBus ID can't be read.
 /// </summary>
 public sealed record VolumeInfoResponse
@@ -161,12 +149,8 @@ public sealed record VolumeInfoResponse
 
     public required string Name { get; init; }
 
-    public required string Path { get; init; }
-
     /// <summary>Null if Hyper-V couldn't read it.</summary>
     public required long? VirtualSizeBytes { get; init; }
-
-    public required long FileSizeBytes { get; init; }
 
     public required Guid? LeaseOwnerVmId { get; init; }
 
@@ -194,8 +178,12 @@ public sealed record VolumeInfoResponse
 
     public required Guid? ControllerVmbusId { get; init; }
 
-    /// <summary>The file Hyper-V has attached to the caller (the <c>.vhdx</c>, or an <c>.avhdx</c> through a chain); null when not attached.</summary>
-    public required string? AttachedPath { get; init; }
+    /// <summary>
+    /// The file name (no folder) of the file Hyper-V has attached to the caller (<c>&lt;name&gt;.vhdx</c>, or an
+    /// <c>.avhdx</c> through a chain); null when not attached.
+    /// </summary>
+    public required string? AttachedFile { get; init; }
+
     /// <summary>
     /// The <c>.vhdx</c>'s virtual disk identifier (as on <see cref="VolumeAttachedResponse.VirtualDiskId"/>) when it is
     /// attached to the caller directly; null otherwise, or when Hyper-V couldn't read it. Always written.

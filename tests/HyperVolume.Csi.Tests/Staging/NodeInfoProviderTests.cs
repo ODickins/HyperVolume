@@ -19,7 +19,7 @@ public sealed class NodeInfoProviderTests
 
     public static HandshakeResponse Handshake(bool inventoryReady = true, Guid? storageId = null, int? max = 60, int attached = 0) => new()
     {
-        AgentVersion = "0.1.0", HostName = "hv", HostFqdn = "hv.test", CallerVmId = VmId, VhdRootAvailable = true,
+        AgentVersion = "0.1.0", HostName = "hv", CallerVmId = VmId,
         InventoryReady = inventoryReady, AttachedDisks = [], MaxManagedVolumes = max, ManagedAttachedCount = attached,
         StorageId = storageId ?? StorageId,
     };

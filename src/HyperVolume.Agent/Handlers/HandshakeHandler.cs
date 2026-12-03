@@ -4,6 +4,7 @@ using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Reconciliation;
 using HyperVolume.Agent.Storage;
+using HyperVolume.Agent.Volumes;
 using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Handlers;
@@ -53,13 +54,7 @@ public sealed class HandshakeHandler(
                 // keep-alive handshake doesn't stat the CSV again.
                 poolFolders.EnsureSeen(pool);
                 var usage = snapshot.Pools.GetValueOrDefault(pool.Name) ?? PoolUsage.Empty(pool.Name);
-                var details = new PoolDetails(
-                    pool.Name,
-                    poolFolders.PathFor(pool),
-                    pool.IsDefault,
-                    pool.QuotaGB,
-                    ToGB(usage.VirtualBytes),
-                    ToGB(usage.FileBytes));
+                var details = new PoolDetails(pool.Name, pool.QuotaGB, ToGB(usage.VirtualBytes));
 
                 // Only the caller's own disks, and only from its own pool.
                 var disks = snapshot.AttachedTo(caller.VmId)
@@ -67,11 +62,10 @@ public sealed class HandshakeHandler(
                     .Select(x => new AttachedDisk(
                         x.Volume.Pool,
                         x.Volume.Name,
-                        x.Volume.Path,
                         x.Attachment.ControllerNumber,
                         x.Attachment.ControllerLocation,
                         x.Attachment.ControllerVmbusId,
-                        x.Attachment.Path,
+                        VolumeFiles.FileNameOf(x.Attachment.Path),
                         x.Attachment.InCheckpointChain))
                     .OrderBy(d => d.ControllerNumber)
                     .ThenBy(d => d.ControllerLocation)
@@ -84,7 +78,7 @@ public sealed class HandshakeHandler(
                     ScsiFreeSlots = vm.Scsi?.FreeSlots,
                     ManagedAttachedCount = managed,
                     MaxManagedVolumes = vm.Scsi is { } scsi ? managed + scsi.FreeSlots : null,
-                    Warnings = [.. Warnings(vm), .. SyncWarnings(hostSync.Current, clusterConfig.Current)],
+                    Warnings = [.. Warnings(vm), .. SyncWarnings(hostSync.Current)],
                 };
 
             default:
@@ -118,37 +112,41 @@ public sealed class HandshakeHandler(
     {
         AgentVersion = AgentInfo.Version,
         HostName = host.HostName,
-        HostFqdn = host.HostFqdn,
         CallerVmId = caller.VmId,
-        VhdRootAvailable = vhdRoot.IsAvailable,
         InventoryReady = inventoryReady,
         Pool = pool,
         AttachedDisks = disks,
-        Warnings = SyncWarnings(hostSync.Current, clusterConfig.Current),
+        Warnings = SyncWarnings(hostSync.Current),
         StorageId = vhdRoot.StorageId,
         ClusterConfig = clusterConfig.Current.ToProtocol(),
     };
 
-    /// <summary>Other live hosts on a different cluster.json or a different storage ID (from their <c>_hosts</c> files).</summary>
-    internal static IReadOnlyList<HandshakeWarning> SyncWarnings(HostSyncFindings findings, ClusterConfigStatus config)
+    /// <summary>
+    /// Other live hosts on a different cluster.json or a different storage ID (from their <c>_hosts</c> files). The
+    /// messages are generic: other hosts' names, hashes and storage IDs are for the agent log (<see cref="HostStatusService"/>
+    /// logs them), never for a VM.
+    /// </summary>
+    internal static IReadOnlyList<HandshakeWarning> SyncWarnings(HostSyncFindings findings)
     {
         var warnings = new List<HandshakeWarning>();
         if (findings.OutOfSync.Count > 0)
         {
-            warnings.Add(new HandshakeWarning(HandshakeWarningCode.ConfigOutOfSync,
-                $"This host applied cluster settings {config.Hash ?? "none"}, but {HostStatusService.Describe(findings.OutOfSync)}. Every host should run the same <VhdRoot>\\_config\\cluster.json."));
+            warnings.Add(new HandshakeWarning(HandshakeWarningCode.ConfigOutOfSync, ConfigOutOfSyncMessage));
         }
 
         if (findings.StorageIdMismatches.Count > 0)
         {
-            warnings.Add(new HandshakeWarning(HandshakeWarningCode.StorageIdMismatch,
-                "Other hosts report a different storage ID for this VHDX root: "
-                + string.Join(", ", findings.StorageIdMismatches.Select(m => $"{m.HostName} reports {m.StorageId}"))
-                + ". Hosts may be looking at different copies of the root."));
+            warnings.Add(new HandshakeWarning(HandshakeWarningCode.StorageIdMismatch, StorageIdMismatchMessage));
         }
 
         return warnings;
     }
+
+    public const string ConfigOutOfSyncMessage =
+        "Another Hyper-V host using this storage applied different HyperVolume cluster settings (cluster.json). An administrator should check the agent log on this VM's Hyper-V host, which names the hosts.";
+
+    public const string StorageIdMismatchMessage =
+        "Another Hyper-V host reports a different storage ID for this HyperVolume storage: hosts may be looking at different copies of it. An administrator should check the agent log on this VM's Hyper-V host, which names the hosts.";
 
     /// <summary>Checkpoint conditions on the calling VM, from the latest inventory.</summary>
     internal static IReadOnlyList<HandshakeWarning> Warnings(VmSnapshot vm)

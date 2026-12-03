@@ -10,7 +10,7 @@ public sealed record ClusterConfigStatus(ClusterConfigSource Source, string? Has
     /// <summary>False: no cluster settings at all. Mutating requests are refused and the reconciler does nothing.</summary>
     public bool HasConfig => Source != ClusterConfigSource.None;
 
-    public ClusterConfigInfo ToProtocol() => new(Source, Hash, SchemaVersion, AppliedAtUtc);
+    public ClusterConfigInfo ToProtocol() => new(Source);
 }
 
 public interface IClusterConfigState

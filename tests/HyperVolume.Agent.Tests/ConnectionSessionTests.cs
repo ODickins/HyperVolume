@@ -145,7 +145,13 @@ public sealed class ConnectionSessionTests : IDisposable
 
         var text = Encoding.UTF8.GetString(stream.Output.ToArray());
         Assert.EndsWith("\n", text, StringComparison.Ordinal);
-        return text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var line in lines)
+        {
+            WireDisclosure.AssertClean(Encoding.UTF8.GetBytes(line), _fixture.Root);
+        }
+
+        return lines
             .Select(line => JsonDocument.Parse(line).RootElement.Clone())
             .ToList();
     }
@@ -159,12 +165,13 @@ public sealed class ConnectionSessionTests : IDisposable
         Assert.Equal(ProtocolInfo.Version, response.GetProperty("protocolVersion").GetInt32());
         Assert.Equal(AgentInfo.Version, response.GetProperty("agentVersion").GetString());
         Assert.Equal(Environment.MachineName, response.GetProperty("hostName").GetString());
-        Assert.False(string.IsNullOrEmpty(response.GetProperty("hostFqdn").GetString()));
+        Assert.False(response.TryGetProperty("hostFqdn", out _));
         Assert.Equal(CallerVmId, response.GetProperty("callerVmId").GetGuid());
         Assert.False(response.TryGetProperty("vhdRoot", out _));
         Assert.True(response.GetProperty("inventoryReady").GetBoolean());
         Assert.Equal("_default", response.GetProperty("pool").GetProperty("name").GetString());
-        Assert.True(response.GetProperty("vhdRootAvailable").GetBoolean());
+        Assert.False(response.TryGetProperty("vhdRootAvailable", out _));
+        Assert.False(response.GetProperty("pool").TryGetProperty("path", out _));
         Assert.Equal(0, response.GetProperty("attachedDisks").GetArrayLength());
     }
 

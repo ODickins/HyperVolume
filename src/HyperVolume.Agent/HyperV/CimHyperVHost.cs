@@ -33,7 +33,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
             }
             catch (CimException ex)
             {
-                return new HyperVError($"Hyper-V WMI query failed: {ex.Message} (native error {ex.NativeErrorCode})");
+                return new HyperVError($"Hyper-V WMI query failed: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
             }
         }, cancellationToken);
 
@@ -62,7 +62,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                 {
                     if (RemoveResourceSettings(session, service, diskSetting, cancellationToken) is { } diskError)
                     {
-                        return new HyperVError($"Removing disk {disk.Path}: {diskError}");
+                        return new HyperVError($"Removing disk {disk.Path}: {diskError}", diskError.Code);
                     }
                 }
 
@@ -72,7 +72,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                 {
                     if (RemoveResourceSettings(session, service, driveSetting, cancellationToken) is { } driveError)
                     {
-                        return new HyperVError($"Disk removed, but removing its drive at SCSI {disk.ControllerNumber}:{disk.ControllerLocation} failed: {driveError}");
+                        return new HyperVError($"Disk removed, but removing its drive at SCSI {disk.ControllerNumber}:{disk.ControllerLocation} failed: {driveError}", driveError.Code);
                     }
                 }
 
@@ -81,7 +81,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
             }
             catch (CimException ex)
             {
-                return new HyperVError($"Hyper-V WMI call failed: {ex.Message} (native error {ex.NativeErrorCode})");
+                return new HyperVError($"Hyper-V WMI call failed: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
             }
         }, cancellationToken);
 
@@ -258,12 +258,12 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                 if (returnValue == ReturnJobStarted && result.OutParameters["Job"]?.Value is CimInstance job
                     && WaitForJob(session, job, cancellationToken) is { } jobError)
                 {
-                    return new HyperVError($"GetVirtualHardDiskSettingData for {path}: {jobError}");
+                    return new HyperVError($"GetVirtualHardDiskSettingData for {path}: {jobError}", jobError.Code);
                 }
 
                 if (returnValue is not (ReturnCompleted or ReturnJobStarted))
                 {
-                    return new HyperVError($"GetVirtualHardDiskSettingData for {path} returned {returnValue}");
+                    return new HyperVError($"GetVirtualHardDiskSettingData for {path} returned {returnValue}", $"returned {returnValue}");
                 }
 
                 var info = result.OutParameters["SettingData"]?.Value switch
@@ -284,7 +284,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
             }
             catch (CimException ex)
             {
-                return new HyperVError($"Hyper-V WMI call failed for {path}: {ex.Message} (native error {ex.NativeErrorCode})");
+                return new HyperVError($"Hyper-V WMI call failed for {path}: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
             }
         }, cancellationToken);
 
@@ -342,8 +342,8 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     private static List<CimInstance> QueryAllocations(CimSession session, string className, string subType) =>
         session.QueryInstances(Namespace, Wql, $"SELECT * FROM {className} WHERE ResourceSubType = '{subType}'").ToList();
 
-    /// <summary>Runs RemoveResourceSettings and waits for its job. Returns null on success or the error text.</summary>
-    private static string? RemoveResourceSettings(CimSession session, CimInstance service, CimInstance setting, CancellationToken cancellationToken)
+    /// <summary>Runs RemoveResourceSettings and waits for its job. Returns null on success or the failure.</summary>
+    private static WmiFailure? RemoveResourceSettings(CimSession session, CimInstance service, CimInstance setting, CancellationToken cancellationToken)
     {
         using var parameters = new CimMethodParametersCollection
         {
@@ -356,12 +356,14 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
         {
             ReturnCompleted => null,
             ReturnJobStarted when result.OutParameters["Job"]?.Value is CimInstance job => WaitForJob(session, job, cancellationToken),
-            ReturnJobStarted => "WMI reported a job but returned no job reference",
-            _ => $"RemoveResourceSettings returned {returnValue}",
+            ReturnJobStarted => new WmiFailure("WMI reported a job but returned no job reference", "no job reference"),
+            _ => new WmiFailure($"RemoveResourceSettings returned {returnValue}", $"returned {returnValue}"),
         };
     }
 
-    private static string? WaitForJob(CimSession session, CimInstance job, CancellationToken cancellationToken)
+    private static string NativeCode(CimException ex) => $"native error {ex.NativeErrorCode}";
+
+    private static WmiFailure? WaitForJob(CimSession session, CimInstance job, CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + JobTimeout;
         while (true)
@@ -378,12 +380,12 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
             {
                 var description = GetString(current, "ErrorDescription");
                 var code = current.CimInstanceProperties["ErrorCode"]?.Value;
-                return $"job ended in state {state}, error {code}: {description}";
+                return new WmiFailure($"job ended in state {state}, error {code}: {description}", $"job error {code}");
             }
 
             if (DateTime.UtcNow > deadline)
             {
-                return $"job did not finish within {JobTimeout.TotalSeconds:0} s (state {state})";
+                return new WmiFailure($"job did not finish within {JobTimeout.TotalSeconds:0} s (state {state})", "job timed out");
             }
 
             cancellationToken.WaitHandle.WaitOne(JobPollInterval);

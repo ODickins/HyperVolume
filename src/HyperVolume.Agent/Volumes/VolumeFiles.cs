@@ -67,6 +67,18 @@ public static class VolumeFiles
 
     public static string DiskFileName(string name) => name + DiskExtension;
 
+    /// <summary>
+    /// The file name of <paramref name="path"/> without any folder, splitting on both <c>\</c> and <c>/</c> whatever the OS
+    /// (Hyper-V reports Windows paths). What a reply to a VM may say about a file: never the folder it lives in.
+    /// </summary>
+    public static string FileNameOf(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var trimmed = path.TrimEnd('\\', '/');
+        var cut = trimmed.LastIndexOfAny(['\\', '/']);
+        return cut < 0 ? trimmed : trimmed[(cut + 1)..];
+    }
+
     public static string LeaseFileName(string name) => name + LeaseExtension;
 
     public static string PoolPath(string root, string pool) => Path.Combine(root, pool);

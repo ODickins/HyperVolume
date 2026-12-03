@@ -105,11 +105,11 @@ public class VolumeMessageTests
     {
         var created = Utf8(ProtocolCodec.Encode(new AgentResponse(new VolumeResponse
         {
-            Pool = "_default", Name = "pvc-a", Path = "/r/_default/pvc-a.vhdx", SizeBytes = 3145728, Created = true,
+            Pool = "_default", Name = "pvc-a", SizeBytes = 3145728, Created = true,
         })));
 
         Assert.Equal(
-            """{"type":"volume","protocolVersion":1,"pool":"_default","name":"pvc-a","path":"/r/_default/pvc-a.vhdx","sizeBytes":3145728,"created":true}""",
+            """{"type":"volume","protocolVersion":1,"pool":"_default","name":"pvc-a","sizeBytes":3145728,"created":true}""",
             created);
     }
 
@@ -118,13 +118,13 @@ public class VolumeMessageTests
     {
         var json = Utf8(ProtocolCodec.Encode(new AgentResponse(new VolumeAttachedResponse
         {
-            Pool = "_default", Name = "pvc-test-1", Path = "/r/_default/pvc-test-1.vhdx", ControllerNumber = 0, ControllerLocation = 2,
+            Pool = "_default", Name = "pvc-test-1", ControllerNumber = 0, ControllerLocation = 2,
             ControllerVmbusId = Guid.Parse("{39163581-238B-4DDC-BFF0-8769639443FE}"), VirtualSizeBytes = 1073741824, AlreadyAttached = false,
             VirtualDiskId = "7c9e6679-7425-40de-944b-e07fc1f90ae7",
         })));
 
         Assert.Equal(
-            """{"type":"volumeAttached","protocolVersion":1,"pool":"_default","name":"pvc-test-1","path":"/r/_default/pvc-test-1.vhdx","controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","virtualSizeBytes":1073741824,"alreadyAttached":false,"virtualDiskId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}""",
+            """{"type":"volumeAttached","protocolVersion":1,"pool":"_default","name":"pvc-test-1","controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","virtualSizeBytes":1073741824,"alreadyAttached":false,"virtualDiskId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}""",
             json);
     }
 
@@ -133,7 +133,7 @@ public class VolumeMessageTests
     {
         var json = Utf8(ProtocolCodec.Encode(new AgentResponse(new VolumeAttachedResponse
         {
-            Pool = "p", Name = "pvc-a", Path = "x", ControllerNumber = 0, ControllerLocation = 1,
+            Pool = "p", Name = "pvc-a", ControllerNumber = 0, ControllerLocation = 1,
             ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), VirtualSizeBytes = 1, AlreadyAttached = false,
         })));
         Assert.EndsWith("\"alreadyAttached\":false,\"virtualDiskId\":null}", json, StringComparison.Ordinal);
@@ -152,10 +152,10 @@ public class VolumeMessageTests
 
     public static TheoryData<AgentResponse> Responses => new()
     {
-        new AgentResponse(new VolumeResponse { Pool = "p", Name = "pvc-a", Path = "x", SizeBytes = 1, Resized = false }),
+        new AgentResponse(new VolumeResponse { Pool = "p", Name = "pvc-a", SizeBytes = 1, Resized = false }),
         new AgentResponse(new VolumeAttachedResponse
         {
-            Pool = "p", Name = "pvc-a", Path = "x", ControllerNumber = 0, ControllerLocation = 3,
+            Pool = "p", Name = "pvc-a", ControllerNumber = 0, ControllerLocation = 3,
             ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), VirtualSizeBytes = 1, AlreadyAttached = true,
             VirtualDiskId = "7c9e6679-7425-40de-944b-e07fc1f90ae7",
         }),

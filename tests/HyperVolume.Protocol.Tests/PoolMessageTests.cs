@@ -32,14 +32,13 @@ public class PoolMessageTests
     {
         var response = new CapacityResponse
         {
-            Pool = "_default", CsvTotalBytes = 1000, CsvFreeBytes = 500, ReserveBytes = 100,
-            QuotaBytes = null, UsedVirtualBytes = 300, UsedFileBytes = 30, AllocatableBytes = 400,
+            Pool = "_default", QuotaBytes = null, UsedVirtualBytes = 300, AllocatableBytes = 400,
         };
 
         var bytes = ProtocolCodec.Encode(new AgentResponse(response));
 
         Assert.Equal(
-            """{"type":"capacity","protocolVersion":1,"pool":"_default","csvTotalBytes":1000,"csvFreeBytes":500,"reserveBytes":100,"quotaBytes":null,"usedVirtualBytes":300,"usedFileBytes":30,"allocatableBytes":400}""",
+            """{"type":"capacity","protocolVersion":1,"pool":"_default","quotaBytes":null,"usedVirtualBytes":300,"allocatableBytes":400}""",
             Utf8(bytes));
         Assert.Equal(response, Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value).Value);
     }
@@ -54,14 +53,14 @@ public class PoolMessageTests
             [
                 new VolumeListEntry
                 {
-                    Name = "pvc-a", Path = "/r/p/pvc-a.vhdx", VirtualSizeBytes = 1073741824, FileSizeBytes = 4194304,
+                    Name = "pvc-a", VirtualSizeBytes = 1073741824,
                     LeaseOwnerVmId = Guid.Parse("9fb76e3e-96b6-475b-b29f-fc92db5d87a1"), LeaseOwnerVmName = "K3S", LeaseOwnerHostName = "HV01",
                     LeaseExpiresUtc = new DateTimeOffset(2026, 12, 2, 12, 2, 0, TimeSpan.Zero), Attached = true,
                     InCheckpointChain = true, CheckpointChildCount = 2,
                 },
                 new VolumeListEntry
                 {
-                    Name = "pvc-b", Path = "/r/p/pvc-b.vhdx", VirtualSizeBytes = null, FileSizeBytes = 0,
+                    Name = "pvc-b", VirtualSizeBytes = null,
                     LeaseOwnerVmId = null, LeaseOwnerVmName = null, LeaseOwnerHostName = null, LeaseExpiresUtc = null, Attached = false,
                     InCheckpointChain = false, CheckpointChildCount = 0,
                 },
@@ -72,7 +71,7 @@ public class PoolMessageTests
         var bytes = ProtocolCodec.Encode(new AgentResponse(response));
 
         Assert.Equal(
-            """{"type":"volumeList","protocolVersion":1,"pool":"p","volumes":[{"name":"pvc-a","path":"/r/p/pvc-a.vhdx","virtualSizeBytes":1073741824,"fileSizeBytes":4194304,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"K3S","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":true,"checkpointChildCount":2},{"name":"pvc-b","path":"/r/p/pvc-b.vhdx","virtualSizeBytes":null,"fileSizeBytes":0,"leaseOwnerVmId":null,"leaseOwnerVmName":null,"leaseOwnerHostName":null,"leaseExpiresUtc":null,"attached":false,"inCheckpointChain":false,"checkpointChildCount":0}],"nextToken":"YWZ0ZXI6cHZjLWI"}""",
+            """{"type":"volumeList","protocolVersion":1,"pool":"p","volumes":[{"name":"pvc-a","virtualSizeBytes":1073741824,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"K3S","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":true,"checkpointChildCount":2},{"name":"pvc-b","virtualSizeBytes":null,"leaseOwnerVmId":null,"leaseOwnerVmName":null,"leaseOwnerHostName":null,"leaseExpiresUtc":null,"attached":false,"inCheckpointChain":false,"checkpointChildCount":0}],"nextToken":"YWZ0ZXI6cHZjLWI"}""",
             Utf8(bytes));
         var decoded = Assert.IsType<VolumeListResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value).Value);
         Assert.Equal(response.Volumes, decoded.Volumes);
@@ -99,7 +98,7 @@ public class PoolMessageTests
     {
         var response = new HandshakeResponse
         {
-            AgentVersion = "0.1.0", HostName = "HV01", HostFqdn = "hv01", CallerVmId = Guid.Empty, VhdRootAvailable = true,
+            AgentVersion = "0.1.0", HostName = "HV01", CallerVmId = Guid.Empty,
             InventoryReady = true, AttachedDisks = [],
             ScsiControllerCount = 1, ScsiFreeSlots = 61, ManagedAttachedCount = 2, MaxManagedVolumes = 63,
         };
@@ -150,14 +149,14 @@ public class GetVolumeMessageTests
     {
         var response = new AgentResponse(new VolumeInfoResponse
         {
-            Pool = "_default", Name = "pvc-a", Path = "/r/_default/pvc-a.vhdx", VirtualSizeBytes = 1073741824, FileSizeBytes = 4194304,
+            Pool = "_default", Name = "pvc-a", VirtualSizeBytes = 1073741824,
             LeaseOwnerVmId = Guid.Parse("9fb76e3e-96b6-475b-b29f-fc92db5d87a1"), LeaseOwnerVmName = "k8s-node-1", LeaseOwnerHostName = "HV01",
             LeaseExpiresUtc = new DateTimeOffset(2026, 12, 2, 12, 2, 0, TimeSpan.Zero), Attached = true, InCheckpointChain = false, CheckpointChildCount = 0,
             AttachedToCaller = true, AttachedThroughChain = false, ControllerNumber = 0, ControllerLocation = 2,
-            ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), AttachedPath = "/r/_default/pvc-a.vhdx",
+            ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), AttachedFile = "pvc-a.vhdx",
             VirtualDiskId = "{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}",
         });
-        const string json = """{"type":"volumeInfo","protocolVersion":1,"pool":"_default","name":"pvc-a","path":"/r/_default/pvc-a.vhdx","virtualSizeBytes":1073741824,"fileSizeBytes":4194304,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"k8s-node-1","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":false,"checkpointChildCount":0,"attachedToCaller":true,"attachedThroughChain":false,"controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedPath":"/r/_default/pvc-a.vhdx","virtualDiskId":"{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}"}""";
+        const string json = """{"type":"volumeInfo","protocolVersion":1,"pool":"_default","name":"pvc-a","virtualSizeBytes":1073741824,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"k8s-node-1","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":false,"checkpointChildCount":0,"attachedToCaller":true,"attachedThroughChain":false,"controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedFile":"pvc-a.vhdx","virtualDiskId":"{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}"}""";
 
         Assert.Equal(json, Utf8(ProtocolCodec.Encode(response)));
         var decoded = Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json)).Value);
@@ -169,19 +168,19 @@ public class GetVolumeMessageTests
     {
         var response = new AgentResponse(new VolumeInfoResponse
         {
-            Pool = "p", Name = "pvc-a", Path = "x", VirtualSizeBytes = null, FileSizeBytes = 1,
+            Pool = "p", Name = "pvc-a", VirtualSizeBytes = null,
             LeaseOwnerVmId = null, LeaseOwnerVmName = null, LeaseOwnerHostName = null, LeaseExpiresUtc = null, Attached = false,
             InCheckpointChain = false, CheckpointChildCount = 0, AttachedToCaller = false, AttachedThroughChain = false,
-            ControllerNumber = null, ControllerLocation = null, ControllerVmbusId = null, AttachedPath = null,
+            ControllerNumber = null, ControllerLocation = null, ControllerVmbusId = null, AttachedFile = null,
         });
         var json = Utf8(ProtocolCodec.Encode(response));
 
-        Assert.Contains("\"attachedToCaller\":false,\"attachedThroughChain\":false,\"controllerNumber\":null,\"controllerLocation\":null,\"controllerVmbusId\":null,\"attachedPath\":null,\"virtualDiskId\":null", json, StringComparison.Ordinal);
+        Assert.Contains("\"attachedToCaller\":false,\"attachedThroughChain\":false,\"controllerNumber\":null,\"controllerLocation\":null,\"controllerVmbusId\":null,\"attachedFile\":null,\"virtualDiskId\":null", json, StringComparison.Ordinal);
         Assert.Equal(response.Value, Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json)).Value).Value);
     }
 
     [Fact]
     public void VolumeInfoResponse_MissingPlacementField_IsInvalidMessage() =>
         Assert.Equal(ErrorCode.InvalidMessage, Assert.IsType<ProtocolError>(ProtocolCodec.DecodeResponse(
-            """{"type":"volumeInfo","protocolVersion":1,"pool":"p","name":"pvc-a","path":"x","virtualSizeBytes":null,"fileSizeBytes":1,"leaseOwnerVmId":null,"leaseOwnerVmName":null,"leaseOwnerHostName":null,"leaseExpiresUtc":null,"attached":false,"inCheckpointChain":false,"checkpointChildCount":0}"""u8).Value).Code);
+            """{"type":"volumeInfo","protocolVersion":1,"pool":"p","name":"pvc-a","virtualSizeBytes":null,"leaseOwnerVmId":null,"leaseOwnerVmName":null,"leaseOwnerHostName":null,"leaseExpiresUtc":null,"attached":false,"inCheckpointChain":false,"checkpointChildCount":0}"""u8).Value).Code);
 }

@@ -144,9 +144,12 @@ public sealed class AuthTestFixture : IDisposable
         return (new HyperVSocketListener(options, Session(limits), admission, ListenerLog), admission);
     }
 
-    /// <summary>Sends one line through the dispatcher (no session) and decodes the response.</summary>
+    /// <summary>
+    /// Sends one line through the dispatcher (no session) and decodes the response. Every reply is checked against the
+    /// disclosure rule (<see cref="WireDisclosure"/>).
+    /// </summary>
     public async Task<AgentResponse> SendAsync(string json, Guid vmId) =>
-        await Dispatcher.DispatchAsync(Encoding.UTF8.GetBytes(json), new CallerContext(vmId), CancellationToken.None);
+        WireDisclosure.Check(await Dispatcher.DispatchAsync(Encoding.UTF8.GetBytes(json), new CallerContext(vmId), CancellationToken.None), Root);
 
     /// <summary>
     /// Every logger this fixture creates (all are <see cref="ListLogger{T}"/> properties; none is created inline), found

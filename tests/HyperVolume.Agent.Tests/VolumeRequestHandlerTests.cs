@@ -86,16 +86,16 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
     private string DiskPath(string name, string pool = DefaultPool) => VolumeFiles.DiskPath(_root.Path, new VolumeKey(pool, name));
 
     private Task<AgentResponse> Create(string name, long size, VirtualMachine? vm = null) =>
-        _handler.CreateAsync(new CreateVolumeRequest { Name = name, SizeBytes = size }, As(vm ?? _vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.CreateAsync(new CreateVolumeRequest { Name = name, SizeBytes = size }, As(vm ?? _vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> Attach(string name, VirtualMachine? vm = null) =>
-        _handler.AttachAsync(new AttachVolumeRequest { Name = name }, As(vm ?? _vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.AttachAsync(new AttachVolumeRequest { Name = name }, As(vm ?? _vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> Detach(string name, VirtualMachine? vm = null) =>
-        _handler.DetachAsync(new DetachVolumeRequest { Name = name }, As(vm ?? _vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.DetachAsync(new DetachVolumeRequest { Name = name }, As(vm ?? _vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> Resize(string name, long size, VirtualMachine? vm = null) =>
-        _handler.ResizeAsync(new ResizeVolumeRequest { Name = name, SizeBytes = size }, As(vm ?? _vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.ResizeAsync(new ResizeVolumeRequest { Name = name, SizeBytes = size }, As(vm ?? _vm), CancellationToken.None), _root.Path);
 
     private static ErrorCode ErrorCodeOf(AgentResponse response) => Assert.IsType<ErrorResponse>(response.Value).Code;
 
@@ -214,7 +214,6 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         Assert.True(first.Created);
         Assert.False(again.Created);
         Assert.Equal(DefaultPool, first.Pool);
-        Assert.Equal(DiskPath("pvc-a"), first.Path);
         Assert.Equal(GiB, first.SizeBytes);
         Assert.Single(_hyperV.Created);
         Assert.True(File.Exists(DiskPath("pvc-a")));
@@ -239,7 +238,7 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         var created = Assert.IsType<VolumeResponse>((await Create("pvc-a", GiB, tagged)).Value);
 
         Assert.Equal("team-a", created.Pool);
-        Assert.Equal(DiskPath("pvc-a", "team-a"), created.Path);
+        Assert.True(File.Exists(DiskPath("pvc-a", "team-a")));
     }
 
     [Fact]
@@ -420,7 +419,7 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
     // ---- capacity ----
 
     private async Task<CapacityResponse> Capacity(VirtualMachine? vm = null) =>
-        Assert.IsType<CapacityResponse>((await _poolHandler.CapacityAsync(new CapacityRequest(), As(vm ?? _vm), CancellationToken.None)).Value);
+        Assert.IsType<CapacityResponse>((await WireDisclosure.Check(_poolHandler.CapacityAsync(new CapacityRequest(), As(vm ?? _vm), CancellationToken.None), _root.Path)).Value);
 
     [Fact]
     public async Task Capacity_WithoutQuota_IsFreeMinusReserve()
@@ -431,10 +430,9 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         var capacity = await Capacity();
 
         var reserve = _disk.TotalBytes / 10;
-        Assert.Equal((DefaultPool, _disk.TotalBytes, _disk.FreeBytes, reserve), (capacity.Pool, capacity.CsvTotalBytes, capacity.CsvFreeBytes, capacity.ReserveBytes));
+        Assert.Equal(DefaultPool, capacity.Pool);
         Assert.Null(capacity.QuotaBytes);
         Assert.Equal(2 * GiB, capacity.UsedVirtualBytes);
-        Assert.Equal(0, capacity.UsedFileBytes); // the fake's files are empty
         Assert.Equal(_disk.FreeBytes - reserve, capacity.AllocatableBytes);
     }
 
@@ -460,7 +458,6 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         await Inventory();
         _capacity.ReservePercent = 50;
 
-        Assert.Equal(_disk.TotalBytes / 2, (await Capacity()).ReserveBytes);
         Assert.Equal(0, (await Capacity()).AllocatableBytes); // 500 GiB free < 512 GiB reserve
 
         _capacity.ReservePercent = 0;
@@ -470,21 +467,21 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
     [Fact]
     public async Task Capacity_Refusals()
     {
-        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await _poolHandler.CapacityAsync(new CapacityRequest(), As(_vm), CancellationToken.None)));
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await WireDisclosure.Check(_poolHandler.CapacityAsync(new CapacityRequest(), As(_vm), CancellationToken.None), _root.Path)));
 
         var refused = _hyperV.AddVm("bad-tag", VmState.Running, "hypervolume:pool=___");
         await Inventory();
-        Assert.Equal(ErrorCode.PoolRefused, ErrorCodeOf(await _poolHandler.CapacityAsync(new CapacityRequest(), As(refused), CancellationToken.None)));
+        Assert.Equal(ErrorCode.PoolRefused, ErrorCodeOf(await WireDisclosure.Check(_poolHandler.CapacityAsync(new CapacityRequest(), As(refused), CancellationToken.None), _root.Path)));
 
         _rootState.Available = false;
-        Assert.Equal(ErrorCode.VhdRootUnavailable, ErrorCodeOf(await _poolHandler.CapacityAsync(new CapacityRequest(), As(_vm), CancellationToken.None)));
-        Assert.Equal(ErrorCode.VhdRootUnavailable, ErrorCodeOf(await _poolHandler.ListVolumesAsync(new ListVolumesRequest(), As(_vm), CancellationToken.None)));
+        Assert.Equal(ErrorCode.VhdRootUnavailable, ErrorCodeOf(await WireDisclosure.Check(_poolHandler.CapacityAsync(new CapacityRequest(), As(_vm), CancellationToken.None), _root.Path)));
+        Assert.Equal(ErrorCode.VhdRootUnavailable, ErrorCodeOf(await WireDisclosure.Check(_poolHandler.ListVolumesAsync(new ListVolumesRequest(), As(_vm), CancellationToken.None), _root.Path)));
     }
 
     // ---- listVolumes ----
 
     private async Task<AgentResponse> List(int? max = null, string? token = null, VirtualMachine? vm = null) =>
-        await _poolHandler.ListVolumesAsync(new ListVolumesRequest { MaxEntries = max, StartingToken = token }, As(vm ?? _vm), CancellationToken.None);
+        await WireDisclosure.Check(_poolHandler.ListVolumesAsync(new ListVolumesRequest { MaxEntries = max, StartingToken = token }, As(vm ?? _vm), CancellationToken.None), _root.Path);
 
     private async Task<VolumeListResponse> ListPage(int? max = null, string? token = null, VirtualMachine? vm = null) =>
         Assert.IsType<VolumeListResponse>((await List(max, token, vm)).Value);
@@ -510,7 +507,7 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         Assert.Equal(5, (await ListPage()).Volumes.Count);
 
         var a = first.Volumes[0];
-        Assert.Equal((DiskPath("pvc-a"), GiB, 0L, false), (a.Path, a.VirtualSizeBytes!.Value, a.FileSizeBytes, a.Attached));
+        Assert.Equal((GiB, false), (a.VirtualSizeBytes!.Value, a.Attached));
         Assert.Null(a.LeaseOwnerVmId);
     }
 
@@ -622,7 +619,7 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         Assert.DoesNotContain((await ListPage(token: PoolRequestHandler.EncodeToken("pvc-mine"), vm: tagged)).Volumes, v => v.Name == "pvc-mine");
         Assert.Equal(ErrorCode.NotFound, ErrorCodeOf(await Resize("pvc-mine", 2 * GiB, tagged)));
         Assert.Equal(ErrorCode.NotFound, ErrorCodeOf(await Attach("pvc-mine", tagged)));
-        var deleted = await _handler.DeleteAsync(new DeleteVolumeRequest { Name = "pvc-mine" }, As(tagged), CancellationToken.None);
+        var deleted = await WireDisclosure.Check(_handler.DeleteAsync(new DeleteVolumeRequest { Name = "pvc-mine" }, As(tagged), CancellationToken.None), _root.Path);
         Assert.False(Assert.IsType<VolumeDeletedResponse>(deleted.Value).Deleted);
         Assert.True(File.Exists(DiskPath("pvc-mine")));
     }
@@ -712,7 +709,7 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
             (attached.ControllerNumber, attached.ControllerLocation, (Guid?)attached.ControllerVmbusId));
         Assert.Equal((0, 1), (attached.ControllerNumber, attached.ControllerLocation));
         Assert.Equal(2 * GiB, attached.VirtualSizeBytes);
-        Assert.Equal(("_default", "pvc-a", DiskPath("pvc-a")), (attached.Pool, attached.Name, attached.Path));
+        Assert.Equal(("_default", "pvc-a"), (attached.Pool, attached.Name));
         Assert.Equal(FakeHyperVHost.DiskIdFor(DiskPath("pvc-a")), attached.VirtualDiskId);
         Assert.Equal(queriesBefore + 2, _hyperV.VmQueries); // before the attach, and the read-back after it
     }
@@ -831,8 +828,8 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         var log = new ListLogger<VolumeRequestHandler>();
         var handler = StatFailingHandler(log);
 
-        var first = await handler.DeleteAsync(new DeleteVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None);
-        var again = await handler.DeleteAsync(new DeleteVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None);
+        var first = await WireDisclosure.Check(handler.DeleteAsync(new DeleteVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None), _root.Path);
+        var again = await WireDisclosure.Check(handler.DeleteAsync(new DeleteVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None), _root.Path);
 
         Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(first));
         Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(again));
@@ -847,8 +844,8 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         await Create("pvc-a", GiB);
         var handler = StatFailingHandler();
 
-        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await handler.ResizeAsync(new ResizeVolumeRequest { Name = "pvc-a", SizeBytes = 2 * GiB }, As(_vm), CancellationToken.None)));
-        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await handler.CreateAsync(new CreateVolumeRequest { Name = "pvc-b", SizeBytes = GiB }, As(_vm), CancellationToken.None)));
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await WireDisclosure.Check(handler.ResizeAsync(new ResizeVolumeRequest { Name = "pvc-a", SizeBytes = 2 * GiB }, As(_vm), CancellationToken.None), _root.Path)));
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await WireDisclosure.Check(handler.CreateAsync(new CreateVolumeRequest { Name = "pvc-b", SizeBytes = GiB }, As(_vm), CancellationToken.None), _root.Path)));
         Assert.Empty(_hyperV.Resized);
         Assert.Single(_hyperV.Created);
     }
@@ -972,7 +969,7 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
     // ---- deleteVolume ----
 
     private Task<AgentResponse> Delete(string name, VirtualMachine? vm = null) =>
-        _handler.DeleteAsync(new DeleteVolumeRequest { Name = name }, As(vm ?? _vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.DeleteAsync(new DeleteVolumeRequest { Name = name }, As(vm ?? _vm), CancellationToken.None), _root.Path);
 
     [Fact]
     public async Task Delete_DetachedVolume_RemovesVhdx_AndIsIdempotent()

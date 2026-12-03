@@ -56,6 +56,7 @@ public sealed class VolumeRequestHandler(
     private readonly CheckpointInspector _checkpoints = new(hyperV);
     private readonly VmLogThrottle _statFailureLog = new(timeProvider);
     private readonly VmLogThrottle _leaseLog = new(timeProvider);
+    private readonly VmLogThrottle _leaseFileLog = new(timeProvider);
 
     /// <summary>Stats a volume file (found / confirmed not found / can't tell). Tests replace it to inject failures.</summary>
     internal Func<string, VolumeFileStat> StatFile { get; init; } = VolumeFiles.Stat;
@@ -88,9 +89,9 @@ public sealed class VolumeRequestHandler(
         using var quotaHandle = quotaLock.Value as IDisposable;
 
         var stat = StatDisk(target, "create");
-        if (stat.Value is VolumeFileStatFailed cantTell)
+        if (stat.Value is VolumeFileStatFailed)
         {
-            return CantTell(target, cantTell);
+            return CantTell(target);
         }
 
         if (stat.Value is VolumeFileFound)
@@ -104,7 +105,8 @@ public sealed class VolumeRequestHandler(
                     return Error(ErrorCode.AlreadyExists,
                         $"Volume {target.Key} already exists with size {existing.VirtualSizeBytes} bytes (requested {size}).");
                 case HyperVError error:
-                    return Error(ErrorCode.HyperVError, $"Volume {target.Key} exists but its size can't be read: {error.Message}");
+                    logger.LogError("Volume {Volume} exists but its size can't be read: {Error}", target.Key, error.Message);
+                    return HyperVFailure($"Volume {target.Key} exists but its size can't be read", error);
             }
         }
 
@@ -120,7 +122,7 @@ public sealed class VolumeRequestHandler(
                 return VolumeOf(target, size, created: true);
             case HyperVError error:
                 logger.LogError("Could not create volume {Volume} for VM {VmId}: {Error}", target.Key, caller.VmId, error.Message);
-                return Error(ErrorCode.HyperVError, error.Message);
+                return HyperVFailure($"Hyper-V could not create volume {target.Key}", error);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected result creating the volume.");
         }
@@ -169,8 +171,8 @@ public sealed class VolumeRequestHandler(
         {
             case VolumeFileNotFound:
                 return NotFound(target);
-            case VolumeFileStatFailed cantTell:
-                return CantTell(target, cantTell);
+            case VolumeFileStatFailed:
+                return CantTell(target);
         }
 
         var otherHolder = machines.FirstOrDefault(vm => vm.Id != me.Id && vm.Disks.Any(d => VolumeFiles.PathsEqual(d.Path, target.DiskPath)));
@@ -197,9 +199,9 @@ public sealed class VolumeRequestHandler(
             case LeaseCorrupt corrupt:
                 return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} has an unreadable lease, treated as held until {corrupt.HeldUntilUtc:o}.");
             case LeaseContended contended:
-                return Error(ErrorCode.NotReady, $"The lease file of {target.Key} is busy ({contended.Reason}); retry.");
+                return LeaseBusy(target, contended.Reason);
             case LeaseRootUnavailable unavailable:
-                return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
+                return LeaseRootDown(target, unavailable.Reason);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected lease result.");
         }
@@ -225,7 +227,7 @@ public sealed class VolumeRequestHandler(
             case HyperVError error:
                 logger.LogError("Could not attach volume {Volume} to VM {VmName} ({VmId}): {Error}", target.Key, me.Name, me.Id, error.Message);
                 await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
-                return Error(ErrorCode.HyperVError, error.Message);
+                return HyperVFailure($"Hyper-V could not attach volume {target.Key} to VM {me.Name}", error);
 
             default:
                 return Error(ErrorCode.InternalError, "Unexpected result attaching the volume.");
@@ -262,7 +264,7 @@ public sealed class VolumeRequestHandler(
             if ((await hyperV.RemoveDiskAsync(me.Id, disk, cancellationToken).ConfigureAwait(false)).Value is HyperVError error)
             {
                 logger.LogError("Could not detach volume {Volume} from VM {VmName} ({VmId}): {Error}", target.Key, me.Name, me.Id, error.Message);
-                return Error(ErrorCode.HyperVError, error.Message);
+                return HyperVFailure($"Hyper-V could not detach volume {target.Key} from VM {me.Name}", error);
             }
 
             logger.LogInformation("Detached volume {Volume} from VM {VmName} ({VmId}) at SCSI {Controller}:{Location}",
@@ -303,8 +305,8 @@ public sealed class VolumeRequestHandler(
         {
             case VolumeFileNotFound:
                 return NotFound(target);
-            case VolumeFileStatFailed cantTell:
-                return CantTell(target, cantTell);
+            case VolumeFileStatFailed:
+                return CantTell(target);
         }
 
         var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
@@ -329,9 +331,9 @@ public sealed class VolumeRequestHandler(
             case LeaseCorrupt corrupt when !corrupt.IsExpired(now):
                 return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} has an unreadable lease, treated as held until {corrupt.HeldUntilUtc:o}.");
             case LeaseContended contended:
-                return Error(ErrorCode.NotReady, $"The lease file of {target.Key} is busy ({contended.Reason}); retry.");
+                return LeaseBusy(target, contended.Reason);
             case LeaseRootUnavailable unavailable:
-                return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
+                return LeaseRootDown(target, unavailable.Reason);
         }
 
         if (machines.FirstOrDefault(vm => vm.Id != caller.VmId && !vm.IsOff
@@ -340,9 +342,17 @@ public sealed class VolumeRequestHandler(
             return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} is attached to VM {holder.Name} on this host.");
         }
 
-        if ((await hyperV.GetVirtualDiskSizeAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value is not VirtualDiskSize current)
+        VirtualDiskSize current;
+        switch ((await hyperV.GetVirtualDiskSizeAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value)
         {
-            return Error(ErrorCode.HyperVError, $"The size of volume {target.Key} can't be read.");
+            case VirtualDiskSize read:
+                current = read;
+                break;
+            case HyperVError error:
+                logger.LogError("The size of volume {Volume} can't be read: {Error}", target.Key, error.Message);
+                return HyperVFailure($"The size of volume {target.Key} can't be read", error);
+            default:
+                return Error(ErrorCode.HyperVError, $"The size of volume {target.Key} can't be read.");
         }
 
         if (size == current.VirtualSizeBytes)
@@ -377,7 +387,7 @@ public sealed class VolumeRequestHandler(
                 return VolumeOf(target, size, resized: true);
             case HyperVError error:
                 logger.LogError("Could not resize volume {Volume} for VM {VmId}: {Error}", target.Key, caller.VmId, error.Message);
-                return Error(ErrorCode.HyperVError, error.Message);
+                return HyperVFailure($"Hyper-V could not resize volume {target.Key}", error);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected result resizing the volume.");
         }
@@ -405,8 +415,8 @@ public sealed class VolumeRequestHandler(
         {
             case VolumeFileNotFound:
                 return new VolumeDeletedResponse { Pool = target.Pool.Name, Name = target.Key.Name, Deleted = false };
-            case VolumeFileStatFailed cantTell:
-                return CantTell(target, cantTell);
+            case VolumeFileStatFailed:
+                return CantTell(target);
         }
 
         var lookup = await FindMachinesAsync(caller, cancellationToken).ConfigureAwait(false);
@@ -431,9 +441,9 @@ public sealed class VolumeRequestHandler(
             case LeaseCorrupt corrupt when !corrupt.IsExpired(now):
                 return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} has an unreadable lease, treated as held until {corrupt.HeldUntilUtc:o}.");
             case LeaseContended contended:
-                return Error(ErrorCode.NotReady, $"The lease file of {target.Key} is busy ({contended.Reason}); retry.");
+                return LeaseBusy(target, contended.Reason);
             case LeaseRootUnavailable unavailable:
-                return Error(ErrorCode.VhdRootUnavailable, unavailable.Reason);
+                return LeaseRootDown(target, unavailable.Reason);
         }
 
         // Any VM here, even one that's off: its configuration still points at the file.
@@ -455,7 +465,7 @@ public sealed class VolumeRequestHandler(
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.LogError("Could not delete volume {Volume}: {Error}", target.Key, ex.Message);
-            return Error(ErrorCode.InternalError, $"Deleting volume {target.Key} failed: {ex.Message}");
+            return Error(ErrorCode.InternalError, $"Deleting volume {target.Key} failed ({ex.GetType().Name}); the agent log on the Hyper-V host has the details.");
         }
 
         logger.LogInformation("Deleted volume {Volume} ({Path}) at the request of VM {VmId}", target.Key, target.DiskPath, caller.VmId);
@@ -516,7 +526,7 @@ public sealed class VolumeRequestHandler(
         (await poolQuotaLock.AcquireAsync(target.PoolPath, cancellationToken).ConfigureAwait(false)).Value switch
         {
             PoolQuotaLockHeld held => new QuotaLockResult(held.Handle),
-            PoolQuotaLockBusy busy => Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}': {busy.Reason}."),
+            PoolQuotaLockBusy busy => QuotaLockBusy(target, busy.Reason),
             _ => Error(ErrorCode.InternalError, "Unexpected quota lock result."),
         };
 
@@ -534,7 +544,7 @@ public sealed class VolumeRequestHandler(
                 break;
             case DiskSpaceUnavailable unavailable:
                 logger.LogError("Free space of pool {Pool} can't be read: {Reason}", target.Pool.Name, unavailable.Reason);
-                return Error(ErrorCode.NotReady, $"The free space of pool '{target.Pool.Name}' can't be read ({unavailable.Reason}); retry later.");
+                return Error(ErrorCode.NotReady, $"The free space of pool '{target.Pool.Name}' can't be read; retry later. The agent log on the Hyper-V host has the reason.");
             default:
                 return Error(ErrorCode.InternalError, "Unexpected disk space result.");
         }
@@ -549,7 +559,8 @@ public sealed class VolumeRequestHandler(
                     used = now.VirtualBytes;
                     break;
                 case PoolUsageUnknown unknown:
-                    return Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}' usage is unknown ({unknown.Reason}); retry later.");
+                    logger.LogWarning("Usage of pool {Pool} is unknown: {Reason}", target.Pool.Name, unknown.Reason);
+                    return Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}' usage is unknown (a disk's virtual size can't be read); retry later.");
             }
         }
 
@@ -655,8 +666,50 @@ public sealed class VolumeRequestHandler(
         return stat;
     }
 
-    private static ErrorResponse CantTell(Target target, VolumeFileStatFailed failed) =>
-        Error(ErrorCode.NotReady, $"Whether volume {target.Key} exists can't be told right now ({failed.Reason}); retry.");
+    /// <summary>The stat's reason (it can quote the path) is logged by <see cref="StatDisk"/>; the VM gets a generic message.</summary>
+    private static ErrorResponse CantTell(Target target) =>
+        Error(ErrorCode.NotReady, $"Whether volume {target.Key} exists can't be told right now (file system error); retry.");
+
+    /// <summary>
+    /// A Hyper-V failure as a VM sees it: <paramref name="what"/> (names the volume, never a path) and the WMI code; the
+    /// caller logs <see cref="HyperVError.Message"/>, which can quote paths and Hyper-V's own text.
+    /// </summary>
+    internal static ErrorResponse HyperVFailure(string what, HyperVError error) =>
+        Error(ErrorCode.HyperVError, error.WmiCode is { } code
+            ? $"{what} (WMI: {code}). The agent log on the Hyper-V host has the details."
+            : $"{what}. The agent log on the Hyper-V host has the details.");
+
+    private ErrorResponse LeaseBusy(Target target, string reason)
+    {
+        if (_leaseFileLog.ShouldLog(target.VmId, out var suppressed))
+        {
+            logger.LogWarning("The lease file of volume {Volume} is busy ({Reason}); answered notReady. {Suppressed} similar warning(s) were not logged.",
+                target.Key, reason, suppressed);
+        }
+
+        return Error(ErrorCode.NotReady, $"The lease file of {target.Key} is busy; retry.");
+    }
+
+    private ErrorResponse LeaseRootDown(Target target, string reason)
+    {
+        if (_leaseFileLog.ShouldLog(target.VmId, out var suppressed))
+        {
+            logger.LogWarning("The lease of volume {Volume} can't be read or written ({Reason}); answered vhdRootUnavailable. {Suppressed} similar warning(s) were not logged.",
+                target.Key, reason, suppressed);
+        }
+
+        return Error(ErrorCode.VhdRootUnavailable, VhdRootUnavailable.WireMessage);
+    }
+
+    private ErrorResponse QuotaLockBusy(Target target, string reason)
+    {
+        if (_leaseFileLog.ShouldLog(target.VmId, out var suppressed))
+        {
+            logger.LogWarning("Pool {Pool}: {Reason}; answered notReady. {Suppressed} similar warning(s) were not logged.", target.Pool.Name, reason, suppressed);
+        }
+
+        return Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}': its quota lock is held by another request or host; retry.");
+    }
 
     /// <summary>
     /// After a successful attach: list the VMs again and take the disk's placement from that listing (the same code
@@ -696,16 +749,20 @@ public sealed class VolumeRequestHandler(
         }
 
         // Size and virtual disk ID in one read (the guest checks both before formatting or mounting).
-        if ((await hyperV.GetVirtualDiskInfoAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value is not VirtualDiskInfo info)
+        var read = await hyperV.GetVirtualDiskInfoAsync(target.DiskPath, cancellationToken).ConfigureAwait(false);
+        if (read.Value is not VirtualDiskInfo info)
         {
-            return Error(ErrorCode.HyperVError, $"Volume {target.Key} is attached, but its virtual size couldn't be read. The disk stays attached; retry the attach.");
+            var problem = read.Value as HyperVError;
+            logger.LogError("Volume {Volume} is attached to VM {VmName} ({VmId}), but its virtual size couldn't be read: {Error}",
+                target.Key, me.Name, me.Id, problem?.Message ?? "no result");
+            var code = problem?.WmiCode is { } wmi ? $" (WMI: {wmi})" : "";
+            return Error(ErrorCode.HyperVError, $"Volume {target.Key} is attached, but its virtual size couldn't be read{code}. The disk stays attached; retry the attach.");
         }
 
         return new VolumeAttachedResponse
         {
             Pool = target.Pool.Name,
             Name = target.Key.Name,
-            Path = target.DiskPath,
             ControllerNumber = disk.ControllerNumber,
             ControllerLocation = disk.ControllerLocation,
             ControllerVmbusId = vmbusId,
@@ -727,7 +784,6 @@ public sealed class VolumeRequestHandler(
     {
         Pool = target.Pool.Name,
         Name = target.Key.Name,
-        Path = target.DiskPath,
         SizeBytes = size,
         Created = created,
         Resized = resized,

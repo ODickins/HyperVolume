@@ -87,16 +87,16 @@ public sealed class CheckpointTests : IDisposable
     private IEnumerable<LogEntry> Logged(LogLevel level) => _log.Entries.Where(e => e.Level == level);
 
     private Task<AgentResponse> Attach(VolumeKey key, VirtualMachine vm) =>
-        _handler.AttachAsync(new AttachVolumeRequest { Name = key.Name }, As(vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.AttachAsync(new AttachVolumeRequest { Name = key.Name }, As(vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> Detach(VolumeKey key, VirtualMachine vm) =>
-        _handler.DetachAsync(new DetachVolumeRequest { Name = key.Name }, As(vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.DetachAsync(new DetachVolumeRequest { Name = key.Name }, As(vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> Resize(VolumeKey key, VirtualMachine vm) =>
-        _handler.ResizeAsync(new ResizeVolumeRequest { Name = key.Name, SizeBytes = 2 * FakeHyperVHost.DefaultVirtualSize }, As(vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.ResizeAsync(new ResizeVolumeRequest { Name = key.Name, SizeBytes = 2 * FakeHyperVHost.DefaultVirtualSize }, As(vm), CancellationToken.None), _root.Path);
 
     private Task<AgentResponse> Delete(VolumeKey key, VirtualMachine vm) =>
-        _handler.DeleteAsync(new DeleteVolumeRequest { Name = key.Name }, As(vm), CancellationToken.None);
+        WireDisclosure.Check(_handler.DeleteAsync(new DeleteVolumeRequest { Name = key.Name }, As(vm), CancellationToken.None), _root.Path);
 
     // ---- File names ----
 
@@ -235,7 +235,8 @@ public sealed class CheckpointTests : IDisposable
         var attach = ErrorOf(await Attach(volume, other));
         Assert.Equal(ErrorCode.InCheckpointChain, attach.Code);
         Assert.Contains("node-1", attach.Message, StringComparison.Ordinal);
-        Assert.Contains(child, attach.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(Path.GetFileName(child), attach.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Path.GetDirectoryName(child)!, attach.Message, StringComparison.OrdinalIgnoreCase); // file names only
         Assert.Equal(ErrorCode.InCheckpointChain, ErrorOf(await Attach(volume, holder)).Code);
         Assert.Equal(ErrorCode.InCheckpointChain, ErrorOf(await Detach(volume, holder)).Code);
         Assert.Equal(ErrorCode.InCheckpointChain, ErrorOf(await Resize(volume, holder)).Code);
@@ -295,7 +296,7 @@ public sealed class CheckpointTests : IDisposable
         var vm = _hyperV.AddVm("node-1", VmState.Running);
         await Cycle();
 
-        var list = Assert.IsType<VolumeListResponse>((await _poolHandler.ListVolumesAsync(new ListVolumesRequest(), As(vm), CancellationToken.None)).Value);
+        var list = Assert.IsType<VolumeListResponse>((await WireDisclosure.Check(_poolHandler.ListVolumesAsync(new ListVolumesRequest(), As(vm), CancellationToken.None), _root.Path)).Value);
 
         var a = Assert.Single(list.Volumes, v => v.Name == chained.Name);
         var b = Assert.Single(list.Volumes, v => v.Name == plain.Name);
@@ -410,13 +411,13 @@ public sealed class CheckpointTests : IDisposable
         _hyperV.Checkpoints[vm.Id] = new VmCheckpoints(1, CheckpointType.Production);
         await Cycle();
 
-        var handshake = Assert.IsType<HandshakeResponse>(new HandshakeHandler(_rootState, _inventory, _poolFolders, new HostIdentity(), TestCluster.Configured, new FakeHostSync())
-            .Handle(new HandshakeRequest(), As(vm)).Value);
+        var handshake = Assert.IsType<HandshakeResponse>(WireDisclosure.Check(new HandshakeHandler(_rootState, _inventory, _poolFolders, new HostIdentity(), TestCluster.Configured, new FakeHostSync())
+            .Handle(new HandshakeRequest(), As(vm)), _root.Path).Value);
 
         var disk = Assert.Single(handshake.AttachedDisks);
         Assert.True(disk.InCheckpointChain);
-        Assert.Equal(child, disk.AttachedPath, StringComparer.OrdinalIgnoreCase);
-        Assert.Equal(DiskPath(volume), disk.Path, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(Path.GetFileName(child), disk.AttachedFile, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(volume.Name, disk.Name);
         Assert.Equal([HandshakeWarningCode.CheckpointsEnabled, HandshakeWarningCode.HasCheckpoints], handshake.Warnings.Select(w => w.Code));
     }
 
@@ -427,12 +428,12 @@ public sealed class CheckpointTests : IDisposable
         var vm = _hyperV.AddVm("node-1", VmState.Running, FakeHyperVHost.Disk(DiskPath(volume)));
         await Cycle();
 
-        var handshake = Assert.IsType<HandshakeResponse>(new HandshakeHandler(_rootState, _inventory, _poolFolders, new HostIdentity(), TestCluster.Configured, new FakeHostSync())
-            .Handle(new HandshakeRequest(), As(vm)).Value);
+        var handshake = Assert.IsType<HandshakeResponse>(WireDisclosure.Check(new HandshakeHandler(_rootState, _inventory, _poolFolders, new HostIdentity(), TestCluster.Configured, new FakeHostSync())
+            .Handle(new HandshakeRequest(), As(vm)), _root.Path).Value);
 
         Assert.Empty(handshake.Warnings);
         var disk = Assert.Single(handshake.AttachedDisks);
         Assert.False(disk.InCheckpointChain);
-        Assert.Equal(disk.Path, disk.AttachedPath);
+        Assert.Equal(volume.Name + ".vhdx", disk.AttachedFile, StringComparer.OrdinalIgnoreCase);
     }
 }

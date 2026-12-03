@@ -14,10 +14,15 @@ public sealed record VhdRootReady(string Path, StorageMarker? Marker = null, boo
 /// </summary>
 public sealed record VhdRootUnavailable(string? Path, string Reason, bool NeedsAttention = false)
 {
-    public ProtocolError ToProtocolError() =>
-        new(ErrorCode.VhdRootUnavailable, Path is null
-            ? $"The VHDX root is unavailable: {Reason}"
-            : $"The VHDX root '{Path}' is unavailable: {Reason}");
+    /// <summary>
+    /// What a VM is told: the code and a generic message, never the root's path or the reason (which can quote a path);
+    /// <see cref="VhdRootMonitor"/> logs both on every transition.
+    /// </summary>
+    public ProtocolError ToProtocolError() => new(ErrorCode.VhdRootUnavailable, WireMessage);
+
+    /// <summary>The message every <c>vhdRootUnavailable</c> reply carries.</summary>
+    public const string WireMessage =
+        "The Hyper-V host's storage for HyperVolume (the VHDX root) is unavailable right now; retry. The agent log on the Hyper-V host has the reason.";
 }
 
 public union VhdRootCheck(VhdRootReady, VhdRootUnavailable);
