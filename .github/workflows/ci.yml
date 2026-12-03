@@ -81,6 +81,7 @@ jobs:
             dotnet test tests/HyperVolume.Csi.Tests --no-build --filter Category=RequiresRoot \
             --logger "trx;LogFileName=RequiresRoot.trx" --logger "console;verbosity=normal" --results-directory artifacts/test-results
       - name: csi-sanity
+        if: success() || failure()
         run: |
           sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
             test/sanity/run-sanity.sh --no-build --results artifacts/sanity

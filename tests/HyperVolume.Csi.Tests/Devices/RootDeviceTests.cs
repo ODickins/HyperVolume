@@ -30,6 +30,27 @@ public sealed class RootDeviceTests : IDisposable
 
     public void Dispose() => _lifetime.Dispose();
 
+    /// <summary>
+    /// Not busy once our own holds are gone. On a host running udev (a CI runner; unlike the container, where the
+    /// host's udev is slower to see the device) something may still hold the new loop device for a moment after a
+    /// release (the driver answers such a transient busy with Aborted, and the CO retries), so allow it a few seconds;
+    /// the failure message names the holders.
+    /// </summary>
+    private async Task NotBusySoon(LoopDevice loop)
+    {
+        try
+        {
+            await HyperVolume.Csi.Tests.AgentHarness.Eventually(() => _inspector.CheckBusy(loop.Path).Value is DeviceNotBusy, $"{loop.Path} to be free", 5_000);
+        }
+        catch (Xunit.Sdk.XunitException e)
+        {
+            var name = System.IO.Path.GetFileName(loop.Path);
+            var holders = string.Join(',', Directory.EnumerateFileSystemEntries($"/sys/class/block/{name}/holders").Select(System.IO.Path.GetFileName));
+            var users = Tool.TryRun("fuser", "-v", loop.Path);
+            throw new Xunit.Sdk.XunitException($"{e.Message} holders: [{holders}]; fuser: {users.Stdout} {users.Stderr}; mounts: {Tool.TryRun("findmnt", "--source", loop.Path).Stdout}");
+        }
+    }
+
     [RequiresRootFact]
     public async Task BlankDevice_IsBlankByEveryCheck_ThenFormatsXfs_ThenMountsExisting()
     {
@@ -47,7 +68,7 @@ public sealed class RootDeviceTests : IDisposable
             Assert.IsType<DeviceBusy>(_inspector.CheckBusy(loop.Path).Value);
         }
 
-        Assert.IsType<DeviceNotBusy>(_inspector.CheckBusy(loop.Path).Value);
+        await NotBusySoon(loop);
         Assert.Equal(new Formatted("xfs"), (await _formatter.FormatAsync(loop.Path, "xfs", CancellationToken.None)).Value);
 
         using var after = await Inspect(loop, "xfs");
@@ -97,7 +118,7 @@ public sealed class RootDeviceTests : IDisposable
         Assert.IsType<MountDone>((await _mounter.UnmountAsync(staging, CancellationToken.None)).Value);
         Assert.IsType<MountDone>((await _mounter.UnmountAsync(staging, CancellationToken.None)).Value);
         Assert.IsType<NotAMountPoint>((await _mounter.IsMountPointAsync(staging, CancellationToken.None)).Value);
-        Assert.IsType<DeviceNotBusy>(_inspector.CheckBusy(loop.Path).Value);
+        await NotBusySoon(loop);
         Assert.IsType<Flushed>((await _inspector.FlushBuffersAsync(loop.Path, CancellationToken.None)).Value);
     }
 
