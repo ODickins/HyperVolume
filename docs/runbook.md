@@ -250,7 +250,11 @@ Symptom: NodeStage fails with `FailedPrecondition` and *"the device has data in 
 blkid recognises (unknown data or an interrupted mkfs); see the runbook"*, or `Internal` with *"mkfs.xfs failed: …
 (the volume may need the interrupted-mkfs runbook)"*. The driver never formats a disk that isn't blank, so a mkfs that
 was killed half-way (node crash, VM reset) leaves a volume nobody can stage. The disk is detached again after the
-failure.
+failure. **Also this case:** an xfs mkfs killed after it wrote the superblock leaves a signature `blkid` still
+recognises (`TYPE=xfs`) with the superblock's `inprogress` flag set, so NodeStage tries to mount it and fails with
+`Internal` *"mount … failed: … Data consistency error"* (or *"Structure needs cleaning"*) on a volume that never held
+data. Treat it the same way (steps below; on the maintenance VM `xfs_db -r -c 'sb 0' -c 'p inprogress' /dev/<dev>`
+prints `inprogress = 1`).
 
 1. Make sure the volume **never held data**: it was created for this pod and no pod ever ran with it
    (`kubectl describe pvc <pvc>`, the pod's events; `volume show` on the host: the file size is small).
