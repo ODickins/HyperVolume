@@ -49,4 +49,10 @@ public sealed record CsiOptions
 
     /// <summary>SCSI slots kept back from <c>max_volumes_per_node</c> (<c>--max-volumes-headroom</c>, 0–64, default 1; chart <c>maxVolumesHeadroom</c>).</summary>
     public int MaxVolumesHeadroom { get; init; } = Rules.NodeInfoRules.DefaultHeadroom;
+
+    /// <summary>
+    /// The Kubernetes node name (<c>--node-name</c>, else the <c>NODE_NAME</c> environment variable the DaemonSet sets
+    /// from the downward API): the orphan check reads this Node's <c>status.volumesInUse</c>. Null → orphan check disabled.
+    /// </summary>
+    public string? NodeName { get; init; }
 }

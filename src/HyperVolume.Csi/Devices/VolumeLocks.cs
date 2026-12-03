@@ -56,6 +56,32 @@ public sealed class VolumeLocks(string pluginDir, TimeProvider time, TimeSpan? a
 
     public string PathFor(string volumeId) => System.IO.Path.Combine(Directory, FileNameFor(volumeId));
 
+    /// <summary>
+    /// Whether another holder has the volume's lock right now (the orphan check): one non-blocking <c>flock</c> on the
+    /// existing lock file, released at once. No lock file → never locked → false. Never creates anything; an error
+    /// counts as held (the orphan check must not report what it can't confirm).
+    /// </summary>
+    public bool IsHeld(string volumeId)
+    {
+        var path = PathFor(volumeId);
+        var handle = LinuxNative.Open(path, LinuxNative.O_RDWR | LinuxNative.O_CLOEXEC | LinuxNative.O_NOFOLLOW, out var errno);
+        if (handle is null)
+        {
+            return errno != LinuxNative.ENOENT;
+        }
+
+        using (handle)
+        {
+            if (LinuxNative.TryFlock(handle, LinuxNative.LOCK_EX | LinuxNative.LOCK_NB, out _))
+            {
+                LinuxNative.TryFlock(handle, LinuxNative.LOCK_UN, out _);
+                return false;
+            }
+
+            return true;
+        }
+    }
+
     /// <summary>Tries for up to <see cref="AcquireWait"/>. Only cancellation throws.</summary>
     public async Task<VolumeLockResult> AcquireAsync(string volumeId, CancellationToken cancellationToken)
     {
@@ -137,6 +163,15 @@ public sealed class VolumeOperations(VolumeLocks locks, DetachedOperations detac
             {
                 return _running.Count;
             }
+        }
+    }
+
+    /// <summary>Whether an operation on <paramref name="volumeId"/> is running in this process.</summary>
+    public bool IsRunning(string volumeId)
+    {
+        lock (_gate)
+        {
+            return _running.ContainsKey(volumeId);
         }
     }
 

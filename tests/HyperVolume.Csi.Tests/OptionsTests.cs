@@ -39,6 +39,16 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(TimeSpan.FromSeconds(90), options.AgentClient.VolumeOperationTimeout);
         Assert.Equal(DiskIdentityPolicy.Warn, options.DiskIdentity);
         Assert.Equal(1, options.MaxVolumesHeadroom);
+        Assert.Null(options.NodeName);
+    }
+
+    [LinuxFact]
+    public void NodeName_FromTheOption_ElseTheDownwardApisNodeName()
+    {
+        Assert.Equal("k8s-node-1", Options.Load(["--mode", "resizer"], new() { ["NODE_NAME"] = "k8s-node-1" }).NodeName);
+        Assert.Equal("explicit", Options.Load(["--mode", "resizer", "--node-name", "explicit"], new() { ["NODE_NAME"] = "k8s-node-1" }).NodeName);
+        Assert.Equal("prefixed", Options.Load(["--mode", "resizer"], new() { ["HYPERVOLUME_CSI_NODENAME"] = "prefixed", ["NODE_NAME"] = "k8s-node-1" }).NodeName);
+        Assert.Null(Options.Load(["--mode", "resizer"], new() { ["NODE_NAME"] = " " }).NodeName);
     }
 
     [LinuxFact]

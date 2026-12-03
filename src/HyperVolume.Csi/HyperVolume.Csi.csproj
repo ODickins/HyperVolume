@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <PackageReference Include="Grpc.AspNetCore" />
+    <PackageReference Include="KubernetesClient" />
   </ItemGroup>
 
   <!-- Vendored CSI spec (see Protos/README.md). Server stubs only; the tests generate their own client. -->

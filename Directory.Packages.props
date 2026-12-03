@@ -17,6 +17,10 @@
     <PackageVersion Include="Grpc.Tools" Version="2.85.0" />
   </ItemGroup>
 
+  <ItemGroup Label="Kubernetes API (CSI driver: the orphan check reads its Node)">
+    <PackageVersion Include="KubernetesClient" Version="21.0.8" />
+  </ItemGroup>
+
   <ItemGroup Label="Logging">
     <PackageVersion Include="Serilog" Version="4.4.1" />
     <PackageVersion Include="Serilog.Extensions.Hosting" Version="11.0.0" />

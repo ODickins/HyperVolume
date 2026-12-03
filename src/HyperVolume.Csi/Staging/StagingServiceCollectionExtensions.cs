@@ -44,6 +44,26 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<VolumeOperations>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<NodeUnstager>>()));
+
+        // Startup self-check (design §3) and the orphan report (§12; report only).
+        services.AddSingleton<SelfCheckState>();
+        services.AddHostedService(sp => new SelfCheckService(
+            sp.GetRequiredService<StartupSelfCheck>(), options, sp.GetRequiredService<SelfCheckState>(), sp.GetRequiredService<ILogger<SelfCheckService>>()));
+        services.AddSingleton<CsiMetrics>();
+        services.TryAddSingleton(OrphanCheckOptions.Default);
+        services.AddSingleton<INodeVolumesSource>(new KubernetesNodeVolumes(options.NodeName));
+        services.AddSingleton(sp => new OrphanCheck(
+            sp.GetRequiredService<AgentHandshakeCache>(),
+            sp.GetRequiredService<INodeVolumesSource>(),
+            sp.GetRequiredService<IBlockDeviceLocator>(),
+            sp.GetRequiredService<IMounter>(),
+            sp.GetRequiredService<VolumeLocks>(),
+            sp.GetRequiredService<VolumeOperations>(),
+            sp.GetRequiredService<CsiMetrics>(),
+            sp.GetRequiredService<OrphanCheckOptions>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<OrphanCheck>>()));
+        services.AddHostedService(sp => sp.GetRequiredService<OrphanCheck>());
         return services;
     }
 }

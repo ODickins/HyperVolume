@@ -45,6 +45,7 @@ public static class CsiOptionsLoader
         ["--shutdown-timeout"] = "ShutdownTimeoutSeconds",
         ["--disk-identity"] = "DiskIdentity",
         ["--max-volumes-headroom"] = "MaxVolumesHeadroom",
+        ["--node-name"] = "NodeName",
         ["--config"] = "Config",
     };
 
@@ -54,12 +55,16 @@ public static class CsiOptionsLoader
         "Usage: HyperVolume.Csi --mode node|resizer [--endpoint unix:///csi/csi.sock] [--key-file <path>] " +
         "[--log-level Information] [--agent-port 54810] [--agent-connections 2] [--agent-timeout 30] [--agent-volume-timeout 90] " +
         "[--kubelet-dir /var/lib/kubelet] [--plugin-dir <path>] " +
-        "[--shutdown-timeout <seconds>] [--disk-identity off|warn|strict] [--max-volumes-headroom 1] [--config <settings.json>]";
+        "[--shutdown-timeout <seconds>] [--disk-identity off|warn|strict] [--max-volumes-headroom 1] [--node-name <name>] [--config <settings.json>]";
 
     public static CsiOptionsResult Load(IReadOnlyList<string> args, IEnumerable<KeyValuePair<string, string?>> environment)
     {
         var errors = new List<string>();
         var commandLine = ParseArguments(args, errors);
+        environment = environment.ToList();
+
+        // The downward API's NODE_NAME (unprefixed, as Kubernetes manifests conventionally name it) is the fallback.
+        var nodeNameFromEnvironment = environment.LastOrDefault(e => e.Key == "NODE_NAME").Value;
         var fromEnvironment = environment
             .Where(e => e.Key.StartsWith(EnvironmentPrefix, StringComparison.OrdinalIgnoreCase))
             .Select(e => KeyValuePair.Create(e.Key[EnvironmentPrefix.Length..], e.Value))
@@ -101,6 +106,12 @@ public static class CsiOptionsLoader
         }
 
         var options = Validate(config, errors);
+        if (options is not null)
+        {
+            var nodeName = config["NodeName"] ?? nodeNameFromEnvironment;
+            options = options with { NodeName = string.IsNullOrWhiteSpace(nodeName) ? null : nodeName.Trim() };
+        }
+
         return errors.Count == 0 && options is not null ? options : new CsiOptionsInvalid(errors);
     }
 
