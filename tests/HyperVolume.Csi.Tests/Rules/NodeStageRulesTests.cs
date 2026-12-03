@@ -26,6 +26,7 @@ public sealed class NodeStageRulesTests
         { "pre:MissingField",               false,  false,  Inval, Inval, "request validation" },
         { "pre:UnsupportedCapability",      false,  false,  Inval, Inval, "capability validation" },
         { "pre:VolumeBusy",                 false,  false,  Abrt,  Abrt,  "another operation holds the volume" },
+        { "pre:MountTableUnavailable",      false,  false,  Unav,  Unav,  "can't look at the staging path: retry" },
         // --- attachVolume answered with a failure: final only for positive evidence ---
         { "attach:notFound",                false,  false,  NotF,  NotF,  "confirmed by the three-way stat" },
         { "attach:volumeInUse",             false,  false,  Prec,  Prec,  "another VM holds it" },

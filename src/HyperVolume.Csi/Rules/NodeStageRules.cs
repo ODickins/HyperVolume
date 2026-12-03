@@ -17,6 +17,9 @@ public enum PreAttachFailure
 
     /// <summary>Another operation holds the volume's lock (flock or the in-process operation table): <c>Aborted</c>.</summary>
     VolumeBusy,
+
+    /// <summary>The host mount table (<c>findmnt --task 1</c>) couldn't be read, so the staging path can't be looked at: <c>Unavailable</c>.</summary>
+    MountTableUnavailable,
 }
 
 /// <summary>Where NodeStage stopped after <c>attachVolume</c> succeeded (<c>alreadyAttached</c> true or false).</summary>
@@ -171,6 +174,7 @@ public static class NodeStageRules
         PreAttachFailure.MissingField => StatusCode.InvalidArgument,
         PreAttachFailure.UnsupportedCapability => StatusCode.InvalidArgument,
         PreAttachFailure.VolumeBusy => StatusCode.Aborted,
+        PreAttachFailure.MountTableUnavailable => StatusCode.Unavailable,
         _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, null),
     };
 

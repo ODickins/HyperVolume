@@ -182,6 +182,27 @@ public sealed class BlockDeviceLocatorTests : IDisposable
     }
 
     [LinuxFact]
+    public void ReadSize_IsSysfsSectorsTimes512()
+    {
+        var device = Assert.IsType<BlockDevice>(_locator.Locate(ControllerA, 2).Value);
+        Assert.Equal(new DeviceSize(2097152L * 512), _locator.ReadSize(device).Value);
+
+        _sys.WriteFile($"{ADevices}/host0/target0:0:0/0:0:0:2/block/sdb/size", "junk\n");
+        Assert.IsType<DeviceUnreadable>(_locator.ReadSize(device).Value);
+    }
+
+    [LinuxFact]
+    public void RescanDevice_WritesOneToTheDevicesRescan()
+    {
+        var device = Assert.IsType<BlockDevice>(_locator.Locate(ControllerA, 2).Value);
+        Assert.IsType<Rescanned>(_locator.RescanDevice(device).Value);
+        Assert.Equal("1", _sys.ReadFile($"{ADevices}/host0/target0:0:0/0:0:0:2/rescan"));
+
+        var sdd = Assert.IsType<BlockDevice>(_locator.Locate(ControllerB, 2).Value);
+        Assert.IsType<RescanFailed>(_locator.RescanDevice(sdd).Value); // no rescan attribute in the fixture
+    }
+
+    [LinuxFact]
     public void Delete_WhenTheDeviceIsGone_WritesNothing()
     {
         var device = Assert.IsType<BlockDevice>(_locator.Locate(ControllerA, 2).Value);
@@ -303,6 +324,10 @@ public sealed class BlockDeviceLocatorTests : IDisposable
         }
 
         public DeviceDeleteResult Delete(BlockDevice device) => inner.Delete(device);
+
+        public DeviceSizeResult ReadSize(BlockDevice device) => inner.ReadSize(device);
+
+        public RescanResult RescanDevice(BlockDevice device) => inner.RescanDevice(device);
     }
 
     /// <summary>LUN 2's SCSI device is hidden until the rescan, then appears on the next poll.</summary>

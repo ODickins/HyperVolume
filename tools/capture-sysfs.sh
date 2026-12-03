@@ -24,7 +24,7 @@ Writes OUTPUT.tar.gz (default: ./hypervolume-sysfs-capture.tar.gz) containing:
   lsblk-ids.json lsblk -J -S -o NAME,HCTL,WWN,SERIAL (what udev reads as the disk identity)
   lsblk.json     lsblk -J -b -S -o NAME,MAJ:MIN,SIZE,HCTL (SCSI disks only)
   meta.txt       kernel release, capture time (UTC), script version
-Write-only sysfs attributes (scan, delete) are captured as empty files.
+Write-only sysfs attributes (scan, delete, rescan) are captured as empty files.
 
 Before sending it, you can review the contents with:  tar -tzvf OUTPUT.tar.gz
 
@@ -125,6 +125,7 @@ for sdev in /sys/class/scsi_device/*; do
     capture "$sdev/device/vendor"
     capture "$sdev/device/model"
     capture "$sdev/device/delete"
+    capture "$sdev/device/rescan"
     capture "$sdev/device/vpd_pg83"
     capture "$sdev/device/vpd_pg80"
     capture "$sdev/device/wwid"

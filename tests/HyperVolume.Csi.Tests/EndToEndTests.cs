@@ -76,7 +76,7 @@ public sealed class EndToEndTests : IDisposable
     {
         await using var driver = await RunningDriver.StartAsync(_folder, "node");
 
-        await AssertUnimplemented(new Node.NodeClient(driver.Channel).NodeStageVolumeAsync(new NodeStageVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
+        await AssertUnimplemented(new Node.NodeClient(driver.Channel).NodeUnstageVolumeAsync(new NodeUnstageVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
         await AssertUnimplemented(new Controller.ControllerClient(driver.Channel).DeleteVolumeAsync(new DeleteVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
     }
 

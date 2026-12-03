@@ -101,6 +101,12 @@ public interface IBlockDeviceLocator
     /// <see cref="BlockDevice.Number"/>, then writes <c>1</c> to <c>/sys/class/scsi_device/N:0:0:&lt;lun&gt;/device/delete</c>.
     /// </summary>
     DeviceDeleteResult Delete(BlockDevice device);
+
+    /// <summary>The device's size from sysfs (<c>block/&lt;name&gt;/size</c> × 512), without opening it (NodeStage step 5).</summary>
+    DeviceSizeResult ReadSize(BlockDevice device);
+
+    /// <summary><c>echo 1 &gt; /sys/class/scsi_device/N:0:0:&lt;lun&gt;/device/rescan</c>: re-reads the capacity (step 5, once).</summary>
+    RescanResult RescanDevice(BlockDevice device);
 }
 
 /// <summary><see cref="IBlockDeviceLocator"/> over a sysfs tree (default <c>/sys</c>; tests use a fixture copy).</summary>
@@ -197,6 +203,27 @@ public sealed class SysfsBlockDeviceLocator(string sysfsRoot = "/sys") : IBlockD
         return WriteSysfs(Path.Combine(scsiDevice, "delete"), "1") is { } error
             ? new DeviceDeleteFailed($"{device.ScsiAddress}/delete: {error}")
             : new DeviceDeleted();
+    }
+
+    public DeviceSizeResult ReadSize(BlockDevice device)
+    {
+        if (!IsSafeName(device.Name))
+        {
+            return new DeviceUnreadable("unexpected block device name");
+        }
+
+        var text = ReadText(Path.Combine(SysfsRoot, "class", "scsi_device", device.ScsiAddress, "device", "block", device.Name, "size"))?.Trim();
+        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var sectors) && sectors <= long.MaxValue / 512
+            ? new DeviceSize(sectors * 512)
+            : new DeviceUnreadable($"{device.Name}: sysfs size is missing or malformed");
+    }
+
+    public RescanResult RescanDevice(BlockDevice device)
+    {
+        var rescan = Path.Combine(SysfsRoot, "class", "scsi_device", device.ScsiAddress, "device", "rescan");
+        return WriteSysfs(rescan, "1") is { } error
+            ? new RescanFailed($"{device.ScsiAddress}/rescan: {error}")
+            : new Rescanned(device.ScsiHost);
     }
 
     private sealed record FoundHost(int Number, string Path);

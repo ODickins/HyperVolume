@@ -31,8 +31,10 @@ public sealed partial class NeverLogAKeyTests : IDisposable
 
         var stage = new NodeStageVolumeRequest { VolumeId = "s/pvc-a", StagingTargetPath = "/staging" };
         stage.Secrets.Add("authKey", Secret);
+        stage.VolumeContext.Add("note", "never-echoed-7f3");
         var create = new CreateVolumeRequest { Name = "pvc-a" };
         create.Secrets.Add("authKey", Secret);
+        create.Parameters.Add("note", "never-echoed-7f3");
 
         await Assert.ThrowsAsync<RpcException>(() => node.NodeStageVolumeAsync(stage).ResponseAsync);
         await Assert.ThrowsAsync<RpcException>(() => controller.CreateVolumeAsync(create).ResponseAsync);
@@ -41,7 +43,8 @@ public sealed partial class NeverLogAKeyTests : IDisposable
         Assert.Contains("/csi.v1.Node/NodeStageVolume", logged, StringComparison.Ordinal);
         Assert.Contains("/csi.v1.Controller/CreateVolume", logged, StringComparison.Ordinal);
         Assert.DoesNotContain(Secret[..12], logged, StringComparison.Ordinal);
-        Assert.DoesNotContain("pvc-a", logged, StringComparison.Ordinal);
+        // Volume IDs may appear in status details (they reach pod events on purpose); the request object never does.
+        Assert.DoesNotContain("never-echoed-7f3", logged, StringComparison.Ordinal);
     }
 
     [LinuxFact]

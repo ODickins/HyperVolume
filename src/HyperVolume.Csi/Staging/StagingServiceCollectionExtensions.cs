@@ -1,6 +1,7 @@
 using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Configuration;
 using HyperVolume.Csi.Devices;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace HyperVolume.Csi.Staging;
@@ -18,6 +19,22 @@ public static class StagingServiceCollectionExtensions
         services.AddSingleton(sp => new NodeInfoProvider(
             sp.GetRequiredService<AgentHandshakeCache>(), options.MaxVolumesHeadroom, sp.GetRequiredService<ILogger<NodeInfoProvider>>()));
         services.AddSingleton(sp => new NodePublisher(sp.GetRequiredService<IMounter>(), sp.GetRequiredService<ILogger<NodePublisher>>()));
+        services.AddSingleton<DeviceTeardown>();
+        services.TryAddSingleton(StageTimings.Default);
+        services.AddSingleton(sp => new NodeStager(
+            sp.GetRequiredService<IAgentClient>(),
+            sp.GetRequiredService<AgentHandshakeCache>(),
+            sp.GetRequiredService<IBlockDeviceLocator>(),
+            sp.GetRequiredService<IDeviceInspector>(),
+            sp.GetRequiredService<IFormatter>(),
+            sp.GetRequiredService<IMounter>(),
+            sp.GetRequiredService<IDiskIdentityProbe>(),
+            sp.GetRequiredService<DeviceTeardown>(),
+            sp.GetRequiredService<VolumeOperations>(),
+            options.DiskIdentity,
+            sp.GetRequiredService<StageTimings>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<NodeStager>>()));
         return services;
     }
 }
