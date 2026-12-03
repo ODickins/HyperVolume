@@ -144,6 +144,8 @@ Status: done (commits e2096fa, 0010f48, 7ab4055 and the docs commit that adds th
 
 **Exit:** CI green on every PR from here on.
 
+Status: done (commits 91c8b57, 5951865, the CI and test-fix commits after them and the docs commit that adds this line); first green run: https://github.com/ODickins/HyperVolume/actions/runs/47075526662. csi-sanity: 34 specs run, 34 pass, 0 fail, 68 skipped by csi-sanity itself for capabilities we don't advertise, no `--ginkgo.skip`. It found two driver bugs, both fixed with tests: NodePublish of a `SINGLE_NODE_SINGLE_WRITER` volume at a second target must be `FailedPrecondition` (`Rules/NodePublishRules`), and NodeStage/NodePublish must answer every `InvalidArgument` check before a malformed ID's `NotFound`. Harness: `test/sanity/run-sanity.sh` (bash; sanity is Linux-only), `run-sanity-in-container.sh`, sanity host `tests/HyperVolume.Csi.SanityHost`. CI jobs: `linux` (build, Transport/Protocol/Csi tests), `root` (RequiresRoot tests + csi-sanity with sudo), `windows` (`build.ps1 -SkipInstaller`: all tests incl. the Agent's, agent publish). The MSI isn't built in CI until the WiX v7 OSMF EULA is accepted (owner decision).
+
 ## Stage 9 — Container image and first deploy (= M1)
 **Goal:** the driver runs on a real kubeadm cluster on Hyper-V from plain YAML.
 
