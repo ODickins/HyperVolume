@@ -595,14 +595,19 @@ public sealed class ConnectionEvictionTests : IDisposable
         await inHandler.Task.WaitAsync(Wait);
 
         using var churning = new CancellationTokenSource();
+        var churned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var churn = Task.Run(() =>
         {
             for (var i = 0; !churning.IsCancellationRequested && i < 10_000; i++)
             {
                 listener.Accept(new FakeClient(vm, ""), stop.Token);
+                if (i == 100)
+                {
+                    churned.SetResult();
+                }
             }
         });
-        await Task.Delay(50);
+        await churned.Task.WaitAsync(Wait);             // the churn is running while the create is held (not just started)
         release.SetResult();
         Assert.Equal("volume", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
         await churning.CancelAsync();
@@ -633,6 +638,7 @@ public sealed class ConnectionEvictionTests : IDisposable
                 held.Add(c);
                 listener.Accept(c, stop.Token);
                 await c.FirstLine.WaitAsync(Wait);
+                await c.WaitingForInput.WaitAsync(Wait); // its session has its deadlines (real timers) before the clock moves
             }
         }
 
@@ -1009,6 +1015,7 @@ internal sealed class FakeClient(Guid? vmId, string input, bool endAfterInput = 
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _writeBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<string> _firstLine = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _waitingForInput = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly byte[] _input = Encoding.UTF8.GetBytes(input);
 
     public Guid? RemoteVmId => vmId;
@@ -1021,6 +1028,12 @@ internal sealed class FakeClient(Guid? vmId, string input, bool endAfterInput = 
 
     /// <summary>With <c>blockWrites</c> (a peer that never reads its replies): completes once a write is blocked.</summary>
     public Task WriteBlocked => _writeBlocked.Task;
+
+    /// <summary>
+    /// Completes when the agent's session has read all the input and waits for more: it has handled every request
+    /// (replied) and computed its next deadlines from the clock, so moving the clock no longer changes them.
+    /// </summary>
+    public Task WaitingForInput => _waitingForInput.Task;
 
     public Stream OpenStream() => new ClientStream(this);
 
@@ -1044,6 +1057,7 @@ internal sealed class FakeClient(Guid? vmId, string input, bool endAfterInput = 
             var read = await _in.ReadAsync(buffer, cancellationToken);
             if (read == 0 && !client.EndAfterInput)
             {
+                client._waitingForInput.TrySetResult();
                 await Task.Delay(Timeout.Infinite, cancellationToken);
             }
 
