@@ -278,4 +278,12 @@ public sealed class OptionsTests : IDisposable
     {
         Assert.Equal(1, await CsiApp.RunAsync(["--mode", "node", "--endpoint", "tcp://x"]));
     }
+
+    [LinuxTheory]
+    [InlineData("--help")]
+    [InlineData("-h")]
+    public async Task RunAsync_WithHelp_PrintsUsageAndExitsWith0(string help)
+    {
+        Assert.Equal(0, await CsiApp.RunAsync([help]));
+    }
 }

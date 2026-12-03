@@ -4,6 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <!-- LibraryImport (Devices/LinuxNative): the generated marshalling code is unsafe. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- No culture-sensitive behaviour is wanted in a node daemon, and the image then needs no libicu. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
   <!-- Linux-only: lets the platform analyzer flag Windows-only API use. -->

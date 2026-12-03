@@ -66,9 +66,15 @@ public static class CsiApp
         return app;
     }
 
-    /// <summary>Exit codes: 0 after a clean shutdown (SIGTERM), 1 for invalid settings or a failed start.</summary>
+    /// <summary>Exit codes: 0 after a clean shutdown (SIGTERM) or <c>--help</c>, 1 for invalid settings or a failed start.</summary>
     public static async Task<int> RunAsync(string[] args)
     {
+        if (args is ["--help" or "-h"])
+        {
+            await Console.Out.WriteLineAsync(CsiOptionsLoader.Usage);
+            return 0;
+        }
+
         var environment = Environment.GetEnvironmentVariables()
             .Cast<DictionaryEntry>()
             .Select(e => KeyValuePair.Create((string)e.Key, (string?)e.Value));
