@@ -327,3 +327,71 @@ public sealed class FakeGrower : IFilesystemGrower
         return Task.FromResult<GrowResult>(Fail is { } reason ? new GrowFailed(reason) : new Grown(fsType));
     }
 }
+
+/// <summary>
+/// Virtual time for the node orchestration's waits: the clock never moves on its own, and every timer (a
+/// <c>Task.Delay</c> poll) fires at once on the thread pool, moving the clock forward by its due time first. So a
+/// device or size wait sees exactly <c>budget / poll interval</c> looks, however slowly the machine runs: what a test
+/// observes depends on how many looks it took, never on scheduling (CI run 47088720904).
+/// </summary>
+public sealed class SteppingTimeProvider : TimeProvider
+{
+    private static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private long _ticks;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+    public override DateTimeOffset GetUtcNow() => Start + TimeSpan.FromTicks(GetTimestamp());
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+        new SteppingTimer(this, callback, state, dueTime);
+
+    private sealed class SteppingTimer : ITimer
+    {
+        private readonly SteppingTimeProvider _owner;
+        private readonly TimerCallback _callback;
+        private readonly object? _state;
+        private int _generation;
+
+        public SteppingTimer(SteppingTimeProvider owner, TimerCallback callback, object? state, TimeSpan dueTime)
+        {
+            _owner = owner;
+            _callback = callback;
+            _state = state;
+            Change(dueTime, Timeout.InfiniteTimeSpan);
+        }
+
+        /// <summary>One shot per <see cref="Change"/> (the waits under test never use a period); a later change or dispose cancels it.</summary>
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            var generation = Interlocked.Increment(ref _generation);
+            if (dueTime == Timeout.InfiniteTimeSpan)
+            {
+                return true;
+            }
+
+            var step = dueTime < TimeSpan.Zero ? TimeSpan.Zero : dueTime;
+            ThreadPool.UnsafeQueueUserWorkItem(_ =>
+            {
+                if (Volatile.Read(ref _generation) != generation)
+                {
+                    return;
+                }
+
+                Interlocked.Add(ref _owner._ticks, step.Ticks);
+                _callback(_state);
+            }, null);
+            return true;
+        }
+
+        public void Dispose() => Interlocked.Increment(ref _generation);
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}

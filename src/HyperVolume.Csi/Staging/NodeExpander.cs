@@ -250,8 +250,9 @@ public sealed class NodeExpander(
                 return null;
             }
 
+            // Never give up before the first capacity rescan, even if a stall carried this look past SizeWait.
             var elapsed = time.GetElapsedTime(start);
-            if (elapsed >= timings.SizeWait)
+            if (elapsed >= timings.SizeWait && lastRescan != TimeSpan.MinValue)
             {
                 return size switch
                 {

@@ -254,6 +254,53 @@ public sealed class BlockDeviceLocatorTests : IDisposable
         Assert.Equal("0 0 3", _sys.ReadFile("class/scsi_host/host0/scan"));
     }
 
+    // A stall (paused VM, starved thread pool) carries one poll from before ScanAfter to past the budget: the planned
+    // rescan must still happen, once, followed by a last look (CI run 47088720904: four looks, no rescan, Aborted).
+    [LinuxFact]
+    public async Task Wait_AStallPastTheBudget_BeforeTheScan_StillScansOnce_ThenGivesUp()
+    {
+        var clock = ManualTimeProvider.AtDefaultStart();
+        var options = new DeviceWaitOptions(TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(500));
+        var locator = new StallingLocator(_locator, clock, stallOnLocate: 3, TimeSpan.FromSeconds(90));
+
+        var wait = locator.WaitForDeviceAsync(ControllerA, 3, options, clock, CancellationToken.None);
+        await Drive(clock, wait, options.PollInterval);
+
+        Assert.Equal(LocateFailureKind.LunAbsent, Assert.IsType<DeviceNotLocated>((await wait).Value).Kind);
+        Assert.Equal((4, 1), (locator.Locates, locator.Rescans));
+        Assert.Equal("0 0 3", _sys.ReadFile("class/scsi_host/host0/scan"));
+    }
+
+    [LinuxFact]
+    public async Task Wait_AStallPastTheBudget_BeforeTheScan_FindsTheDeviceTheScanBrings()
+    {
+        var clock = ManualTimeProvider.AtDefaultStart();
+        var options = new DeviceWaitOptions(TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(500));
+        var appears = new AppearsAfterRescan(_locator, _sys);
+        var locator = new StallingLocator(appears, clock, stallOnLocate: 2, TimeSpan.FromSeconds(90));
+
+        var wait = locator.WaitForDeviceAsync(ControllerA, 2, options, clock, CancellationToken.None);
+        await Drive(clock, wait, options.PollInterval);
+
+        Assert.IsType<BlockDevice>((await wait).Value);
+        Assert.Equal((3, 1), (locator.Locates, appears.Rescans));
+    }
+
+    [LinuxFact]
+    public async Task Wait_ScanAfterAtTheBudget_NeverScans_EvenAfterAStall()
+    {
+        // NodeUnstage's wait after its own rescan plans no second one.
+        var clock = ManualTimeProvider.AtDefaultStart();
+        var options = new DeviceWaitOptions(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(250));
+        var locator = new StallingLocator(_locator, clock, stallOnLocate: 2, TimeSpan.FromSeconds(10));
+
+        var wait = locator.WaitForDeviceAsync(ControllerA, 3, options, clock, CancellationToken.None);
+        await Drive(clock, wait, options.PollInterval);
+
+        Assert.IsType<DeviceNotLocated>((await wait).Value);
+        Assert.Equal((2, 0), (locator.Locates, locator.Rescans));
+    }
+
     [LinuxFact]
     public async Task Wait_ReturnsAtOnce_OnAFailureThatCantFixItself()
     {
@@ -331,6 +378,22 @@ public sealed class BlockDeviceLocatorTests : IDisposable
     }
 
     /// <summary>LUN 2's SCSI device is hidden until the rescan, then appears on the next poll.</summary>
+    /// <summary>The clock jumps by <paramref name="stall"/> during the given lookup, as if the guest stalled there.</summary>
+    private sealed class StallingLocator(IBlockDeviceLocator inner, ManualTimeProvider clock, int stallOnLocate, TimeSpan stall)
+        : CountingLocator(inner)
+    {
+        public override LocateResult Locate(Guid vmbusId, int lun)
+        {
+            var result = base.Locate(vmbusId, lun);
+            if (Locates == stallOnLocate)
+            {
+                clock.Advance(stall);
+            }
+
+            return result;
+        }
+    }
+
     private sealed class AppearsAfterRescan : CountingLocator
     {
         private const string Link = "class/scsi_device/0:0:0:2";

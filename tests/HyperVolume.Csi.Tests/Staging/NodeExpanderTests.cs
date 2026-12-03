@@ -1,5 +1,6 @@
 extern alias driver;
 
+using driver::HyperVolume.Csi.Devices;
 using driver::HyperVolume.Csi.Rules;
 using driver::HyperVolume.Csi.Staging;
 using Grpc.Core;
@@ -129,6 +130,22 @@ public sealed class NodeExpanderTests : IAsyncLifetime
     }
 
     [LinuxFact]
+    public async Task AStallPastTheSizeWait_BeforeTheFirstRescan_StillRescans_AndGrows()
+    {
+        await Staged();
+        var clock = ManualTimeProvider.AtDefaultStart();
+        var expander = new NodeExpander(
+            _h.Agent.Client, new StallsOnFirstSizeRead(_h.Guest, clock, TimeSpan.FromSeconds(90)), _h.Mounter, _h.Grower, _h.Operations,
+            StagingHarness.FastExpandTimings, clock, _h.Logger<NodeExpander>());
+
+        var outcome = await expander.ExpandAsync(new ExpandRequest(Id, _staging, "", 2 * GiB, 0, null), CancellationToken.None);
+
+        Assert.Equal(2 * GiB, Assert.IsType<VolumeExpanded>(outcome.Value).CapacityBytes);
+        Assert.Single(_h.Guest.Calls, c => c.StartsWith("rescan-device", StringComparison.Ordinal));
+        Assert.Single(_h.Grower.Calls);
+    }
+
+    [LinuxFact]
     public async Task GrowFails_IsInternal()
     {
         await Staged();
@@ -231,5 +248,30 @@ public sealed class NodeExpanderTests : IAsyncLifetime
         Assert.IsType<VolumeExpanded>((await AgentHarness.Within(first)).Value);
         Assert.IsType<VolumeExpanded>((await AgentHarness.Within(joined)).Value);
         Assert.Equal(1, _h.Requests(ResizeVolumeRequest.TypeName));
+    }
+
+    /// <summary>The clock jumps by <paramref name="stall"/> during the first size read, as if the guest stalled there.</summary>
+    private sealed class StallsOnFirstSizeRead(FakeGuest inner, ManualTimeProvider clock, TimeSpan stall) : IBlockDeviceLocator
+    {
+        private int _reads;
+
+        public LocateResult Locate(Guid vmbusId, int lun) => inner.Locate(vmbusId, lun);
+
+        public RescanResult Rescan(Guid vmbusId, int lun) => inner.Rescan(vmbusId, lun);
+
+        public DeviceDeleteResult Delete(BlockDevice device) => inner.Delete(device);
+
+        public DeviceSizeResult ReadSize(BlockDevice device)
+        {
+            var result = inner.ReadSize(device);
+            if (Interlocked.Increment(ref _reads) == 1)
+            {
+                clock.Advance(stall);
+            }
+
+            return result;
+        }
+
+        public RescanResult RescanDevice(BlockDevice device) => inner.RescanDevice(device);
     }
 }

@@ -326,7 +326,9 @@ public static class DeviceWaiter
 {
     /// <summary>
     /// Polls <see cref="IBlockDeviceLocator.Locate"/> until the device appears; after <see cref="DeviceWaitOptions.ScanAfter"/>
-    /// writes one targeted rescan and keeps waiting until <see cref="DeviceWaitOptions.Budget"/> is spent. Returns at
+    /// writes one targeted rescan and keeps waiting until <see cref="DeviceWaitOptions.Budget"/> is spent; the rescan is
+    /// written even when the clock has already passed the budget, then the device is looked up once more (a
+    /// <see cref="DeviceWaitOptions.ScanAfter"/> at or past the budget means no rescan at all). Returns at
     /// once on a failure that can't fix itself (wrong class, ambiguous, wrong controller, unreadable); otherwise the
     /// last result. Only cancellation throws.
     /// </summary>
@@ -343,17 +345,20 @@ public static class DeviceWaiter
                 return result;
             }
 
+            // The scan comes before the budget check: a stall (a paused VM, a starved thread pool) can carry one poll
+            // from before ScanAfter to past the budget, and the planned rescan must still happen once, followed by a
+            // last look. ScanAfter >= Budget plans no scan (NodeUnstage's wait after its own rescan).
             var elapsed = time.GetElapsedTime(start);
-            if (elapsed >= options.Budget)
-            {
-                return result;
-            }
-
-            if (!scanned && elapsed >= options.ScanAfter)
+            if (!scanned && options.ScanAfter < options.Budget && elapsed >= options.ScanAfter)
             {
                 scanned = true;
                 locator.Rescan(vmbusId, lun);
                 continue;
+            }
+
+            if (elapsed >= options.Budget)
+            {
+                return result;
             }
 
             var wait = options.PollInterval;

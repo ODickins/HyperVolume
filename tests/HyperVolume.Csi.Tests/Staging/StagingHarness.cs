@@ -15,7 +15,8 @@ namespace HyperVolume.Csi.Tests.Staging;
 /// <summary>
 /// The node orchestration against the fake agent (real client and pool, VM A) and the fake guest, inspector, formatter,
 /// mounter and identity probe; real <see cref="VolumeLocks"/> (flock on a temp plugin dir) and <see cref="VolumeOperations"/>.
-/// Device waits run on the real clock with short timings.
+/// Device and size waits run on <see cref="Time"/>, virtual time that moves only by the waits' own polls, so their
+/// outcome depends on the number of looks, never on how fast the machine runs.
 /// </summary>
 public sealed class StagingHarness : IAsyncDisposable
 {
@@ -39,16 +40,19 @@ public sealed class StagingHarness : IAsyncDisposable
         _loggers = LoggerFactory.Create(logging => logging.AddProvider(Logs).SetMinimumLevel(LogLevel.Trace));
         Teardown = new DeviceTeardown(Inspector, Guest);
         Stager = new NodeStager(
-            Agent.Client, Cache, Guest, Inspector, Formatter, Mounter, Probe, Teardown, Operations, policy, FastTimings, TimeProvider.System,
+            Agent.Client, Cache, Guest, Inspector, Formatter, Mounter, Probe, Teardown, Operations, policy, FastTimings, Time,
             _loggers.CreateLogger<NodeStager>());
         Unstager = new NodeUnstager(
-            Agent.Client, Guest, Inspector, Mounter, Teardown, Operations, TimeProvider.System, _loggers.CreateLogger<NodeUnstager>(),
+            Agent.Client, Guest, Inspector, Mounter, Teardown, Operations, Time, _loggers.CreateLogger<NodeUnstager>(),
             new DeviceWaitOptions(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(20)));
         Expander = new NodeExpander(
-            Agent.Client, Guest, Mounter, Grower, Operations, FastExpandTimings, TimeProvider.System, _loggers.CreateLogger<NodeExpander>());
+            Agent.Client, Guest, Mounter, Grower, Operations, FastExpandTimings, Time, _loggers.CreateLogger<NodeExpander>());
     }
 
     public static readonly ExpandTimings FastExpandTimings = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(20));
+
+    /// <summary>The stager's, unstager's and expander's clock (not the locks' or the agent client's).</summary>
+    public SteppingTimeProvider Time { get; } = new();
 
     public FakeGrower Grower { get; } = new();
 
