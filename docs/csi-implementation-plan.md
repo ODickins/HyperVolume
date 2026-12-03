@@ -124,6 +124,8 @@ Status: done (commits 1441275, 79d80e3, 74195ec, 3ed9762, 60cb88e and the docs c
 
 **Exit:** node tests against the fake agent + fake locator + loop devices, covering every row of the Stage 4 tables end to end.
 
+Status: done (commits 4abed0c, 5b9c3fa, f0960a8, dc1d280, f49490e, d9cc56d, 9dfebfe, ce0d547 and the docs commit that adds this line), with today's owner decisions: topology mismatch → `ResourceExhausted`, mount-option allow-list, orphan check report-only, disk identity check (agent `virtualDiskId`; guest policy `--disk-identity`, default `warn` until verified on a real host). Node code in `src/HyperVolume.Csi/Staging/`; tests in `tests/HyperVolume.Csi.Tests/Staging/` against the fake agent and a fake device layer, plus `RootNodeLifecycleTests` (11/11 root tests pass). `/readyz` and `/metrics` deferred to Stage 10. **Still needs a real host:** the guest-side disk identity encoding (`tools/capture-sysfs.sh` v2) and what `VirtualDiskId` holds.
+
 ## Stage 7 — Controller service (node mode)
 **Goal:** create and delete volumes through distributed provisioning.
 

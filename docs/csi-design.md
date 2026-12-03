@@ -90,8 +90,8 @@ Never: controller `EXPAND_VOLUME`, `LIST_VOLUMES`, `PUBLISH_UNPUBLISH_VOLUME`.
 | ValidateVolumeCapabilities | `getVolume` (new, §9) | malformed ID or `notFound` → `NotFound`; else confirm supported caps. |
 | GetCapacity (M3) | `capacity` | `available_capacity` = `allocatableBytes`; `maximum_volume_size` = **0 when `csvFreeBytes − reserveBytes ≤ 0`**, else min(64 TiB, quota remaining). Only for the node's own segment. |
 | NodeStageVolume | `attachVolume` | §7 |
-| NodePublishVolume | — | bind mount staging → target; `readonly` → `ro` remount; post-publish check that the target is a mountpoint in the **host** mount namespace; idempotent. |
-| NodeUnpublishVolume | — | ignores the volume ID (malformed is fine): unmount target if mounted; OK if absent. |
+| NodePublishVolume | — | bind mount staging → target (the SP creates the target dir); `readonly` or `SINGLE_NODE_READER_ONLY` → `ro` remount; staging not mounted → `FailedPrecondition`; already published compatibly → OK, incompatibly → `AlreadyExists`; post-publish check that the target is a mountpoint in the **host** mount namespace, failing → unmount + `Internal` (decided: a propagation misconfiguration, not a race); idempotent. |
+| NodeUnpublishVolume | — | ignores the volume ID (malformed is fine): unmount target if mounted, then delete the target dir (CSI: the SP deletes what it created at `target_path`; a non-empty dir is left with a Warning); OK if absent. |
 | NodeUnstageVolume | `detachVolume` | §7 |
 | NodeExpandVolume (M2) | `resizeVolume` | ID + storage-ID check; agent resize (grow only; quota checked here — with the trivial resizer the PV is already raised, so a quota failure shows as a pod event with the PVC `FileSystemResizePending`, documented with recovery); SCSI rescan; wait for new size; `xfs_growfs <mountpoint>` / `resize2fs <dev>`; accepts `staging_target_path` or `volume_path`. Offline-expanded volumes grow at next stage. |
 | NodeGetVolumeStats (M2) | — | `statfs`; `VolumeCondition` from device presence, ro-after-error, and the **cached** handshake's checkpoint state (never a fresh agent call). |
@@ -112,7 +112,7 @@ Malformed volume IDs on node RPCs: NodeStage, NodePublish, NodeExpand, NodeGetVo
 - **Everything else** — any other agent code (`leaseConflict`, `vmHasCheckpoints`, `inCheckpointChain`, `unauthorized`, `poolRefused`, `notReady`, `hyperVError`, `controllerUnresolved`, storage-ID mismatch, …), timeouts, and any failure after a successful `attachVolume` (`alreadyAttached` true **or** false) — returns `Aborted`/`Unavailable`, **unless a `detachVolume` returned success within this same call**.
 - Unit-tested as a table: (`attachVolume` not reached / returned success / returned each error code) × exit point.
 
-**NodeStage steps:**
+**NodeStage steps** (implemented: `Staging/NodeStager.cs`; the operation key is the staging path, fs type, access mode and canonical mount flags; the device wait gets what is left of a 110 s budget, ≤ 60 s, ≥ 10 s):
 1. Parse ID, capability check (final on failure — nothing involved yet).
 2. **Fast OK path only:** if staging is mounted and its major:minor equals the device located from the cached handshake's VMBus + LUN → OK. Any other state of a mounted staging path falls through (never a final code from inventory data).
 3. `attachVolume` with `expectedStorageId`. The reply carries the fresh placement (VMBus ID, LUN, `virtualSizeBytes`). If staging was mounted (step 2 fell through): its device now matches → OK; mismatch → `Aborted` + log.
@@ -133,7 +133,7 @@ The busy-check fd (`O_RDONLY|O_EXCL`) stays open through checks 1–4, so nothin
 4. `wipefs -n -J` exits 0 **and** its parsed JSON has `"signatures": []` (it exits 1 with empty output when it can't open the device: never read empty output as "blank").
 Before checks 2–4: `blkid -p` exit 0 with `TYPE` = the requested type → mount it (no format); exit 0 with another `TYPE`, a partition table or anything else → refuse. Data in the edges, or `wipefs` signatures, with `blkid` exit 2 → refuse as unknown data (an interrupted mkfs). Never `-f`/`-F`. Existing filesystem of another type → nothing mounted, busy check passes → best-effort detach → `FailedPrecondition` on detach success, else `Aborted`. Any other `blkid` result → `Aborted`. An interrupted mkfs leaves a never-used volume refusing to format → message + runbook (manual `wipefs` after confirming it never held data).
 
-**NodeUnstage:**
+**NodeUnstage** (implemented: `Staging/NodeUnstager.cs` drives `Rules/NodeUnstageRules.Next`):
 1. Malformed ID → unmount staging if mounted, OK.
 2. `getVolume` (fresh placement, §9). **Any non-positive result** (error, timeout, `notReady`, `storageIdMismatch`, …) → return the §11 error **before touching anything else**; never fall through to a detach.
 3. Unmount staging if mounted.
@@ -216,13 +216,13 @@ A "—" cell (a result the RPC shouldn't see) maps like "other agent errors". Co
 
 ## 12. Operations
 - **Driver-emitted events** go on the **Node** object (needs a Kubernetes client; `events create/patch` already in the union RBAC): orphans, storage-ID change, checkpoint warnings, self-check failures, SCSI-slot exhaustion. M1 can ship without them.
-- **Orphan report** (startup + every 5 min, from the readiness loop's handshake): the §7 forgotten-stage predicate (attached per the agent, no staging mount, no held flock, not in the Node's `status.volumesInUse`). M1: log + metric; M2: + Node event. No auto-detach unless decided otherwise (§17).
+- **Orphan report** (1 min after startup, then every 5 min, from the readiness loop's handshake): the §7 forgotten-stage predicate (attached per the agent, its device not mounted anywhere in the host namespace — kubelet's staging path isn't derivable, the device is —, no held flock or in-process operation, not in the Node's `status.volumesInUse` as `kubernetes.io/csi/csi.hypervolume.io^<volumeId>`). Anything unknown is not an orphan. M1 (done in Stage 6): Warning log with the runbook + metric (`hypervolume.csi.orphan_volumes.reported`, gauge `hypervolume.csi.orphan_volumes`); M2: + Node event. Report only (decided, §17). Needs `NODE_NAME` and in-cluster credentials (`nodes get`); otherwise it logs once that it is disabled.
 - **Stuck volume runbook:** pod event names the lease owner → `volume show` on the owner's host → power that VM off / detach by hand / wait ≤ TTL. RWO isn't enforced across nodes by Kubernetes for `attachRequired: false`; the agent lease is the guard (`volumeInUse` during rollouts is expected). `node.kubernetes.io/out-of-service` does nothing here.
 - **Storage ID:** null/unavailable → not ready, keep identity. Real change → Node event + metric + `/readyz` failing + `VolumeCondition`. Unpublish keeps working; **unstage of old-root volumes stays `Aborted`** (the agent's `expectedStorageId` check refuses the detach) and those disks stay attached: safe, but they need detaching by hand on the host (runbook step). Runbook: cordon; `kubectl label node <n> csi.hypervolume.io/storage=<new> --overwrite`; delete the plugin **pod**; uncordon. Don't relabel the last node of a segment while its PVs are being deleted. Never live-migrate node VMs across segments.
 - **Checkpoints/backups:** handshake warnings → Node events + metrics + startup Warning (`Set-VM -CheckpointType Disabled`, exclude node VMs from VM-level backup).
 - **Distributed delete fan-out:** every node in the segment calls DeleteVolume per PV; correct (idempotent) but tested at target scale.
 - **Space reclaim:** `discard` off by default; `fstrim` CronJob example.
-- **Readiness/liveness:** liveness = process alive; `/readyz` = readiness-loop handshake OK + startup self-check passed.
+- **Readiness/liveness:** liveness = process alive; `/readyz` = readiness-loop handshake OK + startup self-check passed. Decided in Stage 6: the `/readyz` and `/metrics` HTTP endpoints wait for Stage 10 (M2): the server listens only on the CSI socket for now. The self-check runs at startup (an Error log per problem) and its result is kept (`SelfCheckState`) for `/readyz`.
 - **Metrics:** agent request latency/codes, per-RPC latency, orphan count, pool usage; sidecar `--http-endpoint`.
 - **Upgrade:** DaemonSet rolling update (old and new pod overlap; flock serialises them; staged mounts persist on the host), tested including a rollout during stage. **Uninstall:** delete workloads and PVCs first; CSIDriver kept; VHDXs remain on the CSV.
 - **Supply chain:** cosign keyless signing, SBOM + provenance, sidecars by digest, image tag = product `Version`.
