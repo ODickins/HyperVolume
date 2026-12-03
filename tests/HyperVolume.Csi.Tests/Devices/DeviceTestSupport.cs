@@ -48,6 +48,10 @@ public sealed class SysfsFixture : IDisposable
                 case "link":
                     fixture.Link(parts[1], parts[2]);
                     break;
+                case "hex":
+                    Directory.CreateDirectory(Path.GetDirectoryName(fixture.PathOf(parts[1]))!);
+                    File.WriteAllBytes(fixture.PathOf(parts[1]), Convert.FromHexString(parts[2]));
+                    break;
                 default:
                     throw new InvalidDataException($"manifest: unknown entry '{parts[0]}'");
             }

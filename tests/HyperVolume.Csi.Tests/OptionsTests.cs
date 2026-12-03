@@ -2,6 +2,7 @@ extern alias driver;
 
 using driver::HyperVolume.Csi.Configuration;
 using driver::HyperVolume.Csi.Hosting;
+using driver::HyperVolume.Csi.Rules;
 using Microsoft.Extensions.Logging;
 
 namespace HyperVolume.Csi.Tests;
@@ -36,6 +37,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(2, options.AgentClient.MaxConnections);
         Assert.Equal(TimeSpan.FromSeconds(30), options.AgentClient.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(90), options.AgentClient.VolumeOperationTimeout);
+        Assert.Equal(DiskIdentityPolicy.Warn, options.DiskIdentity);
     }
 
     [LinuxFact]
@@ -59,7 +61,7 @@ public sealed class OptionsTests : IDisposable
         var options = Options.Load(
             "--mode=node", "--endpoint", "unix:///var/lib/kubelet/plugins/csi.hypervolume.io/csi.sock", $"--key-file={_keyFile}",
             "--log-level", "debug", "--agent-port", "50001", "--kubelet-dir", "/var/lib/k0s/kubelet/", "--plugin-dir=/plugins/hv",
-            "--shutdown-timeout", "30");
+            "--shutdown-timeout", "30", "--disk-identity", "Strict");
 
         Assert.Equal("/var/lib/kubelet/plugins/csi.hypervolume.io/csi.sock", options.SocketPath);
         Assert.Equal(LogLevel.Debug, options.LogLevel);
@@ -67,6 +69,8 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal("/var/lib/k0s/kubelet", options.KubeletDir);
         Assert.Equal("/plugins/hv", options.PluginDir);
         Assert.Equal(TimeSpan.FromSeconds(30), options.ShutdownTimeout);
+        Assert.Equal(DiskIdentityPolicy.Strict, options.DiskIdentity);
+        Assert.Equal(DiskIdentityPolicy.Off, Options.Load("--mode", "resizer", "--disk-identity=off").DiskIdentity);
     }
 
     [LinuxFact]
@@ -176,6 +180,7 @@ public sealed class OptionsTests : IDisposable
     [InlineData("--shutdown-timeout", "1.5")]
     [InlineData("--kubelet-dir", "var/lib/kubelet")]
     [InlineData("--plugin-dir", "plugins")]
+    [InlineData("--disk-identity", "loose")]
     public void BadValues_AreReported(string option, string value)
     {
         var error = Assert.Single(Options.Errors("--mode", "resizer", option, value));

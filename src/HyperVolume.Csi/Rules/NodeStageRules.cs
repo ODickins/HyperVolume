@@ -31,6 +31,12 @@ public enum StageExitPoint
     /// <summary>Step 5: the device size isn't <c>virtualSizeBytes</c> (after one rescan when <c>alreadyAttached</c>).</summary>
     SizeMismatch,
 
+    /// <summary>
+    /// Step 5b: the disk identity check refused (<see cref="DiskIdentityRules"/>: a positive mismatch, or with
+    /// <c>--disk-identity strict</c> no identity to compare). Possibly not our disk: never detach.
+    /// </summary>
+    IdentityRefused,
+
     /// <summary>Step 6: <c>open(O_RDONLY|O_EXCL)</c> failed: mounted somewhere or held.</summary>
     Busy,
 
@@ -99,6 +105,7 @@ public static class NodeStageRules
             [StageExitPoint.StagingMountMismatch] = (false, StatusCode.Aborted),            // something is mounted
             [StageExitPoint.LookupFailed] =         (false, StatusCode.Aborted),            // never a blind detach
             [StageExitPoint.SizeMismatch] =         (false, StatusCode.Aborted),            // §7: never detach on a size mismatch
+            [StageExitPoint.IdentityRefused] =      (false, StatusCode.Aborted),            // maybe not our disk: never detach
             [StageExitPoint.Busy] =                 (false, StatusCode.Aborted),            // busy check failed
             [StageExitPoint.DeviceUnreadable] =     (false, StatusCode.Aborted),            // likely transient: retry as is
             [StageExitPoint.BlkidFailed] =          (false, StatusCode.Aborted),            // §7: any other blkid result → Aborted

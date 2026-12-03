@@ -2,8 +2,10 @@
 # Captures the sysfs subtrees the HyperVolume CSI device locator reads, from a Linux guest on Hyper-V, into a tarball
 # that becomes the test fixture tests/HyperVolume.Csi.Tests/Fixtures/sysfs-captured/.
 #
-# Read-only: it only reads /sys and runs lsblk. No root needed. Nothing identifying beyond VMBus/device GUIDs is kept:
-# no hostname, no user names (tar entries are owned by 0:0), no disk serials, labels, UUIDs or mount points.
+# Read-only: it only reads /sys and /dev/disk/by-id and runs lsblk. No root needed. Nothing identifying beyond VMBus,
+# device and virtual-disk IDs is kept: no hostname, no user names (tar entries are owned by 0:0), no filesystem labels,
+# filesystem UUIDs or mount points. The SCSI identity pages (VPD 0x83/0x80, wwid) and the /dev/disk/by-id names ARE kept:
+# they are what the CSI's disk identity check compares with the VHDX's virtual disk ID, and Hyper-V assigns them.
 set -euo pipefail
 
 usage() {
@@ -16,13 +18,23 @@ No root needed; nothing is changed.
 
 Writes OUTPUT.tar.gz (default: ./hypervolume-sysfs-capture.tar.gz) containing:
   sys/...        copies of /sys/bus/vmbus/devices/*/{class_id,device_id,hostN}, /sys/class/scsi_host/host*,
-                 /sys/class/scsi_device/*/device/{vendor,model,block/*/{dev,size}}, /sys/block/sd*/{dev,size},
-                 with every symlink on the way kept as the same relative symlink
+                 /sys/class/scsi_device/*/device/{vendor,model,vpd_pg83,vpd_pg80,wwid,block/*/{dev,size}},
+                 /sys/block/sd*/{dev,size}, with every symlink on the way kept as the same relative symlink
+  by-id.txt      /dev/disk/by-id link names and the sd* device each points to (udev's wwn-*/scsi-* names)
+  lsblk-ids.json lsblk -J -S -o NAME,HCTL,WWN,SERIAL (what udev reads as the disk identity)
   lsblk.json     lsblk -J -b -S -o NAME,MAJ:MIN,SIZE,HCTL (SCSI disks only)
   meta.txt       kernel release, capture time (UTC), script version
 Write-only sysfs attributes (scan, delete) are captured as empty files.
 
 Before sending it, you can review the contents with:  tar -tzvf OUTPUT.tar.gz
+
+For the disk identity check, please also record on the Hyper-V host, for each data disk attached:
+  Get-VHD <path-to.vhdx> | Format-List Path, DiskIdentifier
+  Get-VMHardDiskDrive -VMName <vm> | Format-List ControllerNumber, ControllerLocation, Path
+and, if you can, the WMI value the agent reports (HyperVolume's virtualDiskId):
+  (Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_ImageManagementService |
+     Invoke-CimMethod -MethodName GetVirtualHardDiskSettingData -Arguments @{Path='<path-to.vhdx>'}).SettingData
+  (look for <PROPERTY NAME="VirtualDiskId">). Send these alongside the tarball.
 EOF
 }
 
@@ -113,6 +125,9 @@ for sdev in /sys/class/scsi_device/*; do
     capture "$sdev/device/vendor"
     capture "$sdev/device/model"
     capture "$sdev/device/delete"
+    capture "$sdev/device/vpd_pg83"
+    capture "$sdev/device/vpd_pg80"
+    capture "$sdev/device/wwid"
     for block in "$sdev"/device/block/*; do
         capture "$block/dev"
         capture "$block/size"
@@ -130,10 +145,19 @@ if ! lsblk -J -b -S -o NAME,MAJ:MIN,SIZE,HCTL > "$out/lsblk.json"; then
     rm -f -- "$out/lsblk.json"
 fi
 
+# Disk identity: by-id link names of whole SCSI disks (no partitions), and lsblk's view of WWN/serial.
+if [[ -d /dev/disk/by-id ]]; then
+    for link in /dev/disk/by-id/*; do
+        target="$(readlink -- "$link" || true)"
+        [[ "$(basename -- "$target")" =~ ^sd[a-z]+$ ]] && echo "$(basename -- "$link") -> $(basename -- "$target")"
+    done > "$out/by-id.txt" || true
+fi
+lsblk -J -S -o NAME,HCTL,WWN,SERIAL > "$out/lsblk-ids.json" 2>/dev/null || rm -f -- "$out/lsblk-ids.json"
+
 {
     echo "kernel=$(uname -r)"
     echo "captured=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "script=capture-sysfs.sh v1"
+    echo "script=capture-sysfs.sh v2"
 } > "$out/meta.txt"
 
 tar -C "$out" --owner=0 --group=0 --numeric-owner -czf "$output" .

@@ -20,6 +20,7 @@ public static class DeviceServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IExec>(sp => new ProcessExec(sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IBlockDeviceLocator>(new SysfsBlockDeviceLocator());
+        services.AddSingleton<IDiskIdentityProbe>(new SysfsDiskIdentityProbe());
         services.AddSingleton<IBlockDeviceIo, LinuxBlockDeviceIo>();
         services.AddSingleton<IDeviceInspector, DeviceInspector>();
         services.AddSingleton<IFormatter, Formatter>();

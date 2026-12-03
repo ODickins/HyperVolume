@@ -5,6 +5,7 @@
 #   dir  <path>
 #   file <path> <content>      (content is the rest of the line; a newline is appended; empty = empty file)
 #   link <path> <target>       (relative symlink, as sysfs has)
+#   hex  <path> <hex bytes>    (binary file, e.g. a raw VPD page)
 #
 # Layout (mirrors real sysfs):
 #   controller A 39163581-238b-4ddc-bff0-8769639443fe (verified ID), storvsc, host0: LUN 0 = sda 8:0 (OS), LUN 2 = sdb 8:16
@@ -12,6 +13,11 @@
 #     (B's LUN 2 is the distractor: the same LUN on another controller)
 #   2dd1ce17-079e-403c-b352-a1921ee207ee: a netvsc (network) VMBus device, not SCSI
 #   7a9d8b2e-0c41-4f11-9e57-5f0d3c1b2a10: storvsc, no hostN yet
+# Disk identities (the encoding Hyper-V really uses is unverified; these exercise the probe's candidates):
+#   sdb: vpd_pg83 = an NAA designator (Microsoft OUI 0x002248, made-up rest) + a vendor-specific designator holding disk
+#        GUID 6b0c1f4e-2d7a-4c1b-9e3f-5a8d2c7b4e10 in RFC byte order; wwid = the NAA as text
+#   sdd: wwid = a T10 text ID with disk GUID 0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9 as text (a mismatch for any other ID)
+#   sda, sdc: no identity files
 
 # Controller A
 file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/class_id {ba6163d9-04a1-4d29-b605-72e2ffb1dc7f}
@@ -30,6 +36,8 @@ file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff
 file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/delete
 file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/block/sdb/dev 8:16
 file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/block/sdb/size 2097152
+hex  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/vpd_pg83 0083002801030010600224801a2b3c4d5e6f708192a3b4c5010000106b0c1f4e2d7a4c1b9e3f5a8d2c7b4e10
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/wwid naa.600224801a2b3c4d5e6f708192a3b4c5
 dir  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/scsi_device/0:0:0:2
 link devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/scsi_device/0:0:0:2/device ../../../0:0:0:2
 
@@ -44,6 +52,7 @@ dir  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c
 link devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:0/scsi_device/1:0:0:0/device ../../../1:0:0:0
 file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/delete
 file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/block/sdd/dev 8:48
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/wwid t10.MSFT    0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9
 dir  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/scsi_device/1:0:0:2
 link devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/scsi_device/1:0:0:2/device ../../../1:0:0:2
 

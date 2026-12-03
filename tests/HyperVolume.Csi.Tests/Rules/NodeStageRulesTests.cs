@@ -49,6 +49,7 @@ public sealed class NodeStageRulesTests
         { "after:StagingMountMismatch",     true,   false,  Abrt,  Abrt,  "something is mounted" },
         { "after:LookupFailed",             false,  false,  Abrt,  Abrt,  "device not located: never a blind detach" },
         { "after:SizeMismatch",             false,  false,  Abrt,  Abrt,  "never detach on a size mismatch" },
+        { "after:IdentityRefused",          false,  false,  Abrt,  Abrt,  "maybe not our disk: never detach" },
         { "after:Busy",                     false,  false,  Abrt,  Abrt,  "busy check failed" },
         { "after:DeviceUnreadable",         false,  false,  Abrt,  Abrt,  "read error: retry as is" },
         { "after:BlkidFailed",              false,  false,  Abrt,  Abrt,  "any other blkid result → Aborted" },

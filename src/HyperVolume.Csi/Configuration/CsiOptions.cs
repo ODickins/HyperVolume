@@ -40,4 +40,10 @@ public sealed record CsiOptions
 
     /// <summary>How long SIGTERM waits for in-flight calls and detached operations (under the pod's 120 s grace period).</summary>
     public TimeSpan ShutdownTimeout { get; init; } = DefaultShutdownTimeout;
+
+    /// <summary>
+    /// NodeStage's disk identity check (<c>--disk-identity off|warn|strict</c>, default <c>warn</c> until the guest-side
+    /// encoding is verified on a real host; <see cref="Rules.DiskIdentityRules"/>).
+    /// </summary>
+    public Rules.DiskIdentityPolicy DiskIdentity { get; init; } = Rules.DiskIdentityPolicy.Warn;
 }

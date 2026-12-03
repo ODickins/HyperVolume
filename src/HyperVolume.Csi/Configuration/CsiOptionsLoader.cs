@@ -43,6 +43,7 @@ public static class CsiOptionsLoader
         ["--kubelet-dir"] = "KubeletDir",
         ["--plugin-dir"] = "PluginDir",
         ["--shutdown-timeout"] = "ShutdownTimeoutSeconds",
+        ["--disk-identity"] = "DiskIdentity",
         ["--config"] = "Config",
     };
 
@@ -52,7 +53,7 @@ public static class CsiOptionsLoader
         "Usage: HyperVolume.Csi --mode node|resizer [--endpoint unix:///csi/csi.sock] [--key-file <path>] " +
         "[--log-level Information] [--agent-port 54810] [--agent-connections 2] [--agent-timeout 30] [--agent-volume-timeout 90] " +
         "[--kubelet-dir /var/lib/kubelet] [--plugin-dir <path>] " +
-        "[--shutdown-timeout <seconds>] [--config <settings.json>]";
+        "[--shutdown-timeout <seconds>] [--disk-identity off|warn|strict] [--config <settings.json>]";
 
     public static CsiOptionsResult Load(IReadOnlyList<string> args, IEnumerable<KeyValuePair<string, string?>> environment)
     {
@@ -163,6 +164,7 @@ public static class CsiOptionsLoader
             ? ParseDirectory("--plugin-dir", pluginDirValue, errors)
             : $"{kubeletDir}/plugins/csi.hypervolume.io";
         var shutdownTimeout = ParseShutdownTimeout(config["ShutdownTimeoutSeconds"], errors);
+        var diskIdentity = ParseDiskIdentity(config["DiskIdentity"], errors);
         var defaults = new Agent.AgentClientOptions();
         var agentClient = defaults with
         {
@@ -204,7 +206,26 @@ public static class CsiOptionsLoader
             PluginDir = pluginDir,
             ShutdownTimeout = shutdownTimeout,
             AgentClient = agentClient,
+            DiskIdentity = diskIdentity,
         };
+    }
+
+    private static Rules.DiskIdentityPolicy ParseDiskIdentity(string? value, List<string> errors)
+    {
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case null or "":
+                return Rules.DiskIdentityPolicy.Warn;
+            case "off":
+                return Rules.DiskIdentityPolicy.Off;
+            case "warn":
+                return Rules.DiskIdentityPolicy.Warn;
+            case "strict":
+                return Rules.DiskIdentityPolicy.Strict;
+            default:
+                errors.Add($"--disk-identity: '{value}' is not one of off, warn, strict.");
+                return Rules.DiskIdentityPolicy.Warn;
+        }
     }
 
     private static CsiMode? ParseMode(string? value, List<string> errors)
