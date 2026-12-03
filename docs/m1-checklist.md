@@ -71,6 +71,39 @@ kubectl uncordon "$N1"
 - [ ] Same marker and checksum; `volume show` now names `N2`'s VM; `N1` no longer has the disk (`lsblk` on `N1`).
 - [ ] If `N2` is on a different host than `N1`: the lease moved hosts (the cross-host path).
 
+## 3b. Live migration of a node VM between hosts (needs two hosts on the same CSV)
+The lease is keyed by volume + owner VM ID, not by host: after the move, the destination host's reconciler sees the
+same VM with the disk attached and renews the lease as its own, rewriting `hostName` (`LeaseStore.Refresh`; generation
+unchanged). The source host stops listing the VM and leaves the lease alone. Expected to need no action from anyone.
+
+Preconditions: both hosts run the agent with the same VHDX root (same storage ID, `& $agent storage show` on each),
+host clocks in sync, the node VM's checkpoints disabled.
+
+```bash
+kubectl apply -f deploy/kubernetes/examples/pvc.yaml -f deploy/kubernetes/examples/pod.yaml
+kubectl wait --for=condition=Ready pod/hypervolume-test --timeout=3m
+kubectl exec hypervolume-test -- sh -c 'dd if=/dev/urandom of=/data/blob bs=1M count=64 && sync && md5sum /data/blob' | tee /tmp/hv-md5
+N=$(kubectl get pod hypervolume-test -o jsonpath='{.spec.nodeName}')
+kubectl exec hypervolume-test -- sh -c 'while true; do date >> /data/ticks; sync; sleep 1; done' &   # writes during the move
+```
+On host A (elevated PowerShell): `& $agent volume show --name <pv>` → lease `hostName` = A. Then
+`Move-ClusterVirtualMachineRole -Name <N's VM> -Node <host B> -MigrationType Live` (or Hyper-V Manager → Move).
+
+- [ ] The pod keeps running through the move; `/data/ticks` has no gap longer than the switch-over (a few seconds);
+  `md5sum /data/blob` = `/tmp/hv-md5`; no `FailedMount` or driver errors other than the reconnect.
+- [ ] Within one `Reconciler:IntervalSeconds` after the move, `volume show` on **either** host shows the lease owned by
+  the same VM ID, `hostName` = B, same generation, expiry in the future; it never expired or changed owner.
+- [ ] Host A's agent log: no detach, release or split-brain Error for the volume; host B's: a renewal (Debug) or
+  acquisition, no Error.
+- [ ] Driver log: the vsock connection to the agent drops and reconnects; record **how** it looks from the guest
+  (reset, EOF or `ETIMEDOUT`) and for how long; the handshake's `hostName` changes to B; storage ID unchanged,
+  `/readyz` back to `ok`, no `StorageIdChanged`.
+- [ ] **Operation during the move:** start a stage while the VM migrates (delete and recreate a second test pod with
+  a new PVC on N, then start the move at once). Record what the agent answers mid-migration (expected `hyperVError`
+  from Hyper-V refusing the change, or `notReady` "isn't visible on this host"), and that kubelet's retry completes on
+  host B with the disk attached once, at one LUN.
+- [ ] Move it back (B → A) and repeat the lease check.
+
 ## 4. Deleting the PVC removes the VHDX
 ```bash
 kubectl delete pod hypervolume-test --wait=true
@@ -179,6 +212,7 @@ The Stage 11 exit: the chart installs from a locally built image and passes this
 | §1 install + registration | pass | self-check passed; vsock from pod netns (no hostNetwork); node ID = VM ID; label = storage ID; `max_volumes_per_node` 125; `/readyz` ok; 0 key fragments in logs |
 | §2 WFFC PVC + pod | pass | PV nodeAffinity = storage ID; disk at 0:0:0:2 (after the controller-order fix); xfs; identity confirmed (`vpd_pg83 t10`); `findmnt --task 1` sees both mounts |
 | §3 move to another node | not run | needs a second node VM |
+| §3b live migration between hosts | not run | needs a second host on the same CSV |
 | §4 delete PVC removes VHDX | pass | PV gone; `_default` empty on the host |
 | §5 kubelet restart mid-stage | pass | `systemctl restart k3s` during stage: pod Running, data intact, one staging + one pod mount |
 | §5 driver killed between `device/delete` and `detachVolume` | pass | manual variant (driver stopped, guest teardown by hand): retry rescanned LUN 2, removed the device, detached; agent shows not attached, lease released |
