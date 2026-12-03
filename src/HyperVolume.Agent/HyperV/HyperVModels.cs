@@ -92,7 +92,12 @@ public enum VirtualDiskType
 }
 
 /// <param name="ParentPath">The parent of a differencing disk; null otherwise.</param>
-public sealed record VirtualDiskInfo(string Path, VirtualDiskType Type, string? ParentPath, long VirtualSizeBytes)
+/// <param name="VirtualDiskId">
+/// <c>Msvm_VirtualHardDiskSettingData.VirtualDiskId</c> as Hyper-V reports it (null if absent). Reported to the CSI on
+/// <c>volumeAttached</c> / <c>volumeInfo</c> for its disk identity check. <b>Verify on a real host</b> what it holds
+/// (expected: the VHDX's disk identifier GUID, <c>Get-VHD</c>'s <c>DiskIdentifier</c>) and that it is stable.
+/// </param>
+public sealed record VirtualDiskInfo(string Path, VirtualDiskType Type, string? ParentPath, long VirtualSizeBytes, string? VirtualDiskId = null)
 {
     public bool IsDifferencing => Type == VirtualDiskType.Differencing && !string.IsNullOrWhiteSpace(ParentPath);
 }
@@ -130,7 +135,7 @@ public interface IHyperVHost
     /// <summary>Virtual size of a VHDX file (works whether or not it is attached). Read-only.</summary>
     Task<VirtualDiskSizeResult> GetVirtualDiskSizeAsync(string path, CancellationToken cancellationToken);
 
-    /// <summary>Type, parent (differencing disks) and virtual size of a VHD/VHDX/AVHDX file. Read-only.</summary>
+    /// <summary>Type, parent (differencing disks), virtual size and virtual disk ID of a VHD/VHDX/AVHDX file. Read-only.</summary>
     Task<VirtualDiskInfoResult> GetVirtualDiskInfoAsync(string path, CancellationToken cancellationToken);
 
     /// <summary>Creates a new dynamic VHDX (1 MiB blocks, 512/4096 sectors). Fails if the file exists.</summary>

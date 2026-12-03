@@ -249,6 +249,15 @@ public sealed class PoolRequestHandler(
         }
 
         var disk = placement.Disk;
+
+        // The disk ID only where the caller can use it: attached directly (a chained volume is never staged).
+        string? virtualDiskId = null;
+        if (placement is { Attached: true, ThroughChain: false }
+            && (await hyperV.GetVirtualDiskInfoAsync(diskPath, cancellationToken).ConfigureAwait(false)).Value is VirtualDiskInfo info)
+        {
+            virtualDiskId = info.VirtualDiskId;
+        }
+
         return new VolumeInfoResponse
         {
             Pool = pool.Pool.Name,
@@ -269,6 +278,7 @@ public sealed class PoolRequestHandler(
             ControllerLocation = disk?.ControllerLocation,
             ControllerVmbusId = disk?.ControllerVmbusId,
             AttachedPath = disk?.Path,
+            VirtualDiskId = virtualDiskId,
         };
     }
 

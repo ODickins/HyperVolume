@@ -215,10 +215,18 @@ public sealed class FakeHyperVHost : IHyperVHost
         }
 
         var size = VirtualSizes.GetValueOrDefault(path, DefaultVirtualSize);
+        var diskId = DiskIds.TryGetValue(path, out var set) ? set : DiskIdFor(path);
         return Task.FromResult<VirtualDiskInfoResult>(Parents.TryGetValue(path, out var parent)
-            ? new VirtualDiskInfo(path, VirtualDiskType.Differencing, parent, size)
-            : new VirtualDiskInfo(path, VirtualDiskType.Dynamic, null, size));
+            ? new VirtualDiskInfo(path, VirtualDiskType.Differencing, parent, size, diskId)
+            : new VirtualDiskInfo(path, VirtualDiskType.Dynamic, null, size, diskId));
     }
+
+    /// <summary>Virtual disk IDs to report instead of <see cref="DiskIdFor"/> (null = Hyper-V reports none).</summary>
+    public Dictionary<string, string?> DiskIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The fake's default virtual disk ID for a file: a GUID derived from its path, Hyper-V style (uppercase, braces).</summary>
+    public static string DiskIdFor(string path) =>
+        new Guid(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(path.ToUpperInvariant()))).ToString("B").ToUpperInvariant();
 
     /// <summary>Replaces a VM's disks (e.g. a checkpoint taken or merged), keeping everything else.</summary>
     public void SetDisks(Guid vmId, params AttachedVirtualDisk[] disks)

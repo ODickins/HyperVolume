@@ -153,6 +153,25 @@ public class VolumeFilesTests
     }
 
     [Fact]
+    public void VirtualHardDiskSettingData_VirtualDiskIdIsParsed()
+    {
+        const string embedded = """
+            <INSTANCE CLASSNAME="Msvm_VirtualHardDiskSettingData">
+              <PROPERTY NAME="Type" TYPE="uint16"><VALUE>3</VALUE></PROPERTY>
+              <PROPERTY NAME="MaxInternalSize" TYPE="uint64"><VALUE>1073741824</VALUE></PROPERTY>
+              <PROPERTY NAME="VirtualDiskId" TYPE="string"><VALUE>{6B0C1F4E-2D7A-4C1B-9E3F-5A8D2C7B4E10}</VALUE></PROPERTY>
+            </INSTANCE>
+            """;
+
+        var info = CimHyperVHost.ParseDiskInfo(@"C:\x\pvc-1.vhdx", embedded);
+
+        Assert.NotNull(info);
+        Assert.Equal("{6B0C1F4E-2D7A-4C1B-9E3F-5A8D2C7B4E10}", info.VirtualDiskId);
+        Assert.Equal(VirtualDiskType.Dynamic, info.Type);
+        Assert.Null(CimHyperVHost.ParseDiskInfo("p", """<INSTANCE><PROPERTY NAME="MaxInternalSize" TYPE="uint64"><VALUE>1</VALUE></PROPERTY></INSTANCE>""")!.VirtualDiskId);
+    }
+
+    [Fact]
     public void Wql_EscapesBackslashesAndQuotes()
     {
         Assert.Equal(@"Microsoft:A\\B\'C", CimHyperVHost.EscapeWql(@"Microsoft:A\B'C"));

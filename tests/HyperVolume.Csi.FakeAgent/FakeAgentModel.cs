@@ -84,6 +84,18 @@ public sealed class FakeVolume(string pool, string name, long sizeBytes)
 
     /// <summary>The three-way stat can't tell whether the file exists (V3-001): <c>notReady</c> where the agent stats it.</summary>
     public bool StatCantTell { get; set; }
+
+    /// <summary>
+    /// The VHDX's virtual disk ID as the agent reports it (<c>volumeAttached</c> / <c>volumeInfo</c>); null = Hyper-V
+    /// reported none. Default: <see cref="DefaultDiskIdFor"/>.
+    /// </summary>
+    public string? VirtualDiskId { get; set; } = DefaultDiskIdFor(pool, name);
+
+    /// <summary>A GUID derived from pool and name, in Hyper-V's style (uppercase, braces).</summary>
+    public static string DefaultDiskIdFor(string pool, string name) => DiskGuidFor(pool, name).ToString("B").ToUpperInvariant();
+
+    public static Guid DiskGuidFor(string pool, string name) =>
+        new(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(pool + "/" + name)));
 }
 
 /// <summary>
@@ -533,6 +545,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
             ControllerLocation = mine ? volume.ControllerLocation : null,
             ControllerVmbusId = mine ? vm.ControllerVmbusId(volume.ControllerNumber) : null,
             AttachedPath = mine ? PathOf(pool.Name, name) : null,
+            VirtualDiskId = mine && !volume.InCheckpointChain ? volume.VirtualDiskId : null,
         };
     }
 
@@ -614,6 +627,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
         ControllerVmbusId = vm.ControllerVmbusId(volume.ControllerNumber),
         VirtualSizeBytes = volume.SizeBytes,
         AlreadyAttached = alreadyAttached,
+        VirtualDiskId = volume.VirtualDiskId,
     };
 
     private static VolumeResponse VolumeReply(FakeVolume volume, bool? created = null, bool? resized = null) => new()

@@ -155,8 +155,9 @@ public class GetVolumeMessageTests
             LeaseExpiresUtc = new DateTimeOffset(2026, 12, 2, 12, 2, 0, TimeSpan.Zero), Attached = true, InCheckpointChain = false, CheckpointChildCount = 0,
             AttachedToCaller = true, AttachedThroughChain = false, ControllerNumber = 0, ControllerLocation = 2,
             ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), AttachedPath = "/r/_default/pvc-a.vhdx",
+            VirtualDiskId = "{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}",
         });
-        const string json = """{"type":"volumeInfo","protocolVersion":1,"pool":"_default","name":"pvc-a","path":"/r/_default/pvc-a.vhdx","virtualSizeBytes":1073741824,"fileSizeBytes":4194304,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"k8s-node-1","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":false,"checkpointChildCount":0,"attachedToCaller":true,"attachedThroughChain":false,"controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedPath":"/r/_default/pvc-a.vhdx"}""";
+        const string json = """{"type":"volumeInfo","protocolVersion":1,"pool":"_default","name":"pvc-a","path":"/r/_default/pvc-a.vhdx","virtualSizeBytes":1073741824,"fileSizeBytes":4194304,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"k8s-node-1","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":false,"checkpointChildCount":0,"attachedToCaller":true,"attachedThroughChain":false,"controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedPath":"/r/_default/pvc-a.vhdx","virtualDiskId":"{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}"}""";
 
         Assert.Equal(json, Utf8(ProtocolCodec.Encode(response)));
         var decoded = Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json)).Value);
@@ -175,7 +176,7 @@ public class GetVolumeMessageTests
         });
         var json = Utf8(ProtocolCodec.Encode(response));
 
-        Assert.Contains("\"attachedToCaller\":false,\"attachedThroughChain\":false,\"controllerNumber\":null,\"controllerLocation\":null,\"controllerVmbusId\":null,\"attachedPath\":null", json, StringComparison.Ordinal);
+        Assert.Contains("\"attachedToCaller\":false,\"attachedThroughChain\":false,\"controllerNumber\":null,\"controllerLocation\":null,\"controllerVmbusId\":null,\"attachedPath\":null,\"virtualDiskId\":null", json, StringComparison.Ordinal);
         Assert.Equal(response.Value, Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json)).Value).Value);
     }
 

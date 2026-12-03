@@ -695,7 +695,8 @@ public sealed class VolumeRequestHandler(
                 $"Volume {target.Key} is attached at SCSI {disk.ControllerNumber}:{disk.ControllerLocation}, but the controller's VMBus ID (VirtualSystemIdentifiers) couldn't be read, so the guest can't identify the disk safely. The disk stays attached; retry the attach or detach it."));
         }
 
-        if ((await hyperV.GetVirtualDiskSizeAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value is not VirtualDiskSize size)
+        // Size and virtual disk ID in one read (the guest checks both before formatting or mounting).
+        if ((await hyperV.GetVirtualDiskInfoAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value is not VirtualDiskInfo info)
         {
             return Error(ErrorCode.HyperVError, $"Volume {target.Key} is attached, but its virtual size couldn't be read. The disk stays attached; retry the attach.");
         }
@@ -708,8 +709,9 @@ public sealed class VolumeRequestHandler(
             ControllerNumber = disk.ControllerNumber,
             ControllerLocation = disk.ControllerLocation,
             ControllerVmbusId = vmbusId,
-            VirtualSizeBytes = size.VirtualSizeBytes,
+            VirtualSizeBytes = info.VirtualSizeBytes,
             AlreadyAttached = alreadyAttached,
+            VirtualDiskId = info.VirtualDiskId,
         };
     }
 

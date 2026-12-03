@@ -713,6 +713,7 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
         Assert.Equal((0, 1), (attached.ControllerNumber, attached.ControllerLocation));
         Assert.Equal(2 * GiB, attached.VirtualSizeBytes);
         Assert.Equal(("_default", "pvc-a", DiskPath("pvc-a")), (attached.Pool, attached.Name, attached.Path));
+        Assert.Equal(FakeHyperVHost.DiskIdFor(DiskPath("pvc-a")), attached.VirtualDiskId);
         Assert.Equal(queriesBefore + 2, _hyperV.VmQueries); // before the attach, and the read-back after it
     }
 

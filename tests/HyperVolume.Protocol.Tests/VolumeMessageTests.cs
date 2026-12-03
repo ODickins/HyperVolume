@@ -120,11 +120,26 @@ public class VolumeMessageTests
         {
             Pool = "_default", Name = "pvc-test-1", Path = "/r/_default/pvc-test-1.vhdx", ControllerNumber = 0, ControllerLocation = 2,
             ControllerVmbusId = Guid.Parse("{39163581-238B-4DDC-BFF0-8769639443FE}"), VirtualSizeBytes = 1073741824, AlreadyAttached = false,
+            VirtualDiskId = "7c9e6679-7425-40de-944b-e07fc1f90ae7",
         })));
 
         Assert.Equal(
-            """{"type":"volumeAttached","protocolVersion":1,"pool":"_default","name":"pvc-test-1","path":"/r/_default/pvc-test-1.vhdx","controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","virtualSizeBytes":1073741824,"alreadyAttached":false}""",
+            """{"type":"volumeAttached","protocolVersion":1,"pool":"_default","name":"pvc-test-1","path":"/r/_default/pvc-test-1.vhdx","controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","virtualSizeBytes":1073741824,"alreadyAttached":false,"virtualDiskId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}""",
             json);
+    }
+
+    [Fact]
+    public void VolumeAttachedResponse_WithoutADiskId_WritesNull_AndDecodesWithoutTheField()
+    {
+        var json = Utf8(ProtocolCodec.Encode(new AgentResponse(new VolumeAttachedResponse
+        {
+            Pool = "p", Name = "pvc-a", Path = "x", ControllerNumber = 0, ControllerLocation = 1,
+            ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), VirtualSizeBytes = 1, AlreadyAttached = false,
+        })));
+        Assert.EndsWith("\"alreadyAttached\":false,\"virtualDiskId\":null}", json, StringComparison.Ordinal);
+
+        var decoded = Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json.Replace(",\"virtualDiskId\":null", "", StringComparison.Ordinal))).Value);
+        Assert.Null(Assert.IsType<VolumeAttachedResponse>(decoded.Value).VirtualDiskId);
     }
 
     [Fact]
@@ -142,6 +157,7 @@ public class VolumeMessageTests
         {
             Pool = "p", Name = "pvc-a", Path = "x", ControllerNumber = 0, ControllerLocation = 3,
             ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), VirtualSizeBytes = 1, AlreadyAttached = true,
+            VirtualDiskId = "7c9e6679-7425-40de-944b-e07fc1f90ae7",
         }),
         new AgentResponse(new VolumeDetachedResponse { Pool = "p", Name = "pvc-a", WasAttached = true }),
         new AgentResponse(new VolumeDeletedResponse { Pool = "p", Name = "pvc-a", Deleted = false }),

@@ -234,7 +234,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     /// <summary>
     /// <c>Msvm_ImageManagementService.GetVirtualHardDiskSettingData(Path)</c> → embedded
     /// <c>Msvm_VirtualHardDiskSettingData</c>: <c>Type</c> (2 fixed, 3 dynamic, 4 differencing), <c>ParentPath</c>,
-    /// <c>MaxInternalSize</c>. Read-only; works on attached and in-use files.
+    /// <c>MaxInternalSize</c>, <c>VirtualDiskId</c>. Read-only; works on attached and in-use files.
     /// </summary>
     public Task<VirtualDiskInfoResult> GetVirtualDiskInfoAsync(string path, CancellationToken cancellationToken) =>
         Task.Run<VirtualDiskInfoResult>(() =>
@@ -273,7 +273,8 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                         path,
                         instance.CimInstanceProperties["Type"]?.Value?.ToString(),
                         instance.CimInstanceProperties["ParentPath"]?.Value as string,
-                        instance.CimInstanceProperties["MaxInternalSize"]?.Value?.ToString()),
+                        instance.CimInstanceProperties["MaxInternalSize"]?.Value?.ToString(),
+                        instance.CimInstanceProperties["VirtualDiskId"]?.Value as string),
                     _ => null,
                 };
 
@@ -293,7 +294,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     /// </summary>
     internal static long? ParseMaxInternalSize(string embeddedInstance) => ParseDiskInfo("", embeddedInstance)?.VirtualSizeBytes;
 
-    /// <summary>Type, ParentPath and MaxInternalSize from the embedded instance; null without a readable size.</summary>
+    /// <summary>Type, ParentPath, MaxInternalSize and VirtualDiskId from the embedded instance; null without a readable size.</summary>
     internal static VirtualDiskInfo? ParseDiskInfo(string path, string embeddedInstance)
     {
         try
@@ -306,7 +307,12 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                     g => g.Key,
                     g => g.First().Elements().FirstOrDefault(v => v.Name.LocalName == "VALUE")?.Value,
                     StringComparer.OrdinalIgnoreCase);
-            return DiskInfo(path, properties.GetValueOrDefault("Type"), properties.GetValueOrDefault("ParentPath"), properties.GetValueOrDefault("MaxInternalSize"));
+            return DiskInfo(
+                path,
+                properties.GetValueOrDefault("Type"),
+                properties.GetValueOrDefault("ParentPath"),
+                properties.GetValueOrDefault("MaxInternalSize"),
+                properties.GetValueOrDefault("VirtualDiskId"));
         }
         catch (System.Xml.XmlException)
         {
@@ -314,7 +320,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
         }
     }
 
-    private static VirtualDiskInfo? DiskInfo(string path, string? type, string? parentPath, string? maxInternalSize)
+    private static VirtualDiskInfo? DiskInfo(string path, string? type, string? parentPath, string? maxInternalSize, string? virtualDiskId)
     {
         if (!ulong.TryParse(maxInternalSize, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var bytes) || bytes > long.MaxValue)
         {
@@ -328,7 +334,9 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
             "4" => VirtualDiskType.Differencing,
             _ => VirtualDiskType.Unknown,
         };
-        return new VirtualDiskInfo(path, diskType, string.IsNullOrWhiteSpace(parentPath) ? null : parentPath, (long)bytes);
+        return new VirtualDiskInfo(
+            path, diskType, string.IsNullOrWhiteSpace(parentPath) ? null : parentPath, (long)bytes,
+            string.IsNullOrWhiteSpace(virtualDiskId) ? null : virtualDiskId.Trim());
     }
 
     private static List<CimInstance> QueryAllocations(CimSession session, string className, string subType) =>

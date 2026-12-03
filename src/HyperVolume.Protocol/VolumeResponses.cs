@@ -66,6 +66,13 @@ public sealed record VolumeAttachedResponse
 
     /// <summary>True if the disk was already attached to the caller (an idempotent no-op).</summary>
     public required bool AlreadyAttached { get; init; }
+
+    /// <summary>
+    /// The VHDX's virtual disk identifier (<c>Msvm_VirtualHardDiskSettingData.VirtualDiskId</c>, as Hyper-V reports it;
+    /// null if it couldn't be read). The guest compares it with the identity its block device exposes before formatting
+    /// or mounting. Always written (null included).
+    /// </summary>
+    public string? VirtualDiskId { get; init; }
 }
 
 /// <summary>Reply to <see cref="DetachVolumeRequest"/>.</summary>

@@ -196,4 +196,9 @@ public sealed record VolumeInfoResponse
 
     /// <summary>The file Hyper-V has attached to the caller (the <c>.vhdx</c>, or an <c>.avhdx</c> through a chain); null when not attached.</summary>
     public required string? AttachedPath { get; init; }
+    /// <summary>
+    /// The <c>.vhdx</c>'s virtual disk identifier (as on <see cref="VolumeAttachedResponse.VirtualDiskId"/>) when it is
+    /// attached to the caller directly; null otherwise, or when Hyper-V couldn't read it. Always written.
+    /// </summary>
+    public string? VirtualDiskId { get; init; }
 }

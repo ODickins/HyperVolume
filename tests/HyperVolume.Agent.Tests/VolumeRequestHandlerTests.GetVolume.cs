@@ -48,6 +48,7 @@ public sealed partial class VolumeRequestHandlerTests
         Assert.Null(info.ControllerLocation);
         Assert.Null(info.ControllerVmbusId);
         Assert.Null(info.AttachedPath);
+        Assert.Null(info.VirtualDiskId);
     }
 
     [Fact]
@@ -65,6 +66,8 @@ public sealed partial class VolumeRequestHandlerTests
         Assert.Equal(attached.ControllerLocation, info.ControllerLocation);
         Assert.Equal(attached.ControllerVmbusId, info.ControllerVmbusId);
         Assert.Equal(DiskPath("pvc-a"), info.AttachedPath);
+        Assert.Equal(attached.VirtualDiskId, info.VirtualDiskId);
+        Assert.Equal(FakeHyperVHost.DiskIdFor(DiskPath("pvc-a")), info.VirtualDiskId);
         Assert.True(info.Attached);
         Assert.Equal(_vm.Id, info.LeaseOwnerVmId);
         Assert.Equal("node-1", info.LeaseOwnerVmName);
