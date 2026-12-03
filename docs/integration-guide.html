@@ -396,7 +396,8 @@
     <div class="note info">
       <h3>Rotating gives you time</h3>
       <p>Rotating a key doesn't cut the CSI driver off. The old key stays valid for a grace period you choose (60 minutes unless you say otherwise), which gives you time to deploy the new key to the CSI driver before the old one stops working.</p>
-      <p>If you're rotating because a key has leaked, don't leave the old key valid. Rotate with a grace period of 0 minutes, which removes the old key at once, or rotate twice: only one old key is kept, so the second rotation pushes the leaked key out completely. Either way, the CSI driver is refused until it has the new key.</p>
+      <p>If you're rotating because a key has leaked, don't leave the old key valid. Rotate with a grace period of 0 minutes, which removes the old key at once. The CSI driver is then refused until it has the new key.</p>
+      <p>Only one old key is kept, so a second rotation while the first one's grace period is still running is refused: it would drop the old key that nodes may still be using. Wait for the grace period to end, or add <code>--force</code>.</p>
     </div>
     <div class="note slow">
       <h3>Keep the hosts' clocks in sync</h3>
@@ -417,22 +418,28 @@ Run 'HyperVolume.Agent.exe auth show-key --pool prod' to put it into the cluster
 Pool prod already has a key (created 2026-12-03 10:15:42Z); nothing changed.</code></pre>
 
     <h3>auth show-key: print a pool's key</h3>
-    <p>Prints the key and the <code>kubectl</code> command that stores it in the pool's Kubernetes cluster. Replace <code>&lt;namespace&gt;</code> with the namespace the HyperVolume CSI driver runs in.</p>
+    <p>Prints the key and the steps that store it in the pool's Kubernetes cluster without the key ever appearing on a command line (where shell history and the process list would keep it): save it to a file only you can read, create the Secret from that file, then delete the file. Replace <code>&lt;namespace&gt;</code> with the namespace the HyperVolume CSI driver runs in.</p>
     <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth show-key --pool prod
 Pool:     prod
 Key:      7c1e4a92-5b3d-4f0e-a8c6-2d9b1f7e3a50
 Created:  2026-12-03 10:15:42Z
 
-Create the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods):
-  kubectl create secret generic hypervolume-auth -n &lt;namespace&gt; --from-literal=authKey=7c1e4a92-5b3d-4f0e-a8c6-2d9b1f7e3a50</code></pre>
-    <p>The key on screen is a secret: don't paste it into tickets or chat, and clear the terminal afterwards.</p>
+Create the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods). Never put the key on a command line:
+  1. Save the key above to a file only you can read (paste it at the prompt; nothing is echoed):
+       bash:       (umask 077; read -rs -p 'authKey: ' k; printf %s "$k" &gt; authKey; unset k)
+       PowerShell: $k = Read-Host 'authKey' -MaskInput; New-Item authKey -ItemType File -Force | Out-Null; icacls authKey /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null; Set-Content authKey $k -NoNewline; Remove-Variable k
+  2. kubectl create secret generic hypervolume-auth -n &lt;namespace&gt; --from-file=authKey=./authKey
+  3. Delete the file: rm authKey (PowerShell: Remove-Item authKey)</code></pre>
+    <p>The key on screen is a secret: don't paste it into tickets or chat, and clear the terminal afterwards. Every use of <code>show-key</code> is recorded in the agent log (pool, host and user, never the key).</p>
+    <p>If the key file's permissions let anyone other than SYSTEM and Administrators change or own it, the agent doesn't trust the key and refuses the pool's requests, so <code>show-key</code> refuses to print it and explains how to fix the permissions and rotate. <code>--force</code> prints it anyway.</p>
 
     <h3>auth list: every pool and its key's state</h3>
-    <p>Lists every pool folder, when its key was created, and whether an old key is still accepted after a rotation. It never prints a key.</p>
+    <p>Lists every pool folder, when its key was created, whether an old key is still accepted after a rotation, and whether the key file's and folder's permissions are restricted to SYSTEM and Administrators. It never prints a key.</p>
     <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth list
-_default                 key created 2026-11-28 09:02:17Z; no previous key in grace
-prod                     key created 2026-12-03 10:15:42Z; previous key in grace until 2026-12-03 11:15:42Z
-uat                      no key (created on first use, or run 'auth init')</code></pre>
+_default                 key created 2026-11-28 09:02:17Z; no previous key in grace; ACL ok; folder ACL ok
+prod                     key created 2026-12-03 10:15:42Z; previous key in grace until 2026-12-03 11:15:42Z; ACL ok; folder ACL ok
+uat                      no key (created on first use, or run 'auth init'); folder ACL ok</code></pre>
+    <p>Anything other than <code>ACL ok</code> needs attention: <code>ACL UNSAFE</code> or <code>ACL unknown</code> means the agent refuses that pool's requests until the permissions are fixed.</p>
 
     <h3>auth rotate-key: replace a pool's key</h3>
     <p>Creates a new key for the pool. The old key is still accepted for the grace period (<code>--grace-minutes</code>, 0 to 10080, 60 if left out), so you have time to update the Secret. <code>--confirm</code> is required, because the cluster's CSI driver is refused once the grace period ends if its Secret hasn't been updated.</p>
@@ -441,13 +448,21 @@ Pool prod: new key created 2026-12-03 14:30:05Z.
 The previous key is accepted until 2026-12-03 16:30:05Z (120 minutes); update the cluster's Secret before then.
 Key:      e4d8b0c7-1a6f-4e93-b25d-8f3c7a0e9b14
 
-Update the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods), e.g.:
-  kubectl create secret generic hypervolume-auth -n &lt;namespace&gt; --from-literal=authKey=e4d8b0c7-1a6f-4e93-b25d-8f3c7a0e9b14 --dry-run=client -o yaml | kubectl apply -f -</code></pre>
+Update the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods). Never put the key on a command line:
+  1. Save the key above to a file only you can read (paste it at the prompt; nothing is echoed):
+       bash:       (umask 077; read -rs -p 'authKey: ' k; printf %s "$k" &gt; authKey; unset k)
+       PowerShell: $k = Read-Host 'authKey' -MaskInput; New-Item authKey -ItemType File -Force | Out-Null; icacls authKey /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null; Set-Content authKey $k -NoNewline; Remove-Variable k
+  2. kubectl create secret generic hypervolume-auth -n &lt;namespace&gt; --from-file=authKey=./authKey --dry-run=client -o yaml | kubectl apply -f -
+  3. Delete the file: rm authKey (PowerShell: Remove-Item authKey)</code></pre>
+    <p>While the previous rotation's grace period is still running, a new rotation is refused:</p>
+    <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth rotate-key --pool prod --confirm
+Refused: pool prod's previous key is still accepted until 2026-12-03 16:30:05Z (grace period of the last rotation).
+Rotating again now would drop it at once, and nodes whose Secret still has it would be refused. Wait until then, or add --force.</code></pre>
     <p>Without <code>--confirm</code> nothing changes:</p>
     <pre><code>PS C:\Program Files\HyperVolume\Agent&gt; .\HyperVolume.Agent.exe auth rotate-key --pool prod
 Refused: rotate-key needs --confirm.
 A new key must be put into the pool's Kubernetes Secret before the grace period ends, or that cluster's CSI pods are refused.</code></pre>
-    <p>For a leaked key, use <code>--grace-minutes 0</code> so the old key stops working at once.</p>
+    <p>For a leaked key, use <code>--grace-minutes 0</code> so the old key stops working at once (add <code>--force</code> if a previous key is still in its grace period). A grace period is also refused while the key file's permissions aren't restricted, because the current key may already be known: fix the permissions, then rotate with <code>--grace-minutes 0</code>.</p>
   </article>
 
   <article class="sheet" aria-labelledby="quota-title">
@@ -556,10 +571,31 @@ Set-VM -VM $vm -Notes ("$($vm.Notes)`nhypervolume:pool=prod").Trim()</code></pre
   </article>
   <article class="sheet" aria-labelledby="csi-title">
     <h2 id="csi-title">Installing the CSI driver</h2>
-    <div class="note info">
-      <h3>Being built</h3>
-      <p>The CSI driver is still being built. This section will be completed once it's ready.</p>
+    <p>The CSI driver is installed into each Kubernetes cluster with Helm. Do these steps once per cluster, with that cluster's pool key. Run them on a machine with <code>kubectl</code> and <code>helm</code> pointed at the cluster.</p>
+
+    <h3>1. Create the namespace</h3>
+    <p>The driver's node pods run privileged: they mount disks on the node, so they need the host's <code>/dev</code>, its kubelet folder and its process list. Kubernetes' Pod Security Admission refuses privileged pods unless their namespace is labelled to allow them, so create the namespace and label it first:</p>
+    <pre><code>kubectl create namespace hypervolume-system
+kubectl label namespace hypervolume-system --overwrite `
+  pod-security.kubernetes.io/enforce=privileged `
+  pod-security.kubernetes.io/audit=privileged `
+  pod-security.kubernetes.io/warn=privileged</code></pre>
+    <p>The lines end with a backtick for PowerShell; in bash, end them with <code>\</code> instead.</p>
+    <div class="note slow">
+      <h3>Keep this namespace for the driver only</h3>
+      <p>Anyone who can read Secrets, create pods or exec into pods in this namespace can read the pool key. Don't deploy anything else into it.</p>
     </div>
+
+    <h3>2. Store the pool key in a Secret</h3>
+    <p>Run <code>auth show-key</code> on a Hyper-V host (add <code>--pool &lt;name&gt;</code> for this cluster's pool) and follow the steps it prints, with <code>hypervolume-system</code> as the namespace. This creates the Secret <code>hypervolume-auth</code>, which the driver reads. The chart never creates it and never takes the key as a value.</p>
+
+    <h3>3. Install the chart</h3>
+    <pre><code>helm install hypervolume-csi &lt;chart&gt; -n hypervolume-system</code></pre>
+    <p><code>&lt;chart&gt;</code> is the chart's location (to be published).</p>
+
+    <h3>4. Check it's running</h3>
+    <pre><code>kubectl -n hypervolume-system get pods</code></pre>
+    <p>One node pod per node and one resizer pod should reach <strong>Running</strong> and <strong>Ready</strong>. A node pod is Ready only once it has reached its host's agent with a valid key.</p>
   </article>
 
 </main>
