@@ -52,6 +52,38 @@ public sealed class ScsiControllerResolverTests
     }
 
     [Fact]
+    public void Number_FollowsEnumerationOrder_WhenAddressIsEmpty_NotInstanceId()
+    {
+        // Real host (2026-12-03): both synthetic SCSI controllers have an empty Address; WMI lists 8EE92B72… first and
+        // Get-VMScsiController calls it controller 0. Its InstanceID sorts after 55CEC170…, so an InstanceID tiebreak
+        // reversed the numbering.
+        const string vm = "94DAA7F0-9FFC-462B-8ED2-856E49445B2E";
+        const string first = $@"Microsoft:{vm}\8EE92B72-9698-4FA3-B508-E672CC92264E\0";
+        const string second = $@"Microsoft:{vm}\55CEC170-AFD5-455B-AACE-FEB0F6608882\0";
+        var index = Index(
+            new ScsiControllerSetting(first, null, ["{D7650D5F-49D9-467A-B82D-D7F95BF46B19}"]),
+            new ScsiControllerSetting(second, "", ["{0BFCBC7E-0D74-4B13-9E52-5DC2CEE613DE}"]));
+
+        var controllers = index.ForVm(Guid.Parse(vm));
+
+        Assert.Equal([first, second], controllers.Select(c => c.InstanceId));
+        Assert.Equal([0, 1], controllers.Select(c => c.Number));
+        Assert.Equal(Guid.Parse("d7650d5f-49d9-467a-b82d-d7f95bf46b19"), controllers[0].VmbusId);
+    }
+
+    [Fact]
+    public void Number_NumericAddressWins_OverEnumerationOrder()
+    {
+        const string a = $@"Microsoft:{VmId}\AAAAAAAA-0000-0000-0000-000000000000\0";
+        const string b = $@"Microsoft:{VmId}\BBBBBBBB-0000-0000-0000-000000000000\0";
+        var index = Index(
+            new ScsiControllerSetting(a, "1", ["{11111111-2222-3333-4444-555555555555}"]),
+            new ScsiControllerSetting(b, "0", ["{66666666-7777-8888-9999-000000000000}"]));
+
+        Assert.Equal([b, a], index.ForVm(Guid.Parse(VmId)).Select(c => c.InstanceId));
+    }
+
+    [Fact]
     public void Resolve_DriveNotOnAScsiController_IsNull()
     {
         const string ideDrive = $@"Microsoft:{VmId}\83F8638B-8DCA-4152-9EDA-2CA8B33039B4\0\0\D";
@@ -133,7 +165,7 @@ public sealed class ScsiControllerResolverTests
     }
 
     [Fact]
-    public void Index_NumbersControllersPerVm_ByAddressThenInstanceId_AndDropsCheckpoints()
+    public void Index_NumbersControllersPerVm_ByAddressThenEnumerationOrder_AndDropsCheckpoints()
     {
         var otherVm = Guid.NewGuid();
         var index = Index(
@@ -143,7 +175,8 @@ public sealed class ScsiControllerResolverTests
             new ScsiControllerSetting($@"Microsoft:{otherVm}\Z\0", "5", [VmbusIdAsReported]),
             new ScsiControllerSetting(@"Microsoft:Definition\Default", "0", [VmbusIdAsReported]));
 
-        Assert.Equal([@"\C\0", @"\A\0", @"\B\0"], index.ForVm(Guid.Parse(VmId)).Select(c => c.InstanceId[^4..]));
+        // Equal Address: B before A, as listed (enumeration order), never re-sorted by InstanceID.
+        Assert.Equal([@"\C\0", @"\B\0", @"\A\0"], index.ForVm(Guid.Parse(VmId)).Select(c => c.InstanceId[^4..]));
         Assert.Equal([0, 1, 2], index.ForVm(Guid.Parse(VmId)).Select(c => c.Number));
         Assert.Equal(0, Assert.Single(index.ForVm(otherVm)).Number);
     }

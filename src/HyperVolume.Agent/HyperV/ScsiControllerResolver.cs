@@ -5,7 +5,7 @@ namespace HyperVolume.Agent.HyperV;
 /// <summary>The properties of a <c>Microsoft:Hyper-V:Synthetic SCSI Controller</c> RASD that matter here.</summary>
 public sealed record ScsiControllerSetting(string InstanceId, string? Address, IReadOnlyList<string>? VirtualSystemIdentifiers);
 
-/// <param name="Number">Index of the controller in its VM: ordered by <c>Address</c>, then InstanceID.</param>
+/// <param name="Number">Index of the controller in its VM: ordered by a numeric <c>Address</c>, else WMI's enumeration order (= <c>Get-VMScsiController</c>'s <c>ControllerNumber</c>).</param>
 /// <param name="VmbusId">
 /// The controller's VMBus device ID as the guest sees it (<c>/sys/bus/vmbus/devices/&lt;id&gt;</c>), from
 /// <c>VirtualSystemIdentifiers</c>; null if that is missing or malformed.
@@ -67,8 +67,10 @@ public sealed class ScsiControllerResolver(ILogger<ScsiControllerResolver> logge
             .Where(c => c.VmId != Guid.Empty)
             .GroupBy(c => c.VmId)
             .SelectMany(group => group
+                // Stable sort: controllers without a numeric Address (Hyper-V leaves it empty on synthetic SCSI
+                // controllers) keep WMI's enumeration order, which is the order Get-VMScsiController numbers them in.
+                // Never sort by InstanceID: its GUID is random, so that order is arbitrary (verified on a real host).
                 .OrderBy(c => int.TryParse(c.Setting.Address, out var address) ? address : int.MaxValue)
-                .ThenBy(c => c.Setting.InstanceId, StringComparer.OrdinalIgnoreCase)
                 .Select((c, index) => new ScsiController(c.VmId, c.Setting.InstanceId, index, ReadVmbusId(c.VmId, c.Setting))))
             .ToList();
         return new ScsiControllerIndex(controllers);
