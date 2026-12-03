@@ -85,7 +85,8 @@ public sealed class VolumeLocksTests : IDisposable
             await holder.WaitForExitAsync();
         }
 
-        using var held = Assert.IsType<VolumeLock>((await Locks().AcquireAsync(VolumeId, CancellationToken.None)).Value);
+        // The killed sleep (which holds the inherited fd) is reaped asynchronously: wait for it, as the next pod would.
+        using var held = Assert.IsType<VolumeLock>((await Locks(TimeSpan.FromSeconds(5)).AcquireAsync(VolumeId, CancellationToken.None)).Value);
     }
 
     [LinuxFact]
