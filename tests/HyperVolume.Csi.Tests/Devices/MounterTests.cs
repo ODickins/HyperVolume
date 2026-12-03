@@ -165,6 +165,13 @@ public sealed class MounterTests : IDisposable
         Assert.Equal(["-t", "ext4", "-o", "errors=remount-ro,noatime", Dev, "/staging"], Single(KnownTools.Mount));
     }
 
+    [LinuxFact]
+    public async Task Mount_Ext4_AnAllowedErrorsOption_ReplacesThePinnedOne()
+    {
+        Assert.IsType<MountDone>((await _mounter.MountAsync(Dev, "/staging", "ext4", ["errors=panic"], CancellationToken.None)).Value);
+        Assert.Equal(["-t", "ext4", "-o", "errors=panic", Dev, "/staging"], Single(KnownTools.Mount));
+    }
+
     [LinuxTheory]
     [InlineData("ro,nouuid")]
     [InlineData("")]

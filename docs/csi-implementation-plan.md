@@ -203,6 +203,7 @@ Status: done (commits 1441275, 79d80e3, 74195ec, 3ed9762, 60cb88e and the docs c
 ---
 
 ## Open decisions (none block Stages 0–8)
-- **Orphan check:** report only (current plan) or automatic unstage on the §7 predicate. Needed by Stage 6 at the latest; report-only is the default.
-- **Disk identity check:** whether the agent should return the VHDX's disk identifier so the guest can verify it before formatting or mounting (design §17 O4). Decide before Stage 6.
+- ~~**Orphan check**~~ decided 2026-12-03: report only (log + metric; Node event in M2).
+- ~~**Disk identity check**~~ decided 2026-12-03: yes; the agent returns `virtualDiskId`, the guest checks it (policy default `warn` until verified on a real host).
+- ~~**CreateVolume topology mismatch**~~ decided 2026-12-03: `ResourceExhausted` (reschedule), not `FailedPrecondition`. ~~**mountOptions**~~: allow-list (`Rules/MountFlagRules.cs`).
 - **Minimum Kubernetes and sidecar versions:** pinned and recorded in Stage 9.

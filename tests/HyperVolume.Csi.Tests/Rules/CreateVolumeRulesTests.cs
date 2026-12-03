@@ -24,7 +24,7 @@ public sealed class CreateVolumeRulesTests
         { "", $"{Key}={Here}", true, "only preferred, names this storage" },
         { $"{Key}={Elsewhere}|{Key}={Here}", $"{Key}={Elsewhere}", true, "one of several requisite segments" },
         { $"{Key}={Here.ToUpperInvariant()}", "", true, "storage ID compared case-insensitively" },
-        { $"{Key}={Elsewhere}", $"{Key}={Elsewhere}", false, "only another storage → FailedPrecondition" },
+        { $"{Key}={Elsewhere}", $"{Key}={Elsewhere}", false, "only another storage → ResourceExhausted (reschedule)" },
         { "", $"{Key}={Elsewhere}", false, "only preferred, another storage" },
         { "topology.kubernetes.io/zone=a", "", false, "a segment without our key can't be satisfied" },
         { $"topology.kubernetes.io/zone=a;{Key}={Here}", "", true, "our key matches; another key alongside" },
@@ -47,7 +47,7 @@ public sealed class CreateVolumeRulesTests
         Assert.True(local ? result is CreateLocally : result is TopologyRefused, why);
         if (result is TopologyRefused refused)
         {
-            Assert.Equal(Grpc.Core.StatusCode.FailedPrecondition, refused.ToStatus().Code);
+            Assert.Equal(Grpc.Core.StatusCode.ResourceExhausted, refused.ToStatus().Code);
         }
     }
 

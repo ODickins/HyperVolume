@@ -121,7 +121,10 @@ public sealed class Mounter(IExec exec) : IMounter
             return new MountFailed($"{fsType} isn't a filesystem this driver mounts");
         }
 
-        var options = pinned.Concat(extraOptions).ToArray();
+        // An allowed extra option with the same key replaces a pinned one (ext4 errors=panic over errors=remount-ro);
+        // the extras were checked by Rules.MountFlagRules.
+        var extraKeys = extraOptions.Select(KeyOf).ToHashSet(StringComparer.Ordinal);
+        var options = pinned.Where(p => !p.Contains('=', StringComparison.Ordinal) || !extraKeys.Contains(KeyOf(p))).Concat(extraOptions).ToArray();
         if (options.FirstOrDefault(o => MountOptions.Forbidden.Contains(o, StringComparer.Ordinal)
             || o.Length == 0 || o.Contains(',', StringComparison.Ordinal) || o.Any(char.IsWhiteSpace)) is { } bad)
         {
@@ -208,6 +211,12 @@ public sealed class Mounter(IExec exec) : IMounter
             MountTableUnavailable unavailable => unavailable,
             _ => throw new InvalidOperationException(),
         };
+
+    private static string KeyOf(string option)
+    {
+        var equals = option.IndexOf('=', StringComparison.Ordinal);
+        return equals > 0 ? option[..equals] : option;
+    }
 
     private async Task<MountResult> RunMountAsync(string tool, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {

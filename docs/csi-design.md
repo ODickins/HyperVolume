@@ -24,6 +24,10 @@ Status: `src/HyperVolume.Csi` is an empty .NET Worker template (references Proto
 | Checkpoints / VM-level backups of node VMs | Unsupported; detected and surfaced. |
 | ListVolumes | Not in v1. |
 | Interrupted mkfs | Manual recovery for v1 (event + runbook to wipe a never-used volume); no format marker. |
+| Topology mismatch at CreateVolume | **`ResourceExhausted`** (decided 2026-12-03): the provisioner reschedules the pod, so a WFFC volume can be retried on a node that reaches the requested storage. Quota/space stays `OutOfRange` (final). |
+| StorageClass `mountOptions` | **Allow-list** (decided 2026-12-03, `Rules/MountFlagRules.cs`): common `noatime`, `nodiratime`, `relatime`, `lazytime`, `discard`, `nodiscard`, `nosuid`, `nodev`, `noexec`; xfs `logbsize=`, `logbufs=`, `allocsize=` (values checked); ext4 `commit=`, `data=`, `errors=remount-ro\|panic`. Anything else → `InvalidArgument` at NodeStage; `nouuid` always refused. |
+| Orphan check | **Report only** (decided 2026-12-03): log Warning + counter metric (M1), Node event (M2). Never an automatic unstage. |
+| Disk identity check | **Yes** (decided 2026-12-03): the agent returns the VHDX's `virtualDiskId` on `volumeAttached` and `volumeInfo`; NodeStage compares it with what the guest device exposes before format or mount (§7). Policy `--disk-identity strict\|warn\|off`, default **`warn`** until verified on a real host; a positive mismatch refuses even in `warn`. |
 
 ## 2. Components
 | Piece | Kind | Holds key | Contents |
@@ -81,7 +85,7 @@ Never: controller `EXPAND_VOLUME`, `LIST_VOLUMES`, `PUBLISH_UNPUBLISH_VOLUME`.
 | GetPluginInfo | — | `csi.hypervolume.io`, product `Version` |
 | Probe | — | process/gRPC health only |
 | NodeGetInfo | `handshake` | waits ≤ 60 s for `inventoryReady`, non-null `storageId` and `maxManagedVolumes`; then node ID = VM ID, topology `csi.hypervolume.io/storage` = `storageId`, `max_volumes_per_node` = `maxManagedVolumes` − headroom (default 1). **Never send ≤ 0** (0 = unlimited): if the result is ≤ 0 and `managedAttachedCount == 0`, fail `Unavailable` + Node event ("no free SCSI slots; add a SCSI controller"); if disks are already attached, report `max(result, 1)` + event, so the plugin can still register and unstage them. |
-| CreateVolume | `createVolume` | §6 naming. Accessibility requirement **absent (or with no segments) → create locally**; present → some segment of `requisite` ∪ `preferred` must have `csi.hypervolume.io/storage` = this node's storage ID, else `FailedPrecondition` (a segment without that key never matches). Size: `required_bytes` (both 0 → 1 GiB; only `limit_bytes` set → min(1 GiB, limit)), raised to the fs minimum (xfs 300 MiB), rounded up to a whole MiB, then ≤ `limit_bytes` and ≤ 64 TiB, else `OutOfRange`. Returns `accessible_topology` = storage ID. Idempotent by name + size. |
+| CreateVolume | `createVolume` | §6 naming. Accessibility requirement **absent (or with no segments) → create locally**; present → some segment of `requisite` ∪ `preferred` must have `csi.hypervolume.io/storage` = this node's storage ID, else **`ResourceExhausted`** (decided: the provisioner reschedules; a segment without that key never matches). Size: `required_bytes` (both 0 → 1 GiB; only `limit_bytes` set → min(1 GiB, limit)), raised to the fs minimum (xfs 300 MiB), rounded up to a whole MiB, then ≤ `limit_bytes` and ≤ 64 TiB, else `OutOfRange`. Returns `accessible_topology` = storage ID. Idempotent by name + size. |
 | DeleteVolume | `deleteVolume` | malformed ID → **OK** (can't be ours). Sends `expectedStorageId` (§9): agent refuses a mismatch → `FailedPrecondition` (never OK); confirmed `deleted:false` → OK; `notReady` (agent couldn't tell whether the file exists) → `Unavailable`. Cheap: parse, then one agent call, no handshake. |
 | ValidateVolumeCapabilities | `getVolume` (new, §9) | malformed ID or `notFound` → `NotFound`; else confirm supported caps. |
 | GetCapacity (M3) | `capacity` | `available_capacity` = `allocatableBytes`; `maximum_volume_size` = **0 when `csvFreeBytes − reserveBytes ≤ 0`**, else min(64 TiB, quota remaining). Only for the node's own segment. |
@@ -251,6 +255,7 @@ Values: `kubeletDir`, `pluginDir`, `registrationDir`; images (registry/repo/tag/
 
 ## 17. Open items
 - O1: `nodeAllocatableUpdatePeriodSeconds` (dynamic `max_volumes_per_node`) once the minimum Kubernetes version allows.
-- O3: automatic unstage of volumes matching the §7 forgotten-stage predicate, or report-only (current plan)?
-- O4 (optional): agent returns the VHDX's disk identifier so the guest can verify it before formatting or mounting.
+- ~~O3~~ decided 2026-12-03: orphan check is **report only** (log + metric; Node event in M2), no automatic unstage.
+- ~~O4~~ decided 2026-12-03: **yes**, the agent returns `virtualDiskId` and NodeStage checks it (§7); default policy `warn` until the guest-side encoding is verified on a real host.
+- O5: CreateVolume topology mismatch → `ResourceExhausted` (decided 2026-12-03, was `FailedPrecondition`); StorageClass `mountOptions` through an allow-list (decided 2026-12-03).
 - O2: whether the snapshot orphan sweep flag exists in the pinned external-provisioner (else ship the snapshot RBAC).

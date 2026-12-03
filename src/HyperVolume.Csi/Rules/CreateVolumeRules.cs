@@ -6,10 +6,14 @@ namespace HyperVolume.Csi.Rules;
 /// <summary>Create the volume on this node's storage (the only place distributed provisioning can create it).</summary>
 public sealed record CreateLocally;
 
-/// <summary>The accessibility requirement names only other storage: <c>FailedPrecondition</c> (design §5).</summary>
+/// <summary>
+/// The accessibility requirement names only other storage: <c>ResourceExhausted</c> (design §5, owner decision): the
+/// provisioner treats it as "this node can't provision it" and reschedules the pod, unlike a final
+/// <c>FailedPrecondition</c>. Quota and space stay <c>OutOfRange</c> (final, no reschedule).
+/// </summary>
 public sealed record TopologyRefused(string Reason)
 {
-    public CsiStatus ToStatus() => new(StatusCode.FailedPrecondition, Reason);
+    public CsiStatus ToStatus() => new(StatusCode.ResourceExhausted, Reason);
 }
 
 public union TopologyDecision(CreateLocally, TopologyRefused);
