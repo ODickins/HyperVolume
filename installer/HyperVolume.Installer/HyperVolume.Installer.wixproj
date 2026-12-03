@@ -9,6 +9,11 @@
     <AgentPublishDir Condition="'$(AgentPublishDir)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\publish\agent\</AgentPublishDir>
     <AgentPublishDir>$([MSBuild]::EnsureTrailingSlash('$(AgentPublishDir)'))</AgentPublishDir>
     <DefineConstants>ProductVersion=$(Version);AgentPublishDir=$(AgentPublishDir)</DefineConstants>
+    <!-- WiX v7's Open Source Maintenance Fee EULA (https://docs.firegiant.com/wix/osmf/), accepted by the project owner
+         (2026-12-03): HyperVolume is a non-revenue open-source project, and release MSIs are built by the project's own
+         CI. Without it the build stops with WIX7015. Anyone building the MSI for a revenue-generating organisation should
+         read the EULA first: the fee applies to the user of the WiX tools, i.e. whoever builds. -->
+    <AcceptEula>wix7</AcceptEula>
   </PropertyGroup>
 
   <ItemGroup>

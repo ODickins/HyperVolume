@@ -183,10 +183,9 @@ jobs:
           if-no-files-found: ignore
 
   # build.ps1 on Windows: the whole solution's tests (the Agent's included; the CSI tests skip off Linux) and the agent
-  # publish. -SkipInstaller: WiX v7 refuses to build until its Open Source Maintenance Fee EULA is accepted
-  # (WIX7015), which is the project owner's decision, not CI's.
+  # publish, and the agent MSI (WiX v7; its OSMF EULA is accepted in the installer project by the owner's decision).
   windows:
-    name: Windows build.ps1 (tests, agent publish)
+    name: Windows build.ps1 (tests, agent publish, MSI)
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -196,4 +195,10 @@ jobs:
           global-json-file: global.json
       - name: build.ps1
         shell: pwsh
-        run: ./build.ps1 -SkipInstaller
+        run: ./build.ps1
+      - name: Upload MSI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-msi
+          path: artifacts/msi/*.msi
+          if-no-files-found: error
