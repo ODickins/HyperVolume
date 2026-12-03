@@ -157,8 +157,8 @@ Each item: run the command, record the output in the PR, and tick it if it match
   makes a hot-attached disk appear.
 - [ ] **Disk identity encoding**: from the capture and `Get-VHD <path> | Select DiskIdentifier` (and the agent's
   `virtualDiskId` in the driver's NodeStage log), find which guest source (`vpd_pg83` designator, serial, `wwid`, by-id)
-  holds the VHDX's disk ID and in which encoding, and that it is stable across detach/attach. Until then the driver
-  runs `--disk-identity warn`; record any `disk identity` Warnings from NodeStage.
+  holds the VHDX's disk ID and in which encoding, and that it is stable across detach/attach. Verified 2026-12-03 (VPD 0x83 T10, mixed-endian);
+  the driver now defaults to `--disk-identity strict`: a NodeStage refused with `disk identity` means a real mismatch or a missing ID.
 - [ ] **`O_EXCL` busy check**: with a volume staged (mounted only in the host namespace), the driver's busy check sees it:
   ```bash
   kubectl -n $NS exec $(drv <node>) -c hypervolume-csi -- python3 -c "import os; os.open('/dev/<dev>', os.O_RDONLY|os.O_EXCL)"

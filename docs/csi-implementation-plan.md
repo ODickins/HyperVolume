@@ -216,6 +216,6 @@ Status: done **except the owner's `helm install` on kubeadm and k3s with the M1 
 
 ## Open decisions (none block Stages 0–8)
 - ~~**Orphan check**~~ decided 2026-12-03: report only (log + metric; Node event in M2).
-- ~~**Disk identity check**~~ decided 2026-12-03: yes; the agent returns `virtualDiskId`, the guest checks it (policy default `warn` until verified on a real host).
+- ~~**Disk identity check**~~ decided 2026-12-03: yes; the agent returns `virtualDiskId`, the guest checks it (policy default `warn` until verified on a real host; `strict` since 2026-12-03).
 - ~~**CreateVolume topology mismatch**~~ decided 2026-12-03: `ResourceExhausted` (reschedule), not `FailedPrecondition`. ~~**mountOptions**~~: allow-list (`Rules/MountFlagRules.cs`).
 - ~~**Minimum Kubernetes and sidecar versions**~~ pinned in Stage 9 (2026-12-03): Kubernetes ≥ 1.35, sidecars in `requirements.md`.

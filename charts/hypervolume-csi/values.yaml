@@ -73,8 +73,9 @@ driver:
     timeoutSeconds: 30
     # -- --agent-volume-timeout (s, 1-115): create, attach, detach, resize, delete.
     volumeTimeoutSeconds: 90
-  # -- --disk-identity: NodeStage's disk identity check, off | warn | strict (warn until verified on a real host).
-  diskIdentity: warn
+  # -- --disk-identity: NodeStage's disk identity check, off | warn | strict. strict: a disk is formatted or mounted only
+  # when its identity matches the VHDX the agent attached (verified on Hyper-V 2026-12-03).
+  diskIdentity: strict
   # -- --max-volumes-headroom (0-64): SCSI slots kept back from max_volumes_per_node.
   maxVolumesHeadroom: 1
   # -- --shutdown-timeout (s): how long SIGTERM waits for in-flight operations. Must be below

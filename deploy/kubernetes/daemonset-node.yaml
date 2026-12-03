@@ -66,7 +66,7 @@ spec:
             - --agent-connections=2
             - --agent-timeout=30
             - --agent-volume-timeout=90
-            - --disk-identity=warn
+            - --disk-identity=strict
             - --max-volumes-headroom=1
             - --shutdown-timeout=110
           env:

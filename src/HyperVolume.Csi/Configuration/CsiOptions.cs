@@ -42,10 +42,13 @@ public sealed record CsiOptions
     public TimeSpan ShutdownTimeout { get; init; } = DefaultShutdownTimeout;
 
     /// <summary>
-    /// NodeStage's disk identity check (<c>--disk-identity off|warn|strict</c>, default <c>warn</c> until the guest-side
-    /// encoding is verified on a real host; <see cref="Rules.DiskIdentityRules"/>).
+    /// NodeStage's disk identity check (<c>--disk-identity off|warn|strict</c>, default <c>strict</c>: the guest-side
+    /// encoding was verified on a real host on 2026-12-03; <see cref="Rules.DiskIdentityRules"/>).
     /// </summary>
-    public Rules.DiskIdentityPolicy DiskIdentity { get; init; } = Rules.DiskIdentityPolicy.Warn;
+    public Rules.DiskIdentityPolicy DiskIdentity { get; init; } = DefaultDiskIdentity;
+
+    /// <summary>The default <see cref="DiskIdentity"/>, shared with the loader.</summary>
+    public const Rules.DiskIdentityPolicy DefaultDiskIdentity = Rules.DiskIdentityPolicy.Strict;
 
     /// <summary>SCSI slots kept back from <c>max_volumes_per_node</c> (<c>--max-volumes-headroom</c>, 0–64, default 1; chart <c>maxVolumesHeadroom</c>).</summary>
     public int MaxVolumesHeadroom { get; init; } = Rules.NodeInfoRules.DefaultHeadroom;

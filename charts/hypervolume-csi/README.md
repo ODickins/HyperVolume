@@ -147,7 +147,7 @@ under `auth`).
 | `driver.agent.connections` | `2` | `--agent-connections`, 1–3 |
 | `driver.agent.timeoutSeconds` | `30` | `--agent-timeout`, 1–115 |
 | `driver.agent.volumeTimeoutSeconds` | `90` | `--agent-volume-timeout`, 1–115 |
-| `driver.diskIdentity` | `warn` | `--disk-identity`: `off`, `warn`, `strict` |
+| `driver.diskIdentity` | `strict` | `--disk-identity`: `off`, `warn`, `strict` |
 | `driver.maxVolumesHeadroom` | `1` | `--max-volumes-headroom`, 0–64 |
 | `driver.shutdownTimeoutSeconds` | `110` | `--shutdown-timeout`; must be below `node.terminationGracePeriodSeconds` |
 

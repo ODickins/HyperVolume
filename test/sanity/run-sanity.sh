@@ -106,7 +106,7 @@ done
 echo "==> sanity host (driver, node mode) on $csi_socket"
 dotnet "$sanity_host" --agent-socket "$agent_socket" --ready-file "$tmp/ready" \
     --endpoint "unix://$csi_socket" --key-file "$key_file" --kubelet-dir "$kubelet_dir" --plugin-dir "$tmp/plugin" \
-    --shutdown-timeout 20 --log-level Debug \
+    --shutdown-timeout 20 --log-level Debug --disk-identity warn \
     >"$results/driver.log" 2>&1 &
 host_pid=$!
 for _ in $(seq 1 600); do

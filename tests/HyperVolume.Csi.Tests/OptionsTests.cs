@@ -37,7 +37,7 @@ public sealed class OptionsTests : IDisposable
         Assert.Equal(2, options.AgentClient.MaxConnections);
         Assert.Equal(TimeSpan.FromSeconds(30), options.AgentClient.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(90), options.AgentClient.VolumeOperationTimeout);
-        Assert.Equal(DiskIdentityPolicy.Warn, options.DiskIdentity);
+        Assert.Equal(DiskIdentityPolicy.Strict, options.DiskIdentity);
         Assert.Equal(1, options.MaxVolumesHeadroom);
         Assert.Null(options.NodeName);
         Assert.Equal(9811, options.HttpPort);

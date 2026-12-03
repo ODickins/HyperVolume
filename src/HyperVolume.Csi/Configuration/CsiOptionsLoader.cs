@@ -232,7 +232,7 @@ public static class CsiOptionsLoader
         switch (value?.Trim().ToLowerInvariant())
         {
             case null or "":
-                return Rules.DiskIdentityPolicy.Warn;
+                return CsiOptions.DefaultDiskIdentity;
             case "off":
                 return Rules.DiskIdentityPolicy.Off;
             case "warn":

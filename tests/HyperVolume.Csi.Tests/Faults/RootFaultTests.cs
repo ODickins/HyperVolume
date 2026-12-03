@@ -340,6 +340,7 @@ internal sealed class DriverProcess : IDisposable
         {
             HostPath(), "--agent-socket", agent.SocketA, "--ready-file", ready, "--endpoint", $"unix://{endpoint}", "--key-file", agent.KeyFile,
             "--kubelet-dir", kubeletDir, "--plugin-dir", pluginDir, "--http-port", "0", "--shutdown-timeout", "20",
+            "--disk-identity", "warn", // loop devices have no SCSI identity pages; strict would refuse them
         })
         {
             info.ArgumentList.Add(arg);
