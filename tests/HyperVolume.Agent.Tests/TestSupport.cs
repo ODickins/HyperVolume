@@ -14,6 +14,24 @@ using Microsoft.Extensions.Options;
 namespace HyperVolume.Agent.Tests;
 
 /// <summary>
+/// A cross-host file race whose outcome rests on a Windows file-system guarantee that .NET on Linux only emulates, so on
+/// Linux the race itself is not what the product runs on: there <c>FileShare.None</c> is an advisory <c>flock</c> taken
+/// after <c>open</c> (a racer can open a just-created file before its creator locks it) and
+/// <c>File.Move(overwrite: false)</c> is a check then a <c>rename</c> (two racers can both "win"). Skipped elsewhere,
+/// with the reason, rather than weakened to pass on the emulation.
+/// </summary>
+public sealed class WindowsFileRaceFactAttribute : FactAttribute
+{
+    public WindowsFileRaceFactAttribute(string needs)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip = $"Windows-only: needs {needs}; .NET on Linux only emulates it.";
+        }
+    }
+}
+
+/// <summary>
 /// Clock under test control: wall clock (<see cref="GetUtcNow"/>) and monotonic clock (<see cref="GetTimestamp"/>, in
 /// ticks). <see cref="Advance"/> moves both; <see cref="StepWallClock"/> moves only the wall clock, like a time-sync
 /// correction. Timers and delays run on real time, unless <see cref="ControlsTimers"/>: then they fire only from
