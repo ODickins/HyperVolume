@@ -13,7 +13,7 @@
 ## Documentation
 
 - [Installing and getting started](docs/getting-started.md)
-- [Configuring and managing pools](docs/pools.md)
+- [Command line](docs/command-line.md)
 - [Upgrading and uninstalling](docs/upgrading.md)
 - [Security and key management](docs/security.md)
 - [Monitoring](docs/monitoring.md)
@@ -30,6 +30,8 @@
 The SAN already gives you redundancy. Hyper-V already knows how to hot-attach a disk to a running VM. Cluster Shared Volumes already make those disks reachable from every host, and a standalone host's own disks work just as well. All that was missing was the glue.
 
 ## Goals
+
+The main goal is that HyperVolume never touches a VHDX file whose state it doesn't know for certain: no guessing. A disk is only ever deleted when Kubernetes explicitly asks for it, and only when nothing holds it. A disk is only attached once its lease has been read and confirmed free, never on the assumption that it probably is. Whenever the state is unclear, HyperVolume errs on the side of caution rather than getting the job done: it stops, reports the problem and leaves it for an administrator. It's better for an administrator to fix a potential problem than for HyperVolume to cause one.
 
 - **Simple installation:** a single MSI on each Hyper-V host, and nothing else to deploy there.
 - **Simple configuration:** for most people, just collect the storage pool's key.
@@ -94,21 +96,34 @@ These are the expected requirements and may be refined as development progresses
 
 **Hyper-V hosts**
 - Windows Server 2016 or later with the Hyper-V role
-- A failover cluster with Cluster Shared Volumes (for volumes that can move between hosts)
+- Either a standalone host (volumes stay on that host's VMs), or a failover cluster with Cluster Shared Volumes (volumes can move between hosts)
+- The same VHDX folder path on every host that shares the storage
+
+**Kubernetes**
+- Kubernetes 1.35 or later
+- Helm, to install the chart
 
 **Kubernetes nodes**
 - Generation 2 Linux VMs running on those hosts
-- The `hv_sock` kernel module available (included in most modern distributions)
+- Linux kernel 5.10 or later, with the `hv_sock` module available (included in most modern distributions)
 
 ## Building from source
 
-Requires the .NET 11 SDK on Windows.
+Requires the .NET 11 SDK on Windows. Run it from an elevated (administrator) PowerShell prompt, because some tests create files only administrators can read:
 
 ```powershell
 ./build.ps1
 ```
 
 This runs the tests, publishes the agent and produces the MSI in `artifacts/msi/`.
+
+The CSI driver image is built separately, with Docker (buildx):
+
+```powershell
+./build-csi.ps1
+```
+
+This builds `ghcr.io/odickins/hypervolume-csi:<version>` locally. Nothing is pushed unless you add `-Push`.
 
 ## Contributing
 

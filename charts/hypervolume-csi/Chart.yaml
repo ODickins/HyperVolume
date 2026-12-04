@@ -8,6 +8,8 @@ type: application
 version: 0.1.0
 appVersion: "0.1.0"
 kubeVersion: ">=1.35.0-0"
+icon: https://raw.githubusercontent.com/ODickins/HyperVolume/main/docs/brand/hypervolume-icon.svg
+home: https://github.com/ODickins/HyperVolume
 keywords:
   - csi
   - storage
