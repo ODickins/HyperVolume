@@ -121,7 +121,9 @@ public sealed class LogFilesTests
         var directory = new FileSystemLogDirectory(temp.Path);
         var listed = Assert.IsType<LogDirectoryListed>(directory.List().Value);
         var file = Assert.Single(LogFiles.Discover(listed.Files));
-        var entries = new LogFileReader(file, 0, () => directory.OpenRead(file.Name), LogsTest.Utc, file.Length).Entries().ToList();
+        // No end: the reader sizes the file from its open handle, as the commands do. The listing's length is 0 here on
+        // NTFS while the writer holds the file (the directory entry's size is updated lazily; seen on Windows CI).
+        var entries = new LogFileReader(file, 0, () => directory.OpenRead(file.Name), LogsTest.Utc).Entries().ToList();
 
         Assert.Equal("held", entries.Single().Lines[0][^4..]);
     }
