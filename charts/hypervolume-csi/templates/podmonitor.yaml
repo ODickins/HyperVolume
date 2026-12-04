@@ -2,7 +2,7 @@
 {{- $monitor := .Values.metrics.podMonitor }}
 # Prometheus Operator PodMonitor: the driver's /metrics (port "http") in the node and resizer pods and, with sidecars,
 # external-provisioner's (port "provisioner") and external-resizer's (port "resizer"). A pod without a port yields no
-# target for that endpoint. Metric names: docs/runbook.md §8.
+# target for that endpoint. Metric names: docs/staging/runbook.md §8.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:

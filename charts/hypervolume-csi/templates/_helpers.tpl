@@ -70,7 +70,7 @@ csidriver.yaml.
 {{- define "hypervolume-csi.validate" -}}
 {{- range $name, $value := .Values.auth }}
 {{- if not (has $name (list "existingSecret" "secretKey")) }}
-{{- fail (printf "auth.%s is not supported: this chart never takes the pool key as a value (it would land in the release history, the shell history and every values file). Create the Secret from the agent's `auth show-key` through a file (see NOTES.txt or docs/runbook.md, Install step 2) and name it with auth.existingSecret (default hypervolume-auth)." $name) }}
+{{- fail (printf "auth.%s is not supported: this chart never takes the pool key as a value (it would land in the release history, the shell history and every values file). Create the Secret from the agent's `auth show-key` through a file (see NOTES.txt or docs/staging/runbook.md, Install step 2) and name it with auth.existingSecret (default hypervolume-auth)." $name) }}
 {{- end }}
 {{- end }}
 {{- if not .Values.auth.existingSecret }}

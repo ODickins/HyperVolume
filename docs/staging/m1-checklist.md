@@ -188,7 +188,7 @@ The Stage 11 exit: the chart installs from a locally built image and passes this
 **k3s**. On each cluster:
 
 - [ ] Image built and pushed: `./build-csi.ps1 -Registry <registry> -Push` (PowerShell 7, Docker Desktop).
-- [ ] Namespace (PSA labels) and Secret per [`charts/hypervolume-csi/README.md`](../charts/hypervolume-csi/README.md),
+- [ ] Namespace (PSA labels) and Secret per [`charts/hypervolume-csi/README.md`](../../charts/hypervolume-csi/README.md),
   install step 2; if the cluster ran the plain YAML before, remove it first (`kubectl delete -k deploy/kubernetes`
   with no HyperVolume PVs left; keep the Secret).
 - [ ] Install:

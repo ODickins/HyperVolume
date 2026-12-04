@@ -15,7 +15,7 @@
 
 # mcr.microsoft.com/dotnet/sdk:11.0-alpine, multi-arch index digest pinned 2026-12-03.
 ARG SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:11.0-alpine@sha256:52556c0fb9d0f609ae9aeab9efeeba96f4acc2f7038f7696f2235ccbdbb8e290
-# alpine:3.24 (3.24.4), multi-arch index digest pinned 2026-12-03. Bump deliberately (docs/requirements.md): a new
+# alpine:3.24 (3.24.4), multi-arch index digest pinned 2026-12-03. Bump deliberately (docs/staging/requirements.md): a new
 # xfsprogs/e2fsprogs can turn on mkfs features the minimum guest kernel can't mount (Devices/Formatter.cs MkfsOptions).
 ARG BASE_IMAGE=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 

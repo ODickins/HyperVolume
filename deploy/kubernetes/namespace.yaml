@@ -1,6 +1,6 @@
 # The node plugin is privileged (hostPID, hostPath, Bidirectional mount propagation), so the namespace must allow
 # privileged pods under Pod Security Admission. Nothing else should run in it: anyone who can create pods or exec
-# here can read the hypervolume-auth Secret (docs/runbook.md, "Who can read the key").
+# here can read the hypervolume-auth Secret (docs/staging/runbook.md, "Who can read the key").
 apiVersion: v1
 kind: Namespace
 metadata:

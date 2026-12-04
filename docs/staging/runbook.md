@@ -1,8 +1,8 @@
 # HyperVolume CSI runbook
 
 Procedures for installing and operating the HyperVolume CSI driver (node DaemonSet and resizer Deployment), installed with the
-Helm chart [`charts/hypervolume-csi`](../charts/hypervolume-csi/README.md) or, the same objects as plain YAML, from
-[`deploy/kubernetes`](../deploy/kubernetes/README.md).
+Helm chart [`charts/hypervolume-csi`](../../charts/hypervolume-csi/README.md) or, the same objects as plain YAML, from
+[`deploy/kubernetes`](../../deploy/kubernetes/README.md).
 Host-side commands are PowerShell, run **elevated** on a Hyper-V host; cluster-side commands are bash with `kubectl`
 pointed at the cluster. Design background: [`csi-design.md`](csi-design.md) (§n references point there).
 
@@ -39,7 +39,7 @@ volume ID (`kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'`) is `<st
 - The driver image in a registry the nodes can pull from (`./build-csi.ps1 -Registry <registry/namespace> -Push`;
   the chart takes it as `--set image.registry=<registry/namespace>`, the plain YAML in
   `deploy/kubernetes/kustomization.yaml`), or imported on every node (deploy README).
-- Helm v4 (`docs/requirements.md`) for the chart; `kubectl` either way.
+- Helm v4 (`docs/staging/requirements.md`) for the chart; `kubectl` either way.
 
 ### Step 1: the agent on every Hyper-V host
 Install the MSI on every host that runs node VMs, with the **same** VHDX root path (on a CSV) everywhere:
@@ -99,8 +99,8 @@ Who can read the key afterwards: anyone with `get` on Secrets in `hypervolume-sy
 `exec` there, and root on any node. Keep the namespace for the driver only.
 
 ### Step 3: install the driver
-**With Helm (recommended)**, from the repository root ([chart README](../charts/hypervolume-csi/README.md) for every value).
-A released chart installs straight from GHCR with its own image instead (`docs/releasing.md`):
+**With Helm (recommended)**, from the repository root ([chart README](../../charts/hypervolume-csi/README.md) for every value).
+A released chart installs straight from GHCR with its own image instead (`docs/staging/releasing.md`):
 `helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> -n "$NS"` (k3s: the
 same; `--set kubeletDir=<dir>` only for a non-default kubelet root).
 

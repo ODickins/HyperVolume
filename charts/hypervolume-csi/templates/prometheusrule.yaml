@@ -1,6 +1,6 @@
 {{- if and .Values.metrics.prometheusRule.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
 {{- $rule := .Values.metrics.prometheusRule }}
-# The alerts suggested in docs/runbook.md §8 (each annotation names the runbook section). Needs the driver's /metrics
+# The alerts suggested in docs/staging/runbook.md §8 (each annotation names the runbook section). Needs the driver's /metrics
 # scraped (metrics.podMonitor, or your own scrape config) with a "pod" label.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule

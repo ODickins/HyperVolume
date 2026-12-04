@@ -6,7 +6,7 @@
 # Writes <out-dir>/<file-prefix>.spdx.json (the SPDX document) and <out-dir>/<file-prefix>.provenance.json (the SLSA
 # predicate), and prints "provenance-type=slsaprovenance1|slsaprovenance" (cosign's --type for that predicate).
 # Fails unless the index has exactly one platform image and one attestation manifest holding both predicates.
-# Release workflow: .github/workflows/release-build.yml (docs/releasing.md).
+# Release workflow: .github/workflows/release-build.yml (docs/staging/releasing.md).
 set -euo pipefail
 
 if (($# != 4)); then

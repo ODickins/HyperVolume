@@ -1,4 +1,4 @@
-# kubectl apply -k deploy/kubernetes   (create the hypervolume-auth Secret first: docs/runbook.md)
+# kubectl apply -k deploy/kubernetes   (create the hypervolume-auth Secret first: docs/staging/runbook.md)
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

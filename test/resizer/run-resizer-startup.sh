@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the pinned external-resizer (docs/requirements.md) against the driver in resizer mode and checks that it picks
+# Starts the pinned external-resizer (docs/staging/requirements.md) against the driver in resizer mode and checks that it picks
 # trivial mode (expansion node-side: NodeExpandVolume). No Kubernetes API server is needed: the resizer reads the driver's
 # capabilities before it talks to the API, so a kubeconfig pointing at nothing is enough; it is stopped after that.
 # Bash: the driver is Linux-only. Needs Docker and a built driver (or --image to run the driver image instead).

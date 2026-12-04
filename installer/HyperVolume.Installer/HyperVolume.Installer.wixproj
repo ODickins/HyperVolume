@@ -10,7 +10,7 @@
     <AgentPublishDir>$([MSBuild]::EnsureTrailingSlash('$(AgentPublishDir)'))</AgentPublishDir>
     <!-- MSI versions are numeric: a pre-release Version (0.1.0-rc.1, build.ps1 -Version) becomes ProductVersion 0.1.0, and
          the pre-release shows only in the file name. An rc MSI therefore has the same ProductVersion as the final
-         release: uninstall it before installing the final MSI (docs/releasing.md). -->
+         release: uninstall it before installing the final MSI (docs/staging/releasing.md). -->
     <MsiProductVersion>$([System.Text.RegularExpressions.Regex]::Match('$(Version)', '^\d+\.\d+\.\d+').Value)</MsiProductVersion>
     <DefineConstants>ProductVersion=$(MsiProductVersion);AgentPublishDir=$(AgentPublishDir)</DefineConstants>
     <!-- WiX v7's Open Source Maintenance Fee EULA (https://docs.firegiant.com/wix/osmf/), accepted by the project owner

@@ -2,8 +2,8 @@
 
 The HyperVolume CSI driver for Kubernetes on Hyper-V: the node plugin DaemonSet (driver + external-provisioner in
 `--node-deployment` mode + node-driver-registrar + livenessprobe), the resizer Deployment (key-less driver +
-external-resizer in trivial mode), the `CSIDriver`, RBAC and StorageClasses. Design: [`docs/csi-design.md`](../../docs/csi-design.md);
-operations: [`docs/runbook.md`](../../docs/runbook.md).
+external-resizer in trivial mode), the `CSIDriver`, RBAC and StorageClasses. Design: [`docs/staging/csi-design.md`](../../docs/staging/csi-design.md);
+operations: [`docs/staging/runbook.md`](../../docs/staging/runbook.md).
 
 - Chart `version` and `appVersion` = the product `Version` in `Directory.Build.props` (CI checks it).
 - Kubernetes **≥ 1.35**, Linux nodes that are Hyper-V VMs, kubeadm or k3s. One release per cluster (cluster-scoped
@@ -17,7 +17,7 @@ Prerequisites (runbook §1): the agent installed on every Hyper-V host, the node
 pool key from `auth show-key`.
 
 **1. The driver image.** A release publishes it with this chart (`ghcr.io/odickins/hypervolume-csi:<version>`, the
-chart's default; linux/amd64 only; `docs/releasing.md`): installing a released chart from GHCR (step 3), skip this
+chart's default; linux/amd64 only; `docs/staging/releasing.md`): installing a released chart from GHCR (step 3), skip this
 step. For a build of your own (Windows PowerShell 7 with Docker Desktop in Linux-containers mode, or pwsh on Linux),
 push to a registry your nodes can pull from:
 
@@ -53,7 +53,7 @@ Remove-Item .\authKey
 ```
 
 **3. Install the chart.** A released chart, from GHCR (its image is the release's; verify signatures with cosign,
-`docs/releasing.md`):
+`docs/staging/releasing.md`):
 
 ```bash
 helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> -n hypervolume-system --create-namespace
@@ -133,7 +133,7 @@ under `auth`).
 | `image.tag` | `""` = `appVersion` | `./build-csi.ps1` tags `<Version>` and `dev`. |
 | `image.digest` | `""` | Optional `sha256:…`, appended after the tag. |
 | `image.pullPolicy` | `IfNotPresent` | |
-| `node.provisioner.image` | `registry.k8s.io` `sig-storage/csi-provisioner` `v6.4.1` `sha256:9e76a2c5…` | Every sidecar image has `registry`, `repository`, `tag`, `digest`, `pullPolicy`; defaults are the pinned versions in `docs/requirements.md`. |
+| `node.provisioner.image` | `registry.k8s.io` `sig-storage/csi-provisioner` `v6.4.1` `sha256:9e76a2c5…` | Every sidecar image has `registry`, `repository`, `tag`, `digest`, `pullPolicy`; defaults are the pinned versions in `docs/staging/requirements.md`. |
 | `node.registrar.image` | `…/csi-node-driver-registrar` `v2.18.1` `sha256:f847fb21…` | |
 | `node.livenessProbe.image` | `…/livenessprobe` `v2.20.1` `sha256:d06ac4f9…` | |
 | `resizer.externalResizer.image` | `…/csi-resizer` `v2.3.1` `sha256:d5b040c2…` | |

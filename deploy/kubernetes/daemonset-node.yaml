@@ -8,7 +8,7 @@
 # started with --kubelet-arg=root-dir=...). For another root directory see README.md ("Other kubelet root directories").
 #
 # Images: the driver tag is set in kustomization.yaml (`images:`); sidecars are pinned by tag and digest
-# (docs/requirements.md lists the versions; bump them together with the digests).
+# (docs/staging/requirements.md lists the versions; bump them together with the digests).
 #
 # The Helm chart (charts/hypervolume-csi) is the source of truth: change it first, then this file; CI fails when the
 # chart's default render and these manifests differ (test/chart/check-equivalence.sh).
@@ -259,7 +259,7 @@ spec:
           hostPath:
             path: /sys
             type: Directory
-        # Created by the admin from `auth show-key` (docs/runbook.md); never part of these manifests.
+        # Created by the admin from `auth show-key` (docs/staging/runbook.md); never part of these manifests.
         - name: auth
           secret:
             secretName: hypervolume-auth

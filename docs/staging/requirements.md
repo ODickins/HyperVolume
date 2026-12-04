@@ -19,7 +19,7 @@ Everything we write is C#. Go, Helm and the other CLIs below are **tools only**:
 | Go | 1.27.x | only to build `csi-sanity` and the Kubernetes `e2e.test` runner | optional | needed to run sanity locally |
 | csi-sanity | **v5.6.0** (`kubernetes-csi/csi-test`, no published binaries: built with `go install`) | CSI conformance tests (Stage 8: `test/sanity/run-sanity-in-container.sh`, or `run-sanity.sh` as root) | not runnable on Windows (use WSL 2 or CI) | optional locally; runs in CI (built there with `actions/setup-go`) |
 | grpcurl | v1.9.4 | poking the CSI socket by hand while debugging | optional | optional |
-| cosign | **v3.1.5** (what the release workflow signs with) | verifying release signatures and attestations (`docs/releasing.md`); CI installs it with `sigstore/cosign-installer` | optional | optional |
+| cosign | **v3.1.5** (what the release workflow signs with) | verifying release signatures and attestations (`docs/staging/releasing.md`); CI installs it with `sigstore/cosign-installer` | optional | optional |
 | oras | v1.3.6 | pushing the image's OCI layout with its digest preserved (`release-build.yml` pre-flight, `release.yml`; sha256-pinned there). Only to repeat the pre-flight locally | optional | optional |
 | actionlint (+ shellcheck) | v1.7.12 (shellcheck v0.11.0 locally; CI uses the runner's) | linting `.github/workflows/*.yml` (CI's `actionlint` job, sha256-pinned) | optional | optional |
 

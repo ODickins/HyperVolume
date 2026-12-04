@@ -9,7 +9,6 @@
 .vscode/
 .idea/
 artifacts/
-reviews/
 docs/
 deploy/
 installer/
