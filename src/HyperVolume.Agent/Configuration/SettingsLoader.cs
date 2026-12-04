@@ -62,6 +62,8 @@ public static class SettingsLoader
 
     public static SettingsLoadResult FromJson(string path, byte[] json)
     {
+        // A UTF-8 byte order mark (Notepad) is accepted, as for cluster.json.
+        json = ClusterSettingsLoader.WithoutBom(json).ToArray();
         IConfigurationRoot configuration;
         try
         {
@@ -97,9 +99,10 @@ public static class SettingsLoader
         JsonObject? root;
         try
         {
-            root = JsonNode.Parse(json, documentOptions: ReadOptions) as JsonObject;
+            root = JsonNode.Parse(ClusterSettingsLoader.WithoutBom(json).Span, documentOptions: ReadOptions) as JsonObject;
+            _ = root?.Count; // a repeated key throws here (lazy dictionary), not in the loop below
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
             return LocalClusterSections.None;
         }

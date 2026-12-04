@@ -25,7 +25,7 @@ if (args is [var command, ..])
     {
         var settingsPath = SettingsPaths.SettingsFile;
         var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
-        await using var log = LoggingSetup.CreateLogger(logging, writeToConsole: false);
+        await using var log = LoggingSetup.CreateCommandLogger(logging);
         return StorageCommand.Run(args[1..], settingsPath, Environment.MachineName, TimeProvider.System, log, Console.Out, Console.Error);
     }
 
@@ -33,13 +33,33 @@ if (args is [var command, ..])
     {
         var settingsPath = SettingsPaths.SettingsFile;
         var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
-        await using var log = LoggingSetup.CreateLogger(logging, writeToConsole: false);
+        await using var log = LoggingSetup.CreateCommandLogger(logging);
         return AuthCommand.Run(args[1..], new AuthCommandContext(
             settingsPath,
             Environment.MachineName,
             TimeProvider.System,
             () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
             new RestrictedPoolFolderCreator(),
+            new WindowsPoolKeyAclVerifier(),
+            log,
+            Console.Out,
+            Console.Error,
+            WindowsIdentity.GetCurrent().Name));
+    }
+
+    if (string.Equals(command, PoolCommand.Name, StringComparison.OrdinalIgnoreCase))
+    {
+        // Changes are audited in the agent log; Hyper-V is only queried (disk sizes, a VM's Notes).
+        var settingsPath = SettingsPaths.SettingsFile;
+        var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
+        await using var log = LoggingSetup.CreateCommandLogger(logging);
+        var hyperV = new CimHyperVHost(NullLogger<CimHyperVHost>.Instance, new ScsiControllerResolver(NullLogger<ScsiControllerResolver>.Instance));
+        return await PoolCommand.RunAsync(args[1..], new PoolCommandContext(
+            settingsPath,
+            Environment.MachineName,
+            TimeProvider.System,
+            () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
+            hyperV,
             new WindowsPoolKeyAclVerifier(),
             log,
             Console.Out,

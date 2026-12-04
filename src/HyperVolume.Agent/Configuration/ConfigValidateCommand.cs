@@ -101,12 +101,16 @@ public static class ConfigValidateCommand
         }
     }
 
-    /// <summary>A local agent.json: has <c>Agent</c> or <c>Logging</c> and no <c>schemaVersion</c>. Anything else is checked as cluster.json.</summary>
-    private static bool IsBootstrapFile(byte[] content)
+    /// <summary>
+    /// A local agent.json: has <c>Agent</c> or <c>Logging</c> and no <c>schemaVersion</c>. Anything else (including
+    /// content that isn't a JSON object, or repeats a top-level key) is checked as cluster.json, whose rules report it.
+    /// A UTF-8 byte order mark is skipped, as both loaders do.
+    /// </summary>
+    internal static bool IsBootstrapFile(byte[] content)
     {
         try
         {
-            if (JsonNode.Parse(content, documentOptions: SettingsLoader.ReadOptions) is not JsonObject root)
+            if (JsonNode.Parse(ClusterSettingsLoader.WithoutBom(content).Span, documentOptions: SettingsLoader.ReadOptions) is not JsonObject root)
             {
                 return false;
             }
@@ -115,8 +119,9 @@ public static class ConfigValidateCommand
             bool Has(string name) => keys.Any(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
             return !Has(ClusterSettings.SchemaVersionKey) && (Has(AgentOptions.SectionName) || Has(LoggingOptions.SectionName));
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
+            // ArgumentException: a repeated top-level key (JsonObject builds its dictionary lazily).
             return false;
         }
     }

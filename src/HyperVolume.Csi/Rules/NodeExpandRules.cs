@@ -126,6 +126,6 @@ public static class NodeExpandRules
 
     /// <summary>The message for a quota or space refusal: what happened and what to do (the PVC stays FileSystemResizePending).</summary>
     public static string QuotaHint(string agentMessage, long targetBytes) =>
-        $"{agentMessage} (growing to {targetBytes} bytes isn't allowed by the pool's quota or the storage's free space; "
-        + "the PVC stays FileSystemResizePending and kubelet retries: raise the quota or free space, see the runbook's 'Expansion')";
+        $"{agentMessage} (growing to {targetBytes} bytes isn't allowed by the pool's quota or per-volume cap, or the storage's free space; "
+        + "the PVC stays FileSystemResizePending and kubelet retries: raise the limit or free space, see the runbook's 'Expansion')";
 }

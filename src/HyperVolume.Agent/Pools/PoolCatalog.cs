@@ -30,7 +30,7 @@ public sealed class PoolCatalog(IOptionsMonitor<PoolsOptions> poolsOptions, IOpt
             {
                 if (PoolNames.Normalise(entry?.Name).Value is ValidPoolName valid && Overrides.All(o => o.Pool.Name != valid.Name))
                 {
-                    Overrides.Add(new Override(new PoolInfo(valid.Name, IsDefault: false, entry!.QuotaGB), new VmNamePatterns(entry.VmNamePatterns ?? [])));
+                    Overrides.Add(new Override(PoolInfo.Override(valid.Name, entry!), new VmNamePatterns(entry!.VmNamePatterns ?? [])));
                 }
             }
         }
@@ -45,6 +45,19 @@ public sealed class PoolCatalog(IOptionsMonitor<PoolsOptions> poolsOptions, IOpt
     }
 
     private volatile Snapshot? _snapshot;
+
+    /// <summary>A catalog over fixed settings (a cluster.json read by a command), not the agent's live options.</summary>
+    public static PoolCatalog For(PoolsOptions pools, ReconcilerOptions reconciler) =>
+        new(new FixedOptions<PoolsOptions>(pools), new FixedOptions<ReconcilerOptions>(reconciler));
+
+    private sealed class FixedOptions<T>(T value) : IOptionsMonitor<T>
+    {
+        public T CurrentValue => value;
+
+        public T Get(string? name) => value;
+
+        public IDisposable? OnChange(Action<T, string?> listener) => null;
+    }
 
     private Snapshot Current
     {
@@ -72,17 +85,54 @@ public sealed class PoolCatalog(IOptionsMonitor<PoolsOptions> poolsOptions, IOpt
         get
         {
             var s = Current;
-            return (s.Options.Default.Enabled ? [PoolInfo.Default(s.Options.Default.QuotaGB)] : Array.Empty<PoolInfo>()).Concat(s.Overrides.Select(o => o.Pool));
+            return (s.Options.Default.Enabled ? [PoolInfo.DefaultFrom(s.Options.Default)] : Array.Empty<PoolInfo>()).Concat(s.Overrides.Select(o => o.Pool));
         }
     }
 
-    /// <summary>Quota and default flag for a pool folder found on disk; implicit pools have no quota.</summary>
+    /// <summary>Limits and default flag for a pool folder found on disk; implicit pools have no limits.</summary>
     public PoolInfo Describe(string poolFolder)
     {
         var s = Current;
         return poolFolder == PoolNames.DefaultFolder
-            ? PoolInfo.Default(s.Options.Default.QuotaGB)
+            ? PoolInfo.DefaultFrom(s.Options.Default)
             : s.Overrides.FirstOrDefault(o => o.Pool.Name == poolFolder)?.Pool ?? new PoolInfo(poolFolder, IsDefault: false, QuotaGB: null);
+    }
+
+    /// <summary>The applied <c>Pools</c> settings (for <see cref="LivePoolSettings"/>).</summary>
+    public PoolsOptions Options => Current.Options;
+
+    /// <summary>
+    /// The pool as <paramref name="options"/> configure it: the default pool while <c>Pools:Default:Enabled</c>, or the
+    /// first override that normalises to <paramref name="poolFolder"/>. Null when neither (an implicit pool, or one
+    /// that was removed or disabled).
+    /// </summary>
+    public static PoolInfo? DescribeConfigured(PoolsOptions options, string poolFolder)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (poolFolder == PoolNames.DefaultFolder)
+        {
+            return options.Default.Enabled ? PoolInfo.DefaultFrom(options.Default) : null;
+        }
+
+        var entry = options.EffectiveOverrides.FirstOrDefault(o => o is not null && PoolNames.Normalise(o.Name).Value is ValidPoolName valid && valid.Name == poolFolder);
+        return entry is null ? null : PoolInfo.Override(poolFolder, entry);
+    }
+
+    /// <summary>
+    /// <see cref="Describe(string)"/> against <paramref name="options"/> instead of the applied settings (a cluster.json
+    /// just read, already validated): the default pool's section, the first override that normalises to
+    /// <paramref name="poolFolder"/>, else an implicit pool with no limits.
+    /// </summary>
+    public static PoolInfo Describe(PoolsOptions options, string poolFolder)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (poolFolder == PoolNames.DefaultFolder)
+        {
+            return PoolInfo.DefaultFrom(options.Default);
+        }
+
+        var entry = options.EffectiveOverrides.FirstOrDefault(o => o is not null && PoolNames.Normalise(o.Name).Value is ValidPoolName valid && valid.Name == poolFolder);
+        return entry is null ? new PoolInfo(poolFolder, IsDefault: false, QuotaGB: null) : PoolInfo.Override(poolFolder, entry);
     }
 
     /// <summary>Longest pool folder name that can occur, for the path-length check.</summary>
@@ -119,7 +169,7 @@ public sealed class PoolCatalog(IOptionsMonitor<PoolsOptions> poolsOptions, IOpt
 
         if (s.Options.Default.Enabled)
         {
-            return new PoolAssigned(PoolInfo.Default(s.Options.Default.QuotaGB), PoolSource.Default);
+            return new PoolAssigned(PoolInfo.DefaultFrom(s.Options.Default), PoolSource.Default);
         }
 
         return new PoolRefused(PoolRefusalReason.NoPool,

@@ -45,7 +45,8 @@ public sealed class AuthTestFixture : IDisposable
         var sizes = new VirtualDiskSizeCache(hyperV);
         var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), sizes);
         var handshake = new HandshakeHandler(RootState, Reads, Folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
-        var volumes = new VolumeRequestHandler(RootState, Reads, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(QuotaLockLog), new VmLocks(),
+        var volumes = new VolumeRequestHandler(RootState, Reads, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(QuotaLockLog),
+            new LivePoolSettings(TestPools.Catalog(new PoolsOptions(), new ReconcilerOptions()), TestCluster.Configured, new ListLogger<LivePoolSettings>()), new VmLocks(),
             capacity, Opt.Of(new CapacityOptions()), TestCluster.Configured, Clock, VolumesLog);
         var pools = new PoolRequestHandler(new CallerPools(Reads, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), hyperV, Clock, PoolsLog);
         Dispatcher = new RequestDispatcher(Authoriser, handshake, volumes, pools, new ProtocolErrorLog(Clock), DispatcherLog);

@@ -661,6 +661,13 @@ public static class TestKeys
     /// <summary>The key in the pool's key file <c>_keys\&lt;pool folder&gt;.json</c> (which must exist and be valid).</summary>
     public static string KeyIn(string poolPath) =>
         Assert.IsType<PoolKeyFound>(PoolKeyFiles.Read(poolPath).Value).Key.AuthKey;
+
+    /// <summary>Creates the pool's key file (and <c>_keys</c>) as <c>auth init</c> would.</summary>
+    public static void Write(string poolPath)
+    {
+        Directory.CreateDirectory(PoolKeyFiles.KeysFolderFor(poolPath));
+        Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UtcNow).Value);
+    }
 }
 
 public static class TestCallers

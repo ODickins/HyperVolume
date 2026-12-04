@@ -430,7 +430,7 @@ Create the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume
        PowerShell: $k = Read-Host 'authKey' -MaskInput; New-Item authKey -ItemType File -Force | Out-Null; icacls authKey /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null; Set-Content authKey $k -NoNewline; Remove-Variable k
   2. kubectl create secret generic hypervolume-auth -n &lt;namespace&gt; --from-file=authKey=./authKey
   3. Delete the file: rm authKey (PowerShell: Remove-Item authKey)</code></pre>
-    <p>The key on screen is a secret: don't paste it into tickets or chat, and clear the terminal afterwards. Every use of <code>show-key</code> is recorded in the agent log (pool, host and user, never the key).</p>
+    <p>The key on screen is a secret: don't paste it into tickets or chat, and clear the terminal afterwards. Every use of <code>show-key</code> is recorded in the audit log, <code>audit-YYYYMMDD.log</code> beside the agent log (pool, host and user, never the key).</p>
     <p>If the key file's permissions let anyone other than SYSTEM and Administrators change or own it, the agent doesn't trust the key and refuses the pool's requests, so <code>show-key</code> refuses to print it and explains how to fix the permissions and rotate. <code>--force</code> prints it anyway.</p>
 
     <h3>auth list: every pool and its key's state</h3>

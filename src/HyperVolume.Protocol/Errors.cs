@@ -42,7 +42,10 @@ public enum ErrorCode
     [JsonStringEnumMemberName("volumeInUse")]
     VolumeInUse,
 
-    /// <summary>The pool's quota doesn't allow this size.</summary>
+    /// <summary>
+    /// The pool's limits don't allow it: its quota (sum of virtual sizes), its per-volume cap (<c>MaxVolumeGB</c>) or its
+    /// volume count (<c>MaxVolumes</c>). The message says which.
+    /// </summary>
     [JsonStringEnumMemberName("quotaExceeded")]
     QuotaExceeded,
 
@@ -117,6 +120,14 @@ public enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("storageIdMismatch")]
     StorageIdMismatch,
+
+    /// <summary>
+    /// <c>createVolume</c> / <c>resizeVolume</c>: an administrator has suspended the caller's pool (<c>Suspended</c> in
+    /// cluster.json, <c>pool set --suspend</c>), so no volume may be created or grown in it. Attach, detach, delete, get
+    /// and list still work. Retry: refused until the pool is resumed.
+    /// </summary>
+    [JsonStringEnumMemberName("poolSuspended")]
+    PoolSuspended,
 }
 
 /// <summary>A message that could not be decoded or processed.</summary>

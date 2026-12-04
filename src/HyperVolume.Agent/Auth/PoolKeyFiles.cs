@@ -60,6 +60,12 @@ public sealed record PoolKeyFolderUnavailable(string Reason);
 
 public union PoolKeyResult(PoolKeyFound, PoolKeyMissing, PoolKeyUnreadable, PoolKeyBusy, PoolKeyWriteFailed, PoolKeyUntrusted, PoolKeyFolderUnavailable);
 
+/// <summary><see cref="PoolKeyFiles.Delete"/> ran: whether a key file was there, and how many leftover temp files went with it.</summary>
+public sealed record PoolKeyDeleted(bool Existed, int TempsRemoved);
+
+/// <summary><see cref="PoolKeyFiles.Delete"/>: done, the key lock busy, or the file couldn't be deleted (it is unchanged).</summary>
+public union PoolKeyDeleteResult(PoolKeyDeleted, PoolKeyBusy, PoolKeyWriteFailed);
+
 /// <summary>
 /// Rotation refused: the previous key is still accepted until <see cref="PreviousExpiresUtc"/>. Rotating again would
 /// drop it at once (nodes still on it would be refused); pass <c>force</c> to do it anyway.
@@ -602,6 +608,70 @@ public static class PoolKeyFiles
 
                 Backoff(attempt);
             }
+        }
+    }
+
+    /// <summary>
+    /// <c>pool remove --delete-key</c>: deletes the pool's key file and every <c>_keys\&lt;pool folder&gt;.json.*.tmp</c>
+    /// (each holds key material), under the pool's <c>.lock</c> like create and rotate, so it never races one. Under the
+    /// lock nobody else writes a temp file for this pool, so every temp goes, whatever its age. The <c>.lock</c> file
+    /// itself stays (never deleted, see <see cref="TryLock"/>), and it marks the pool as "in use", so the agent won't
+    /// silently create a new key if the pool is used again: <c>auth init</c> does. With neither a key file nor a temp
+    /// there is nothing to delete and the lock isn't taken, so no <c>.lock</c> is created for a pool that never had a
+    /// key. Temps without a key file are still swept under the lock: they hold key material, and only a create or
+    /// rotate (which made the <c>.lock</c>) leaves them.
+    /// </summary>
+    public static PoolKeyDeleteResult Delete(string poolPath)
+    {
+        if (!File.Exists(PathFor(poolPath)) && !HasTemps(poolPath))
+        {
+            return new PoolKeyDeleted(Existed: false, TempsRemoved: 0);
+        }
+
+        switch (TryLock(poolPath, out var keyLock)?.Value)
+        {
+            case null:
+                break;
+            case PoolKeyMissing:
+                return new PoolKeyDeleted(Existed: false, TempsRemoved: 0);
+            case PoolKeyBusy busy:
+                return busy;
+            default:
+                return new PoolKeyWriteFailed($"'{LockPathFor(poolPath)}' can't be taken");
+        }
+
+        using (keyLock)
+        {
+            try
+            {
+                var temps = 0;
+                foreach (var temp in Directory.EnumerateFiles(KeysFolderFor(poolPath), TempPatternFor(poolPath)).ToList())
+                {
+                    File.Delete(temp);
+                    temps++;
+                }
+
+                var path = PathFor(poolPath);
+                var existed = File.Exists(path);
+                File.Delete(path);
+                return new PoolKeyDeleted(existed, temps);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new PoolKeyWriteFailed($"cannot delete the key of '{PoolFolderOf(poolPath)}': {ex.Message}");
+            }
+        }
+    }
+
+    private static bool HasTemps(string poolPath)
+    {
+        try
+        {
+            return Directory.Exists(KeysFolderFor(poolPath)) && Directory.EnumerateFiles(KeysFolderFor(poolPath), TempPatternFor(poolPath)).Any();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true; // can't tell: take the lock and try, the delete reports a real problem
         }
     }
 

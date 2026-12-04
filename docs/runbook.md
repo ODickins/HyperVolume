@@ -51,7 +51,9 @@ Get-Service HyperVolumeAgent        # Running
 ```
 
 Pools: one pool per Kubernetes cluster (README "Configuration", `cluster.json`). The default pool is used unless the
-cluster's VMs are matched by a pool override; `Reconciler.AllowedVmNamePatterns` must include the node VMs.
+cluster's VMs are matched by a pool override; `Reconciler.AllowedVmNamePatterns` must include the node VMs. Manage pools
+with `& $agent pool list|add|set|add-pattern|…` rather than editing the file (`& $agent pool --help`), and check where a
+node VM lands with `& $agent pool resolve --vm <name>`.
 
 ### Step 2: the pool key into a Secret
 On **one** host (the key lives on the CSV in `<VhdRoot>\_keys\<pool>.json`, `_keys\_default.json` for the default pool, so
@@ -146,7 +148,7 @@ The driver log (JSON lines) should show, in order: `starting in Node mode`, `Sta
 | `Startup self-check` Error: kubelet dir not shared / no `pods/` | wrong kubelet root directory, or no Bidirectional propagation | chart: `kubeletDir`; plain YAML: deploy README, "Other kubelet root directories" |
 | `Can't connect to the agent at vsock:2:54810` | agent not running on this VM's host, or vsock blocked from the pod network namespace | `Get-Service HyperVolumeAgent` on the host; then the `hostNetwork` note in the deploy README (chart: `node.hostNetwork=true`) |
 | `invalidKey` / `missingKey` | Secret missing, wrong or from another pool | redo step 2 (`--pool` must match the VMs' pool) |
-| `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `cluster.json`; the agent log names the VM and reason |
+| `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `pool resolve --vm <name>` on the host says why; `cluster.json` (`pool` commands); the agent log names the VM and reason |
 | provisioner container restarting, log `Failed to get node info` | agent not ready within 60 s of start (e.g. a brand-new VM the agent hasn't inventoried yet) | wait; it settles once the agent's inventory includes the VM |
 | `checkpointsEnabled` / `hasCheckpoints` warnings (and a `CheckpointWarning` Node event) | node VM can take checkpoints | `Set-VM -CheckpointType Disabled`; remove existing checkpoints (README "Backups and checkpoints") |
 | node pod 3/4 Ready: the driver container isn't Ready | `/readyz` failing: agent not ready, self-check failed, or storage ID changed | read the reasons (`readyz` above, or the driver log); §8 |
@@ -235,7 +237,8 @@ rm -f ./authKey
 ```
 
 No restart: kubelet refreshes the mounted Secret (up to its sync period, about a minute) and the driver re-reads the
-file per request. In the agent log (`C:\ProgramData\HyperVolume\logs\agent-*.log`) watch for
+file per request. (The `auth` and `pool` commands themselves are recorded in `audit-*.log` in the same folder.) In the
+agent log (`C:\ProgramData\HyperVolume\logs\agent-*.log`) watch for
 `VM <name> (<id>) in pool <pool> authenticated with the pool's previous key`: once no VM logs it, every node has the
 new key. A second rotation is refused while the previous key is still in its grace period.
 
@@ -321,7 +324,8 @@ A volume that isn't staged anywhere grows when a pod next uses it (kubelet calls
 
 | Pod event / PVC condition | Cause | Fix |
 |---|---|---|
-| `OutOfRange`: `agent: quotaExceeded: …` or `insufficientSpace` — *"the PVC stays FileSystemResizePending and kubelet retries"* | the pool's quota or the CSV's free space (beyond the reserve) doesn't allow the increase | raise the pool's quota or free space on the CSV; kubelet retries by itself. The PV already shows the new size (trivial mode) and a PVC can't be lowered, so fix the space |
+| `OutOfRange`: `agent: quotaExceeded: …` or `insufficientSpace` — *"the PVC stays FileSystemResizePending and kubelet retries"* | the pool's quota or per-volume cap (`MaxVolumeGB`; the message says which), or the CSV's free space (beyond the reserve), doesn't allow the increase | raise the limit (`pool set <name> --quota <GB>` / `--max-volume <GB>`, see `pool list`) or free space on the CSV; kubelet retries by itself. The PV already shows the new size (trivial mode) and a PVC can't be lowered, so fix the space |
+| `FailedPrecondition`: `agent: poolSuspended` | an administrator suspended the pool (`pool list` shows SUSPENDED) | `pool set <name> --resume` (omit the name for the default pool) when the maintenance is over; kubelet retries |
 | `FailedPrecondition`: `agent: inCheckpointChain` | a checkpoint chains the disk | merge or delete the checkpoint (README "Backups and checkpoints") |
 | `Aborted`: *"… still shows N bytes … after a capacity rescan"* | the guest didn't see the grown disk yet | retried automatically; if it persists, `echo 1 > /sys/class/block/sdX/device/rescan` on the node and check `dmesg` |
 | `FailedPrecondition`: *"every mount of the volume is read-only"* | the filesystem was remounted read-only after errors | check the node's kernel log; the volume needs repair (its health shows `FilesystemReadOnly`) |

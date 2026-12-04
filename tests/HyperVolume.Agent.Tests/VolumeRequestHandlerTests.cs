@@ -60,7 +60,8 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
     /// <summary>An agent: its own in-process locks; shares the CSV folder, Hyper-V, inventory and disk space.</summary>
     private VolumeRequestHandler NewHandler(VolumeLocks volumeLocks, PoolQuotaLock quotaLock, Func<string, VolumeFileStat>? stat = null,
         ListLogger<VolumeRequestHandler>? log = null) => new(
-        _rootState, _inventory, _poolFolders, _hyperV, _leases, volumeLocks, new PoolLocks(), quotaLock, new VmLocks(),
+        _rootState, _inventory, _poolFolders, _hyperV, _leases, volumeLocks, new PoolLocks(), quotaLock,
+        new LivePoolSettings(TestPools.Catalog(_pools, _options), _clusterConfig, new ListLogger<LivePoolSettings>()), new VmLocks(),
         NewCapacity(), Opt.Of(_capacity), _clusterConfig, _time, log ?? new ListLogger<VolumeRequestHandler>())
     {
         StatFile = stat ?? VolumeFiles.Stat,

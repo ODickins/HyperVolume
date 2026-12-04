@@ -55,6 +55,9 @@ public enum FailureClass
     /// <summary><c>inCheckpointChain</c>, <c>vmHasCheckpoints</c>.</summary>
     Checkpoints,
 
+    /// <summary><c>poolSuspended</c>: an administrator stopped creates and expansions in the pool.</summary>
+    PoolSuspended,
+
     /// <summary><c>unauthorized</c> (<c>missingKey</c>, <c>invalidKey</c>).</summary>
     Unauthorized,
 
@@ -102,6 +105,7 @@ public static class ErrorMapping
         [FailureClass.NoFreeSlot] =      [Internal,     Internal,     Internal,     Exhausted, Internal,      Internal,     Internal],
         [FailureClass.StorageIdMismatch] = [Precondition, Precondition, Precondition, Aborted, Aborted,       Precondition, Internal],
         [FailureClass.Checkpoints] =     [Internal,     Precondition, Internal,     Aborted,   Precondition,  Precondition, Internal],
+        [FailureClass.PoolSuspended] =   [Precondition, Internal,     Internal,     Aborted,   Internal,      Precondition, Internal],
         [FailureClass.Unauthorized] =    [Unauthenticated, Unauthenticated, Unauthenticated, Aborted, Unauthenticated, Unauthenticated, Unauthenticated],
         [FailureClass.PoolRefused] =     [Precondition, Precondition, Precondition, Aborted,   Precondition,  Precondition, Precondition],
         [FailureClass.Other] =           [Internal,     Internal,     Internal,     Aborted,   Internal,      Internal,     Internal],
@@ -141,6 +145,7 @@ public static class ErrorMapping
         ErrorCode.NoFreeSlot => FailureClass.NoFreeSlot,
         ErrorCode.StorageIdMismatch => FailureClass.StorageIdMismatch,
         ErrorCode.InCheckpointChain or ErrorCode.VmHasCheckpoints => FailureClass.Checkpoints,
+        ErrorCode.PoolSuspended => FailureClass.PoolSuspended,
         ErrorCode.PoolRefused => FailureClass.PoolRefused,
         _ => FailureClass.Other,
     };

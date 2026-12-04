@@ -44,7 +44,8 @@ public sealed class CheckpointTests : IDisposable
         var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(capacityOptions), new VirtualDiskSizeCache(_hyperV));
         _handler = new VolumeRequestHandler(
             _rootState, _inventory, _poolFolders, _hyperV, _leases, _volumeLocks, new PoolLocks(),
-            new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), new VmLocks(), capacity, Opt.Of(capacityOptions), TestCluster.Configured, _time,
+            new PoolQuotaLock(new ListLogger<PoolQuotaLock>()),
+            new LivePoolSettings(TestPools.Catalog(new PoolsOptions(), _options), TestCluster.Configured, new ListLogger<LivePoolSettings>()), new VmLocks(), capacity, Opt.Of(capacityOptions), TestCluster.Configured, _time,
             new ListLogger<VolumeRequestHandler>());
         _poolHandler = new PoolRequestHandler(
             new CallerPools(_inventory, _rootState, _poolFolders), capacity, _leases, new VirtualDiskSizeCache(_hyperV),

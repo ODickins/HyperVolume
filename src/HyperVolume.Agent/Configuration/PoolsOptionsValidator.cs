@@ -12,6 +12,13 @@ public sealed class PoolsOptionsValidator : IValidateOptions<PoolsOptions>
 {
     public const long MaxQuotaGB = 1024L * 1024L; // 1 PiB
 
+    /// <summary>The largest VHDX, 64 TiB, in GiB.</summary>
+    public const long MaxVolumeGBLimit = 64L * 1024L;
+
+    public const int MaxVolumesLimit = 1_000_000;
+
+    public const int MaxDescriptionLength = 200;
+
     public ValidateOptionsResult Validate(string? name, PoolsOptions options)
     {
         var errors = Validate(options);
@@ -22,7 +29,11 @@ public sealed class PoolsOptionsValidator : IValidateOptions<PoolsOptions>
     {
         ArgumentNullException.ThrowIfNull(options);
         var errors = new List<string>();
-        ValidateQuota("Pools:Default:QuotaGB", options.Default?.QuotaGB, errors);
+        if (options.Default is { } defaultPool)
+        {
+            ValidateQuota("Pools:Default:QuotaGB", defaultPool.QuotaGB, errors);
+            ValidateLimits("Pools:Default", defaultPool.MaxVolumeGB, defaultPool.MaxVolumes, defaultPool.Description, errors);
+        }
 
         var valid = new List<(int Index, string Original, string Normalised)>();
         var overrides = options.EffectiveOverrides;
@@ -48,6 +59,7 @@ public sealed class PoolsOptionsValidator : IValidateOptions<PoolsOptions>
             }
 
             ValidateQuota($"{key}:QuotaGB", entry.QuotaGB, errors);
+            ValidateLimits(key, entry.MaxVolumeGB, entry.MaxVolumes, entry.Description, errors);
             if (entry.VmNamePatterns?.Any(string.IsNullOrWhiteSpace) == true)
             {
                 errors.Add($"{key}:VmNamePatterns must not contain empty patterns.");
@@ -69,6 +81,24 @@ public sealed class PoolsOptionsValidator : IValidateOptions<PoolsOptions>
         if (quotaGB is < 1 or > MaxQuotaGB)
         {
             errors.Add($"{key} must be null (unlimited) or between 1 and {MaxQuotaGB} (got {quotaGB}).");
+        }
+    }
+
+    private static void ValidateLimits(string key, long? maxVolumeGB, int? maxVolumes, string? description, List<string> errors)
+    {
+        if (maxVolumeGB is < 1 or > MaxVolumeGBLimit)
+        {
+            errors.Add($"{key}:MaxVolumeGB must be null (no cap) or between 1 and {MaxVolumeGBLimit} (got {maxVolumeGB}).");
+        }
+
+        if (maxVolumes is < 1 or > MaxVolumesLimit)
+        {
+            errors.Add($"{key}:MaxVolumes must be null (no limit) or between 1 and {MaxVolumesLimit} (got {maxVolumes}).");
+        }
+
+        if (description is not null && (description.Length > MaxDescriptionLength || description.Any(char.IsControl)))
+        {
+            errors.Add($"{key}:Description must be at most {MaxDescriptionLength} characters with no control characters (got {description.Length}).");
         }
     }
 }

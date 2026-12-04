@@ -19,7 +19,8 @@ public sealed record CsvSpace(long TotalBytes, long FreeBytes, long ReserveBytes
 public union CsvSpaceResult(CsvSpace, DiskSpaceUnavailable);
 
 /// <summary>Live usage of a pool folder: every valid <c>&lt;name&gt;.vhdx</c> in it right now.</summary>
-public sealed record PoolUsageNow(int VolumeCount, long VirtualBytes, long FileBytes);
+/// <param name="LargestVirtualBytes">The largest volume's virtual size (0 with no volumes).</param>
+public sealed record PoolUsageNow(int VolumeCount, long VirtualBytes, long FileBytes, long LargestVirtualBytes = 0);
 
 public sealed record PoolUsageUnknown(string Reason);
 
@@ -48,14 +49,20 @@ public sealed class PoolCapacity(IDiskSpaceProbe diskSpace, IOptionsMonitor<Capa
     };
 
     /// <summary>Sums the pool folder now (sizes cached by path + last write), so it sees what other hosts just created.</summary>
-    public async Task<PoolUsageResult> MeasureUsageAsync(string poolPath, CancellationToken cancellationToken)
+    public Task<PoolUsageResult> MeasureUsageAsync(string poolPath, CancellationToken cancellationToken) =>
+        MeasureUsageAsync(poolPath, sizes, cancellationToken);
+
+    /// <summary><see cref="MeasureUsageAsync(string, CancellationToken)"/> with the given size cache (the <c>pool</c> commands).</summary>
+    public static async Task<PoolUsageResult> MeasureUsageAsync(string poolPath, VirtualDiskSizeCache sizes, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(sizes);
         int count = 0;
         long virtualBytes = 0;
         long fileBytes = 0;
+        long largest = 0;
         foreach (var file in new DirectoryInfo(poolPath).EnumerateFiles("*" + VolumeFiles.DiskExtension))
         {
-            if (VolumeFiles.IsReservedFile(file.Name) || VolumeFiles.Parse(file.Name) is not { Kind: VolumeFileKind.Disk, Name: not null })
+            if (!IsVolume(file))
             {
                 continue;
             }
@@ -66,13 +73,37 @@ public sealed class PoolCapacity(IDiskSpaceProbe diskSpace, IOptionsMonitor<Capa
                     count++;
                     virtualBytes += size.VirtualSizeBytes;
                     fileBytes += file.Length;
+                    largest = Math.Max(largest, size.VirtualSizeBytes);
                     break;
                 case HyperVError error:
                     return new PoolUsageUnknown($"{file.Name}: {error.Message}");
             }
         }
 
-        return new PoolUsageNow(count, virtualBytes, fileBytes);
+        return new PoolUsageNow(count, virtualBytes, fileBytes, largest);
+    }
+
+    /// <summary>
+    /// How many volumes (valid <c>&lt;name&gt;.vhdx</c> files) the pool folder holds now, for <c>MaxVolumes</c>; no sizes
+    /// are read. Null when the folder can't be listed.
+    /// </summary>
+    public static int? CountVolumes(string poolPath)
+    {
+        try
+        {
+            return new DirectoryInfo(poolPath).EnumerateFiles("*" + VolumeFiles.DiskExtension).Count(IsVolume);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A file the usage sum and the volume count include: a valid <c>&lt;name&gt;.vhdx</c>, not a reserved file.</summary>
+    public static bool IsVolume(FileInfo file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return !VolumeFiles.IsReservedFile(file.Name) && VolumeFiles.Parse(file.Name) is { Kind: VolumeFileKind.Disk, Name: not null };
     }
 
     public static long ReserveFor(long totalBytes, int reservePercent) => (long)(totalBytes * (reservePercent / 100m));

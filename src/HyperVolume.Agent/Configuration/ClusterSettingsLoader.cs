@@ -61,17 +61,25 @@ public static class ClusterSettingsLoader
 
     public static ClusterSettingsLoadResult FromJson(string path, byte[] content)
     {
+        // The hash is of the file's bytes as they are; parsing skips a UTF-8 byte order mark (Notepad writes one).
         var hash = HashOf(content);
+        var json = WithoutBom(content);
         JsonObject root;
         try
         {
-            root = JsonNode.Parse(content, documentOptions: SettingsLoader.ReadOptions) as JsonObject
+            root = JsonNode.Parse(json.Span, documentOptions: SettingsLoader.ReadOptions) as JsonObject
                 ?? throw new JsonException("the root must be a JSON object");
+            RequireUniqueKeys(root);
         }
         catch (JsonException ex)
         {
             // Includes an empty or truncated file (an editor mid-save): rejected, and retried on the next poll.
             return new ClusterSettingsInvalid(path, hash, [$"The file is not valid JSON: {ex.Message}"]);
+        }
+        catch (ArgumentException ex)
+        {
+            // JsonObject builds its dictionary lazily and throws on a repeated property name.
+            return new ClusterSettingsInvalid(path, hash, [$"The file repeats a property name (each key may appear once per object): {ex.Message}"]);
         }
 
         var errors = new List<string>();
@@ -80,7 +88,7 @@ public static class ClusterSettingsLoader
         IConfigurationRoot configuration;
         try
         {
-            using var stream = new MemoryStream(content);
+            using var stream = new MemoryStream(json.ToArray());
             configuration = new ConfigurationBuilder().AddJsonStream(stream).Build();
         }
         catch (Exception ex) when (ex is InvalidDataException or FormatException or JsonException)
@@ -138,6 +146,35 @@ public static class ClusterSettingsLoader
             && configuration.AsEnumerable().Any(pair => string.Equals(pair.Key, patternsKey, StringComparison.OrdinalIgnoreCase)))
         {
             reconciler.AllowedVmNamePatterns = [];
+        }
+    }
+
+    /// <summary>The UTF-8 content without a leading byte order mark (cluster.json saved by Notepad has one).</summary>
+    public static ReadOnlyMemory<byte> WithoutBom(byte[] content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        return content.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]) ? content.AsMemory(3) : content;
+    }
+
+    /// <summary>Materialises every object, so a repeated property name anywhere throws here (ArgumentException).</summary>
+    private static void RequireUniqueKeys(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var (_, value) in obj)
+                {
+                    RequireUniqueKeys(value);
+                }
+
+                break;
+            case JsonArray array:
+                foreach (var item in array)
+                {
+                    RequireUniqueKeys(item);
+                }
+
+                break;
         }
     }
 

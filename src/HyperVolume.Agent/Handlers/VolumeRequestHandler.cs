@@ -27,6 +27,7 @@ public sealed class VolumeRequestHandler(
     VolumeLocks volumeLocks,
     PoolLocks poolLocks,
     PoolQuotaLock poolQuotaLock,
+    LivePoolSettings livePools,
     VmLocks vmLocks,
     PoolCapacity capacity,
     IOptionsMonitor<CapacityOptions> capacityOptions,
@@ -42,7 +43,7 @@ public sealed class VolumeRequestHandler(
     /// <summary>VHDX maximum (64 TiB).</summary>
     public const long MaxSizeBytes = 64L * 1024 * 1024 * BytesPerMiB;
 
-    private sealed record Target(Guid VmId, PoolInfo Pool, string PoolPath, VolumeKey Key, string DiskPath);
+    private sealed record Target(Guid VmId, PoolInfo Pool, PoolSource Source, string PoolPath, VolumeKey Key, string DiskPath);
 
     private union Resolved(Target, ErrorResponse);
 
@@ -110,9 +111,9 @@ public sealed class VolumeRequestHandler(
             }
         }
 
-        if (await CheckSpaceAsync(target, size, cancellationToken).ConfigureAwait(false) is { } quotaError)
+        if (await CheckLimitsAsync(target, size, size, isCreate: true, cancellationToken).ConfigureAwait(false) is { } limitError)
         {
-            return quotaError;
+            return limitError;
         }
 
         switch ((await hyperV.CreateVirtualDiskAsync(target.DiskPath, size, cancellationToken).ConfigureAwait(false)).Value)
@@ -374,9 +375,9 @@ public sealed class VolumeRequestHandler(
         }
 
         using var quotaHandle = quotaLock.Value as IDisposable;
-        if (await CheckSpaceAsync(target, size - current.VirtualSizeBytes, cancellationToken).ConfigureAwait(false) is { } quotaError)
+        if (await CheckLimitsAsync(target, size - current.VirtualSizeBytes, size, isCreate: false, cancellationToken).ConfigureAwait(false) is { } limitError)
         {
-            return quotaError;
+            return limitError;
         }
 
         switch ((await hyperV.ResizeVirtualDiskAsync(target.DiskPath, size, cancellationToken).ConfigureAwait(false)).Value)
@@ -511,7 +512,7 @@ public sealed class VolumeRequestHandler(
 
         return _callerPools.Resolve(caller, expectedStorageId).Value switch
         {
-            CallerPool cp => new Target(cp.VmId, cp.Pool, cp.PoolPath, new VolumeKey(cp.Pool.Name, name!),
+            CallerPool cp => new Target(cp.VmId, cp.Pool, cp.Source, cp.PoolPath, new VolumeKey(cp.Pool.Name, name!),
                 Path.Combine(cp.PoolPath, VolumeFiles.DiskFileName(name!))),
             ErrorResponse error => error,
             _ => Error(ErrorCode.InternalError, "Unexpected request state."),
@@ -531,10 +532,62 @@ public sealed class VolumeRequestHandler(
         };
 
     /// <summary>
+    /// The pool's limits, read fresh from cluster.json (<see cref="LivePoolSettings"/>: a <c>pool set</c> made under this
+    /// same lock applies now, on every host), in order: suspended (<c>poolSuspended</c>), the per-volume cap on the new
+    /// size, the volume count (create only), then quota and space (<see cref="CheckSpaceAsync"/>). Call under the pool
+    /// locks. Null = allowed.
+    /// </summary>
+    private async Task<ErrorResponse?> CheckLimitsAsync(Target target, long additionalBytes, long newSizeBytes, bool isCreate, CancellationToken cancellationToken)
+    {
+        PoolInfo pool;
+        switch (livePools.Describe(Path.GetDirectoryName(target.PoolPath) ?? target.PoolPath, target.Pool.Name, target.Source).Value)
+        {
+            case PoolInfo fresh:
+                pool = fresh;
+                break;
+            case PoolNoLongerAvailable gone:
+                // Pool names are fine on the wire (the caller's own pool); the reason names only it.
+                return Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}' was just changed in the cluster settings ({gone.Reason}); this VM is reassigned shortly. Retry.");
+            default:
+                return Error(ErrorCode.InternalError, "Unexpected pool settings result.");
+        }
+
+        if (pool.Suspended)
+        {
+            // Debug: a provisioner retries a refused create, and a suspension can last hours.
+            logger.LogDebug("Refused to {Action} volume {Volume} for VM {VmId}: pool {Pool} is suspended",
+                isCreate ? "create" : "grow", target.Key, target.VmId, target.Pool.Name);
+            return Error(ErrorCode.PoolSuspended,
+                $"Pool '{target.Pool.Name}' is suspended by an administrator: volumes can't be created or grown in it until it is resumed. Attach, detach and delete still work.");
+        }
+
+        if (pool.MaxVolumeGB is { } maxGB && newSizeBytes > maxGB * PoolQuota.BytesPerGB)
+        {
+            return Error(ErrorCode.QuotaExceeded, string.Create(CultureInfo.InvariantCulture,
+                $"Pool '{target.Pool.Name}' allows volumes of at most {maxGB * PoolQuota.BytesPerGB} bytes ({maxGB} GiB, its per-volume cap); requested {newSizeBytes}."));
+        }
+
+        if (isCreate && pool.MaxVolumes is { } maxVolumes)
+        {
+            switch (PoolCapacity.CountVolumes(target.PoolPath))
+            {
+                case null:
+                    logger.LogWarning("The volumes of pool {Pool} can't be counted ({Path}); create answered notReady", target.Pool.Name, target.PoolPath);
+                    return Error(ErrorCode.NotReady, $"Pool '{target.Pool.Name}' volumes can't be counted right now; retry later.");
+                case { } count when count >= maxVolumes:
+                    return Error(ErrorCode.QuotaExceeded, string.Create(CultureInfo.InvariantCulture,
+                        $"Pool '{target.Pool.Name}' already has {count} volumes, its limit of {maxVolumes}."));
+            }
+        }
+
+        return await CheckSpaceAsync(target, pool, additionalBytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Quota (against the pool's live usage: every valid VHDX in the folder now, not the last snapshot) and CSV space
     /// beyond the reserve. Call under the pool locks. Null = allowed.
     /// </summary>
-    private async Task<ErrorResponse?> CheckSpaceAsync(Target target, long additionalBytes, CancellationToken cancellationToken)
+    private async Task<ErrorResponse?> CheckSpaceAsync(Target target, PoolInfo pool, long additionalBytes, CancellationToken cancellationToken)
     {
         CsvSpace space;
         switch (capacity.MeasureSpace(target.PoolPath).Value)
@@ -549,7 +602,7 @@ public sealed class VolumeRequestHandler(
                 return Error(ErrorCode.InternalError, "Unexpected disk space result.");
         }
 
-        long? quotaBytes = target.Pool.QuotaGB * PoolQuota.BytesPerGB;
+        long? quotaBytes = pool.QuotaGB * PoolQuota.BytesPerGB;
         long used = 0;
         if (quotaBytes is not null)
         {

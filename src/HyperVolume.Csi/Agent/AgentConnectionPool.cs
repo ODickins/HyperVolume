@@ -700,7 +700,7 @@ public sealed class AgentConnectionPool : IAsyncDisposable
             or ErrorCode.VolumeInUse or ErrorCode.QuotaExceeded or ErrorCode.NoFreeSlot or ErrorCode.HyperVError
             or ErrorCode.ControllerUnresolved or ErrorCode.InsufficientSpace or ErrorCode.InvalidToken
             or ErrorCode.InCheckpointChain or ErrorCode.VmHasCheckpoints or ErrorCode.LeaseConflict
-            or ErrorCode.StorageIdMismatch or ErrorCode.ClusterConfigUnavailable,
+            or ErrorCode.StorageIdMismatch or ErrorCode.ClusterConfigUnavailable or ErrorCode.PoolSuspended,
         _ => false,
     };
 

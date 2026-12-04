@@ -109,8 +109,9 @@ public static class ConfigureCommand
         {
             root = fileExists ? ParseExisting(settingsPath) : DefaultDocument();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
         {
+            // ArgumentException: a repeated key in the file.
             error.WriteLine($"Cannot read '{settingsPath}': {ex.Message}");
             error.WriteLine("The file was not changed. Fix or delete it, then run configure again.");
             return ExitFailure;
@@ -203,8 +204,10 @@ public static class ConfigureCommand
     private static JsonObject ParseExisting(string path)
     {
         var text = File.ReadAllText(path);
-        return JsonNode.Parse(text, documentOptions: ReadOptions) as JsonObject
+        var root = JsonNode.Parse(text, documentOptions: ReadOptions) as JsonObject
             ?? throw new InvalidDataException("The root of the file must be a JSON object.");
+        _ = root.Count; // materialise: a repeated key throws here, before anything is changed
+        return root;
     }
 
     internal static JsonObject DefaultDocument()

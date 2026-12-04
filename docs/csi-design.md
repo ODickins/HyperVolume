@@ -205,7 +205,7 @@ Agent code always in the gRPC message (`agent: volumeInUse: …`). Node-RPC erro
 |---|---|---|---|---|---|
 | `notReady`, `vhdRootUnavailable`, `clusterConfigUnavailable`, `poolKeyUnavailable`, connection failure | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |
 | client timeout | DeadlineExceeded | DeadlineExceeded | DeadlineExceeded | DeadlineExceeded | DeadlineExceeded |
-| `quotaExceeded`, `insufficientSpace` | OutOfRange | — | — | — | OutOfRange |
+| `quotaExceeded` (the pool's quota, per-volume cap `MaxVolumeGB` or volume count `MaxVolumes`), `insufficientSpace` | OutOfRange | — | — | — | OutOfRange |
 | `alreadyExists` | AlreadyExists | — | — | — | — |
 | `invalidArgument` | InvalidArgument | InvalidArgument | Aborted | InvalidArgument | InvalidArgument |
 | `notFound` (confirmed) | — | OK | NotFound | OK | NotFound |
@@ -214,6 +214,7 @@ Agent code always in the gRPC message (`agent: volumeInUse: …`). Node-RPC erro
 | `noFreeSlot` | — | — | ResourceExhausted (non-final in kubelet; harmless) | — | — |
 | `storageIdMismatch` | FailedPrecondition | FailedPrecondition | **Aborted** | Aborted | FailedPrecondition |
 | `inCheckpointChain`, `vmHasCheckpoints` | — | FailedPrecondition | **Aborted** | FailedPrecondition | FailedPrecondition |
+| `poolSuspended` (an admin suspended the pool: creates and expansions refused until resumed) | FailedPrecondition | — | — | — | FailedPrecondition |
 | `controllerUnresolved`, `hyperVError`, other agent errors | Internal | Internal | **Aborted** | Internal | Internal |
 | `unauthorized` (`missingKey`, `invalidKey`) | Unauthenticated | Unauthenticated | **Aborted** | Unauthenticated | Unauthenticated |
 | `poolRefused` / `handshakeRefused` | FailedPrecondition | FailedPrecondition | **Aborted** | FailedPrecondition | FailedPrecondition |

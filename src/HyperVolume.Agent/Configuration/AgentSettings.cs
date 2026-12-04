@@ -90,6 +90,18 @@ public sealed class DefaultPoolOptions
 
     /// <summary>Quota in GiB of virtual (maximum) disk size; null means unlimited.</summary>
     public long? QuotaGB { get; set; }
+
+    /// <inheritdoc cref="PoolOverrideOptions.MaxVolumeGB"/>
+    public long? MaxVolumeGB { get; set; }
+
+    /// <inheritdoc cref="PoolOverrideOptions.MaxVolumes"/>
+    public int? MaxVolumes { get; set; }
+
+    /// <inheritdoc cref="PoolOverrideOptions.Suspended"/>
+    public bool Suspended { get; set; }
+
+    /// <inheritdoc cref="PoolOverrideOptions.Description"/>
+    public string? Description { get; set; }
 }
 
 /// <summary>One entry of <c>Pools:Overrides</c>: a named pool with an optional quota and VM name patterns.</summary>
@@ -99,6 +111,21 @@ public sealed class PoolOverrideOptions
     public string? Name { get; set; }
 
     public long? QuotaGB { get; set; }
+
+    /// <summary>Largest virtual size in GiB one volume may have (create, and resize's new size); null means no cap.</summary>
+    public long? MaxVolumeGB { get; set; }
+
+    /// <summary>Most volumes the pool may hold (checked on create); null means no limit.</summary>
+    public int? MaxVolumes { get; set; }
+
+    /// <summary>
+    /// True: creating and growing volumes is refused (<c>poolSuspended</c>); attach, detach, delete, get and list still
+    /// work. For draining a pool or maintenance.
+    /// </summary>
+    public bool Suspended { get; set; }
+
+    /// <summary>Free text for administrators, shown by <c>pool list</c> only (never sent to a VM).</summary>
+    public string? Description { get; set; }
 
     /// <summary>VMs whose name matches one of these (and that have no pool tag) belong to this pool.</summary>
     public List<string>? VmNamePatterns { get; set; }

@@ -137,7 +137,20 @@ The agent reads two files:
 }
 ```
 
-To change it safely:
+Each pool (`Pools:Default` and every override) can also have `MaxVolumeGB` (the largest one volume may be), `MaxVolumes` (how many volumes it may hold), `Suspended` (`true` refuses new volumes and expansions, while attach, detach and delete still work) and a `Description`. Sizes are GiB of virtual (maximum) disk size; leave a key out, or set it to `null`, for no limit.
+
+The easiest way to change pools is the agent's `pool` commands, run elevated on any host. They lock and validate the file, refuse a limit lower than what a pool already holds (unless `--force`), and warn when a pattern overlaps an earlier pool's:
+
+```powershell
+$agent = "C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe"
+& $agent pool list                                   # pools, limits, usage, patterns, key state
+& $agent pool add uat-k3s --quota 500 --pattern "uat-k3s-*" --max-volume 100
+& $agent pool set uat-k3s --max-volumes 50           # omit the name for the default pool
+& $agent pool resolve --vm uat-k3s-node-1            # which pool a VM gets, and why
+& $agent pool --help                                 # every verb (remove, add-pattern, remove-pattern, suspend/resume, ...)
+```
+
+They refuse a `cluster.json` that contains comments, because rewriting it would drop them. To edit the file by hand instead:
 
 1. **Validate first.** Edit a copy and check it with the same rules the agent uses:
    ```powershell

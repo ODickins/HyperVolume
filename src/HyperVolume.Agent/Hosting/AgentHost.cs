@@ -133,6 +133,7 @@ public static class AgentHost
         services.AddSingleton<VmLocks>();
         services.AddSingleton<VirtualDiskSizeCache>();
         services.AddSingleton<PoolCatalog>();
+        services.AddSingleton<LivePoolSettings>();
         services.AddSingleton<PoolFolders>();
         services.AddSingleton<PoolQuota>();
         services.AddSingleton<VolumeInventory>();

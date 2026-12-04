@@ -54,6 +54,34 @@ public static class LoggingSetup
         return logger;
     }
 
+    /// <summary>The file name pattern of the commands' audit log (Serilog adds the date and, past the size limit, a sequence).</summary>
+    public const string AuditFileName = "audit-.log";
+
+    /// <summary>
+    /// The audit log of the admin commands (<c>auth</c>, <c>pool</c>, <c>storage</c>): <c>audit-YYYYMMDD.log</c> in
+    /// the agent's log folder, same template, levels, key redaction, rolling and retention as the service's
+    /// <c>agent-YYYYMMDD.log</c>, but a file of its own. Why not the service's file: the service holds it open
+    /// without sharing, so a command's lines went to a stray <c>agent-YYYYMMDD_001.log</c>; and Serilog's
+    /// <c>shared: true</c> serialises writers with a session-local named mutex (no <c>Global\</c> prefix), which doesn't
+    /// span the service (session 0) and an admin's console session, so two processes could interleave a line. Commands
+    /// share this file among themselves (<c>shared: true</c>; they normally run in one session, and write a few lines).
+    /// No Event Log and no console: the command prints its own output.
+    /// </summary>
+    public static Logger CreateCommandLogger(LoggingOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return CoreConfiguration(options)
+            .WriteTo.File(
+                path: Path.Combine(options.Directory, AuditFileName),
+                outputTemplate: FileTemplate,
+                rollingInterval: options.RollingInterval,
+                fileSizeLimitBytes: options.FileSizeLimitMB * 1024L * 1024L,
+                rollOnFileSizeLimit: true,
+                retainedFileCountLimit: options.RetainedFileCount,
+                shared: true)
+            .CreateLogger();
+    }
+
     /// <summary>
     /// Levels, enrichment and destructuring shared by every sink. Keys are redacted when destructured
     /// (<see cref="KeyRedactionPolicy"/>), so even a <c>{@Request}</c> can't write one to the log.

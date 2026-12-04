@@ -317,21 +317,11 @@ public static class AuthCommand
             return ExitSuccess;
         }
 
-        var keysFolder = DescribeKeysFolderAcl(VolumeFiles.KeysFolderPath(root), context);
+        var keysFolder = DescribeKeysFolderAcl(VolumeFiles.KeysFolderPath(root), context.Acl);
         foreach (var pool in pools)
         {
             var poolPath = VolumeFiles.PoolPath(root, pool);
-            var status = PoolKeyFiles.Read(poolPath).Value switch
-            {
-                PoolKeyFound { Key: var key } => $"key created {Format(key.AuthKeyCreatedUtc)}; "
-                    + (key.PreviousInGrace(now) ? $"previous key in grace until {Format(key.PreviousAuthKeyExpiresUtc!.Value)}" : "no previous key in grace")
-                    + "; " + DescribeAcl(PoolKeyFiles.PathFor(poolPath), context),
-                PoolKeyMissing => "no key (created on first use, or run 'auth init')",
-                PoolKeyUnreadable unreadable => $"UNREADABLE: {unreadable.Reason}",
-                PoolKeyBusy busy => $"busy: {busy.Reason}",
-                PoolKeyWriteFailed writeFailed => $"write failed: {writeFailed.Reason}",
-                _ => "unknown",
-            };
+            var status = DescribeKey(poolPath, now, context.Acl);
             var legacy = File.Exists(Path.Combine(poolPath, VolumeFiles.LegacyPoolKeyFileName))
                 ? $"; old {VolumeFiles.LegacyPoolKeyFileName} in the pool folder is not used (delete it)"
                 : "";
@@ -348,7 +338,23 @@ public static class AuthCommand
     private static void WriteUnreadableAdvice(TextWriter error) =>
         error.WriteLine("Check the agent log, then repair the file or restore it from a backup. Don't delete it: the pool's nodes would be refused until a new key is created and the cluster's Secret updated.");
 
-    private static string DescribeAcl(string path, AuthCommandContext context) => context.Acl.Verify(path).Value switch
+    /// <summary>
+    /// A pool's key for <c>auth list</c> and <c>pool list</c>: creation time, previous key's grace and the key file's ACL
+    /// verdict. Never the key, any part of it, or its hash.
+    /// </summary>
+    internal static string DescribeKey(string poolPath, DateTimeOffset now, IPoolKeyAclVerifier acl) => PoolKeyFiles.Read(poolPath).Value switch
+    {
+        PoolKeyFound { Key: var key } => $"key created {Format(key.AuthKeyCreatedUtc)}; "
+            + (key.PreviousInGrace(now) ? $"previous key in grace until {Format(key.PreviousAuthKeyExpiresUtc!.Value)}" : "no previous key in grace")
+            + "; " + DescribeAcl(PoolKeyFiles.PathFor(poolPath), acl),
+        PoolKeyMissing => "no key (created on first use, or run 'auth init')",
+        PoolKeyUnreadable unreadable => $"UNREADABLE: {unreadable.Reason}",
+        PoolKeyBusy busy => $"busy: {busy.Reason}",
+        PoolKeyWriteFailed writeFailed => $"write failed: {writeFailed.Reason}",
+        _ => "unknown",
+    };
+
+    private static string DescribeAcl(string path, IPoolKeyAclVerifier acl) => acl.Verify(path).Value switch
     {
         PoolKeyAclRestricted => "ACL ok",
         PoolKeyAclUnsafe @unsafe => $"ACL UNSAFE, key not trusted (requests refused): {string.Join(", ", @unsafe.Principals)}",
@@ -358,8 +364,8 @@ public static class AuthCommand
     };
 
     /// <summary>The <c>_keys</c> folder's verdict for <c>auth list</c> (the same check as the agent's).</summary>
-    private static string DescribeKeysFolderAcl(string keysFolder, AuthCommandContext context) =>
-        !Directory.Exists(keysFolder) ? "no key folder yet" : context.Acl.VerifyKeysFolder(keysFolder).Value switch
+    internal static string DescribeKeysFolderAcl(string keysFolder, IPoolKeyAclVerifier acl) =>
+        !Directory.Exists(keysFolder) ? "no key folder yet" : acl.VerifyKeysFolder(keysFolder).Value switch
         {
             PoolKeyAclRestricted => "key folder ACL ok",
             PoolKeyAclUnsafe @unsafe => $"KEY FOLDER ACL UNSAFE, keys not trusted (requests refused): {string.Join(", ", @unsafe.Principals)}",

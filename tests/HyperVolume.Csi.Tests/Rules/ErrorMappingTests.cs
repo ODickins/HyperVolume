@@ -47,6 +47,7 @@ public sealed class ErrorMappingTests
         { "storageIdMismatch",        Prec, Prec, Prec, Abrt, Abrt, Prec, Intl, "stage/unstage: Aborted (a disk may be attached)" },
         { "inCheckpointChain",        Intl, Prec, Intl, Abrt, Prec, Prec, Intl, "checkpoints: wait for a human" },
         { "vmHasCheckpoints",         Intl, Prec, Intl, Abrt, Prec, Prec, Intl, "checkpoints" },
+        { "poolSuspended",            Prec, Intl, Intl, Abrt, Intl, Prec, Intl, "admin suspended the pool: create/expand wait for a resume" },
         { "unauthorized:invalidKey",  Auth, Auth, Auth, Abrt, Auth, Auth, Auth, "wrong Secret" },
         { "unauthorized:missingKey",  Auth, Auth, Auth, Abrt, Auth, Auth, Auth, "no key sent" },
         { "poolRefused",              Prec, Prec, Prec, Abrt, Prec, Prec, Prec, "VM without a usable pool" },

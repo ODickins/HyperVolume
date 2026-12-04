@@ -270,6 +270,7 @@ public sealed class CreateVolumeTests : IAsyncLifetime
         { ErrorCode.InCheckpointChain, StatusCode.Internal },
         { ErrorCode.VmHasCheckpoints, StatusCode.Internal },
         { ErrorCode.PoolRefused, StatusCode.FailedPrecondition },
+        { ErrorCode.PoolSuspended, StatusCode.FailedPrecondition },
         { ErrorCode.ControllerUnresolved, StatusCode.Internal },
         { ErrorCode.HyperVError, StatusCode.Internal },
     };

@@ -5,8 +5,8 @@ using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Handlers;
 
-/// <summary>The caller's pool and its folder (which exists).</summary>
-public sealed record CallerPool(Guid VmId, PoolInfo Pool, string PoolPath);
+/// <summary>The caller's pool, how it was assigned (tag, pattern or default) and its folder (which exists).</summary>
+public sealed record CallerPool(Guid VmId, PoolInfo Pool, PoolSource Source, string PoolPath);
 
 public union CallerPoolResult(CallerPool, ErrorResponse);
 
@@ -21,6 +21,7 @@ public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoo
     public CallerPoolResult Resolve(CallerContext caller, string? expectedStorageId = null)
     {
         PoolInfo pool;
+        PoolSource source;
         switch (inventory.Current?.Vms.GetValueOrDefault(caller.VmId)?.Assignment.Value)
         {
             case null:
@@ -32,6 +33,7 @@ public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoo
                 return Error(ErrorCode.NotReady, "This VM's pool assignment changed during the request; retry.");
             case PoolAssigned assigned:
                 pool = assigned.Pool;
+                source = assigned.Source;
                 break;
             default:
                 return Error(ErrorCode.InternalError, "Unexpected pool assignment.");
@@ -50,7 +52,7 @@ public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoo
 
         return poolFolders.Ensure(pool).Value switch
         {
-            PoolFolderReady ready => new CallerPool(caller.VmId, pool, ready.Path),
+            PoolFolderReady ready => new CallerPool(caller.VmId, pool, source, ready.Path),
             // The reason names paths: PoolFolders logs it, the VM gets the generic root message.
             PoolFolderUnavailable => Error(ErrorCode.VhdRootUnavailable, VhdRootUnavailable.WireMessage),
             _ => Error(ErrorCode.InternalError, "Unexpected pool folder result."),
