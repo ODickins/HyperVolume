@@ -1,0 +1,266 @@
+# The HyperVolume node plugin (design §2): one pod per Linux node with
+#   - hypervolume-csi        the driver (--mode node: Identity + Controller + Node), privileged, holds the agent key;
+#   - csi-provisioner        external-provisioner in --node-deployment mode (distributed provisioning);
+#   - node-driver-registrar  registers the driver's socket with kubelet;
+#   - liveness-probe         turns CSI Probe into an HTTP health check for the driver container.
+#
+# Host paths assume kubelet's default root directory /var/lib/kubelet (kubeadm, and k3s unless rootless or
+# started with --kubelet-arg=root-dir=...). For another root directory see README.md ("Other kubelet root directories").
+#
+# Images: the driver tag is set in kustomization.yaml (`images:`); sidecars are pinned by tag and digest
+# (docs/reference/requirements.md lists the versions; bump them together with the digests).
+#
+# The Helm chart (charts/hypervolume-csi) is the source of truth: change it first, then this file; CI fails when the
+# chart's default render and these manifests differ (test/chart/check-equivalence.sh).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: hypervolume-csi-node
+  namespace: hypervolume-system
+  labels:
+    app.kubernetes.io/name: hypervolume-csi
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: node
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hypervolume-csi
+      app.kubernetes.io/component: node
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hypervolume-csi
+        app.kubernetes.io/part-of: hypervolume
+        app.kubernetes.io/component: node
+      annotations:
+        kubectl.kubernetes.io/default-container: hypervolume-csi
+    spec:
+      serviceAccountName: hypervolume-csi-node
+      priorityClassName: system-node-critical
+      # Host-namespace mount checks read /proc/1/mountinfo (findmnt --task 1).
+      hostPID: true
+      # 120 s: SIGTERM lets in-flight stage/unstage and detached agent operations finish (driver --shutdown-timeout
+      # defaults to 110 s). Staged mounts persist on the host across restarts; nothing is unmounted on shutdown.
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: hypervolume-csi
+          image: ghcr.io/odickins/hypervolume-csi:0.1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --mode=node
+            - --endpoint=unix:///csi/csi.sock
+            - --key-file=/etc/hypervolume/auth/authKey
+            - --kubelet-dir=/var/lib/kubelet
+            - --http-port=9811
+            # The driver's defaults, spelled out (the Helm chart's values; CLAUDE.md "CSI driver", Options).
+            - --log-level=Information
+            - --agent-port=54810
+            - --agent-connections=2
+            - --agent-timeout=30
+            - --agent-volume-timeout=90
+            - --disk-identity=strict
+            - --max-volumes-headroom=1
+            - --shutdown-timeout=110
+          env:
+            # The orphan check reads this Node's status.volumesInUse.
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            # Root and privileged: mkfs, mount and bind mounts into kubelet's directories, O_EXCL opens and
+            # SCSI rescans of hot-attached disks. The image's default user (65532) is for the resizer.
+            privileged: true
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+          ports:
+            - name: healthz
+              containerPort: 9808
+              protocol: TCP
+            # The driver's own /readyz and /metrics.
+            - name: http
+              containerPort: 9811
+              protocol: TCP
+          # Ready = the agent answers (handshake with inventory and a storage ID), the startup self-check passed, and
+          # the node's storage ID hasn't changed since the driver started. Not ready never restarts anything.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Process health only (CSI Probe through the liveness-probe sidecar); agent health is not liveness.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 20m
+              memory: 96Mi
+            limits:
+              # mkfs and the other tools run in this container's cgroup too.
+              memory: 512Mi
+          volumeMounts:
+            - name: kubelet-dir
+              mountPath: /var/lib/kubelet
+              mountPropagation: Bidirectional
+            - name: plugin-dir
+              mountPath: /csi
+            - name: device-dir
+              mountPath: /dev
+            - name: sys-dir
+              mountPath: /sys
+            # The pool key: a directory mount (no subPath) so a Secret update reaches the file without a restart.
+            - name: auth
+              mountPath: /etc/hypervolume/auth
+              readOnly: true
+
+        - name: csi-provisioner
+          image: registry.k8s.io/sig-storage/csi-provisioner:v6.4.1@sha256:9e76a2c599ffd7a66f08feeb62ddec61e3545eaa442f8f8f6a495569c0b06829
+          imagePullPolicy: IfNotPresent
+          args:
+            - --csi-address=/csi/csi.sock
+            - --node-deployment
+            - --node-deployment-immediate-binding=false
+            - --strict-topology
+            - --immediate-topology=false
+            - --extra-create-metadata
+            # ≥ 70 s (design §2); also bounds the startup NodeGetInfo, which waits up to 60 s for the agent.
+            - --timeout=120s
+            # No snapshot support: no orphaned-finalizer sweep (and no snapshot RBAC).
+            - --snapshot-orphan-sweep-interval=0
+            - --http-endpoint=:9810
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: provisioner
+              containerPort: 9810
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+
+        - name: node-driver-registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1@sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5
+          imagePullPolicy: IfNotPresent
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/csi.hypervolume.io/csi.sock
+            - --http-endpoint=:9809
+          ports:
+            - name: registrar
+              containerPort: 9809
+              protocol: TCP
+          # Healthy while its registration socket exists.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: registrar
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+
+        - name: liveness-probe
+          image: registry.k8s.io/sig-storage/livenessprobe:v2.20.1@sha256:d06ac4f9242654f278d9c8a4e343b0516542bfc614218d469959c6428765e97f
+          imagePullPolicy: IfNotPresent
+          args:
+            - --csi-address=/csi/csi.sock
+            - --http-endpoint=:9808
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+
+      volumes:
+        - name: kubelet-dir
+          hostPath:
+            path: /var/lib/kubelet
+            type: Directory
+        # The driver's own directory: its socket, and locks/ for the per-volume flocks. The driver also reaches it
+        # through kubelet-dir (--plugin-dir defaults to <kubelet-dir>/plugins/csi.hypervolume.io).
+        - name: plugin-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins/csi.hypervolume.io
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory
+        # The host's /dev: a container's own /dev is a start-time snapshot that never shows a hot-added disk.
+        - name: device-dir
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: sys-dir
+          hostPath:
+            path: /sys
+            type: Directory
+        # Created by the admin from `auth show-key` (docs/reference/runbook.md); never part of these manifests.
+        - name: auth
+          secret:
+            secretName: hypervolume-auth
+            defaultMode: 0400

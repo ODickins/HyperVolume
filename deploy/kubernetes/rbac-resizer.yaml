@@ -1,0 +1,99 @@
+# ServiceAccount and RBAC for the resizer Deployment (design §8). The resizer pod holds no agent key and never talks to
+# the agent: external-resizer runs in trivial mode (the driver's NodeGetCapabilities answers EXPAND_VOLUME only), so it
+# only raises the PV's capacity and marks the PVC FileSystemResizePending; kubelet then calls NodeExpandVolume on the
+# node, where the node plugin grows the VHDX through its own agent.
+#
+# Compared with external-resizer v2.3.1's deploy/kubernetes/rbac.yaml (the pinned sidecar):
+#   kept      persistentvolumes get/list/watch/patch, persistentvolumeclaims get/list/watch, persistentvolumeclaims/status
+#             patch, events list/watch/create/update/patch: the resize loop (trivial mode patches the PV's capacity
+#             and the PVC's status conditions).
+#   kept      pods get/list/watch: only watched with --handle-volume-inuse-error=true; the Deployment sets it to false
+#             (there is no ControllerExpandVolume to fail "in use"), but the role keeps it so a flag change can't
+#             break resizing (as rbac-node.yaml keeps the provisioner's non-node-deployment needs).
+#   kept      volumeattributesclasses get/list/watch: read only when the driver supports ModifyVolume, which it
+#             doesn't (the resizer logs "Modify not supported"); kept, read-only, for the same reason.
+#   kept      the external-resizer-cfg Role: leases get/watch/list/delete/update/create for --leader-election, in
+#             hypervolume-system (the resizer's own namespace) instead of default.
+#   omitted   nothing.
+#   never     secrets (the resizer is key-less), nodes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hypervolume-csi-resizer
+  namespace: hypervolume-system
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: resizer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hypervolume-csi-resizer
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: resizer
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list", "watch", "create", "update", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattributesclasses"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hypervolume-csi-resizer
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: resizer
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-csi-resizer
+    namespace: hypervolume-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hypervolume-csi-resizer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hypervolume-csi-resizer-leader-election
+  namespace: hypervolume-system
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: resizer
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "watch", "list", "delete", "update", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hypervolume-csi-resizer-leader-election
+  namespace: hypervolume-system
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: resizer
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-csi-resizer
+    namespace: hypervolume-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hypervolume-csi-resizer-leader-election

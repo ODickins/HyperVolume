@@ -1,0 +1,30 @@
+<Project Sdk="WixToolset.Sdk">
+
+  <!-- WixToolset.Sdk version: global.json "msbuild-sdks". Extension versions: Directory.Packages.props. -->
+
+  <PropertyGroup>
+    <OutputName>HyperVolume.Agent-$(Version)</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <!-- Self-contained single-file publish output of src/HyperVolume.Agent (build.ps1 passes this). -->
+    <AgentPublishDir Condition="'$(AgentPublishDir)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\publish\agent\</AgentPublishDir>
+    <AgentPublishDir>$([MSBuild]::EnsureTrailingSlash('$(AgentPublishDir)'))</AgentPublishDir>
+    <!-- MSI versions are numeric: a pre-release Version (0.1.0-rc.1, build.ps1 -Version) becomes ProductVersion 0.1.0, and
+         the pre-release shows only in the file name. An rc MSI therefore has the same ProductVersion as the final
+         release: uninstall it before installing the final MSI (docs/reference/releasing.md). -->
+    <MsiProductVersion>$([System.Text.RegularExpressions.Regex]::Match('$(Version)', '^\d+\.\d+\.\d+').Value)</MsiProductVersion>
+    <!-- docs/brand: the icon shown in Add/Remove Programs (ARPPRODUCTICON); the same .ico the agent exe carries. -->
+    <BrandDir>$(MSBuildThisFileDirectory)..\..\docs\brand\</BrandDir>
+    <DefineConstants>ProductVersion=$(MsiProductVersion);AgentPublishDir=$(AgentPublishDir);BrandDir=$(BrandDir)</DefineConstants>
+    <!-- WiX v7's Open Source Maintenance Fee EULA (https://docs.firegiant.com/wix/osmf/), accepted by the project owner
+         (2026-12-03): HyperVolume is a non-revenue open-source project, and release MSIs are built by the project's own
+         CI. Without it the build stops with WIX7015. Anyone building the MSI for a revenue-generating organisation should
+         read the EULA first: the fee applies to the user of the WiX tools, i.e. whoever builds. -->
+    <AcceptEula>wix7</AcceptEula>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" />
+    <PackageReference Include="WixToolset.Util.wixext" />
+  </ItemGroup>
+
+</Project>

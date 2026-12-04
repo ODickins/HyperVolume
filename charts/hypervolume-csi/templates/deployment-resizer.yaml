@@ -1,0 +1,139 @@
+{{- if .Values.resizer.enabled }}
+{{- $resizer := .Values.resizer }}
+{{- $external := .Values.resizer.externalResizer }}
+# The resizer (design §2): external-resizer in trivial mode beside the driver in --mode resizer, which answers only
+# Identity, ControllerGetCapabilities (empty) and NodeGetCapabilities (EXPAND_VOLUME). Key-less: no Secret, no vsock,
+# no host access; both containers non-root (65532), read-only root filesystem, no capabilities. The real expansion
+# happens on the node (NodeExpandVolume: agent resizeVolume, SCSI rescan, xfs_growfs / resize2fs).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hypervolume-csi-resizer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: hypervolume-csi
+    app.kubernetes.io/component: resizer
+    {{- include "hypervolume-csi.labels" . | nindent 4 }}
+spec:
+  replicas: {{ $resizer.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hypervolume-csi
+      app.kubernetes.io/component: resizer
+  template:
+    metadata:
+      labels:
+        {{- with $resizer.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        app.kubernetes.io/name: hypervolume-csi
+        app.kubernetes.io/part-of: hypervolume
+        app.kubernetes.io/component: resizer
+      annotations:
+        {{- with $resizer.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        kubectl.kubernetes.io/default-container: csi-resizer
+    spec:
+      serviceAccountName: hypervolume-csi-resizer
+      automountServiceAccountToken: true
+      {{- with $resizer.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with $resizer.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $resizer.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $resizer.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: hypervolume-csi
+          image: {{ include "hypervolume-csi.driverImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --mode=resizer
+            - --endpoint=unix:///csi/csi.sock
+            - --http-port={{ .Values.driver.httpPort }}
+            - --log-level={{ .Values.driver.logLevel }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.driver.httpPort }}
+              protocol: TCP
+          # /readyz is always ok in resizer mode once the socket is served; /metrics has the per-RPC counts.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            {{- toYaml $resizer.driver.readinessProbe | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            {{- toYaml $resizer.driver.livenessProbe | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $resizer.driver.resources | nindent 12 }}
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+
+        - name: csi-resizer
+          image: {{ include "hypervolume-csi.image" (dict "image" $external.image) }}
+          imagePullPolicy: {{ $external.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            {{- if $external.leaderElection }}
+            - --leader-election
+            {{- end }}
+            - --timeout={{ $external.timeout }}
+            # false: no ControllerExpandVolume can fail "in use" (trivial mode), so no Pod informer is needed.
+            - --handle-volume-inuse-error={{ $external.handleVolumeInuseError }}
+            - --http-endpoint=:{{ $external.port }}
+          ports:
+            - name: resizer
+              containerPort: {{ $external.port }}
+              protocol: TCP
+          {{- if $external.leaderElection }}
+          livenessProbe:
+            httpGet:
+              path: /healthz/leader-election
+              port: resizer
+            {{- toYaml $external.livenessProbe | nindent 12 }}
+          {{- /* Without leader election external-resizer serves no health endpoint: no liveness probe. */}}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $external.resources | nindent 12 }}
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+
+      volumes:
+        - name: socket-dir
+          emptyDir: {}
+{{- end }}

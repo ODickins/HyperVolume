@@ -1,0 +1,85 @@
+{{- if .Values.resizer.enabled }}
+{{- $labels := include "hypervolume-csi.componentLabels" (dict "ctx" . "component" "resizer") }}
+# ServiceAccount and RBAC for the resizer Deployment (design §8): external-resizer v2.3.1's upstream rbac.yaml
+# (diffed in CI: test/chart/check-chart.sh), the lease Role in the release namespace. Key-less: never secrets or nodes.
+# pods and volumeattributesclasses are unused with --handle-volume-inuse-error=false and no ModifyVolume, but kept
+# (read-only) so a flag change can't break resizing.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hypervolume-csi-resizer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hypervolume-csi-resizer
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list", "watch", "create", "update", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattributesclasses"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hypervolume-csi-resizer
+  labels:
+    {{- $labels | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-csi-resizer
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hypervolume-csi-resizer
+{{- if .Values.resizer.externalResizer.leaderElection }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hypervolume-csi-resizer-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "watch", "list", "delete", "update", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hypervolume-csi-resizer-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-csi-resizer
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hypervolume-csi-resizer-leader-election
+{{- end }}
+{{- end }}

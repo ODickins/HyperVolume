@@ -1,0 +1,16 @@
+# ext4 volumes (design §1, M2). Optional: not in kustomization.yaml (xfs is the default filesystem); apply it on its own:
+#   kubectl apply -f deploy/kubernetes/storageclass-ext4.yaml
+# Same behaviour as hypervolume-xfs: WaitForFirstConsumer (distributed provisioning on the pod's node), online expansion.
+# ext4 volumes are made with 4 KiB blocks and mounted with errors=remount-ro; the smallest is 32 MiB.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: hypervolume-ext4
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+provisioner: csi.hypervolume.io
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+parameters:
+  csi.storage.k8s.io/fstype: ext4

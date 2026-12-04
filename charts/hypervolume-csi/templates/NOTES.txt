@@ -1,0 +1,77 @@
+HyperVolume CSI driver {{ .Chart.AppVersion }} (chart {{ .Chart.Version }}) in namespace {{ .Release.Namespace }}.
+Driver image: {{ include "hypervolume-csi.driverImage" . }}
+{{- $secret := .Values.auth.existingSecret }}
+{{- $namespace := lookup "v1" "Namespace" "" .Release.Namespace }}
+{{- if $namespace }}
+{{- if not (lookup "v1" "Secret" .Release.Namespace $secret) }}
+
+WARNING: Secret {{ $secret }} doesn't exist in {{ .Release.Namespace }}. The node pods stay in ContainerCreating
+until it does (step 1 below).
+{{- end }}
+{{- end }}
+
+1. The pool key Secret ({{ $secret }}, key {{ .Values.auth.secretKey }}). This chart never takes the key as a value.
+   On one Hyper-V host (elevated PowerShell):
+
+     $agent = 'C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe'
+     & $agent auth init          # creates the pool folder and key if missing; never replaces a key
+     & $agent auth show-key      # --pool <name> for a non-default pool
+
+   Copy the key from that window; never put it on a command line or in a file in a repository. Then (bash, the
+   key goes in at a hidden prompt and through a file that is deleted afterwards):
+
+{{- if not .Values.namespace.create }}
+     kubectl label namespace {{ .Release.Namespace }} --overwrite pod-security.kubernetes.io/enforce=privileged \
+       pod-security.kubernetes.io/audit=privileged pod-security.kubernetes.io/warn=privileged
+{{- end }}
+     umask 077
+     read -rs -p 'authKey: ' key && printf '%s' "$key" > ./authKey && unset key && echo
+     kubectl create secret generic {{ $secret }} -n {{ .Release.Namespace }} --from-file={{ .Values.auth.secretKey }}=./authKey
+     rm -f ./authKey
+
+   (Rotation: docs/reference/runbook.md §4; no restart is needed, the driver re-reads the file per request.)
+
+2. Wait for the rollout:
+
+     kubectl -n {{ .Release.Namespace }} rollout status ds/hypervolume-csi-node --timeout=5m
+{{- if .Values.resizer.enabled }}
+     kubectl -n {{ .Release.Namespace }} rollout status deploy/hypervolume-csi-resizer --timeout=2m
+{{- end }}
+     kubectl -n {{ .Release.Namespace }} get pods -o wide     # node pods 4/4 Ready{{ if .Values.resizer.enabled }}, resizer 2/2{{ end }}
+
+3. Check registration and readiness:
+
+     kubectl get csinode -o custom-columns='NODE:.metadata.name,DRIVERS:.spec.drivers[*].name,NODEID:.spec.drivers[*].nodeID,KEYS:.spec.drivers[*].topologyKeys'
+       # every node lists csi.hypervolume.io, NODEID = its Hyper-V VM ID, KEYS = csi.hypervolume.io/storage
+     kubectl get nodes -L csi.hypervolume.io/storage
+     kubectl get --raw "/api/v1/namespaces/{{ .Release.Namespace }}/pods/<node pod>:{{ .Values.driver.httpPort }}/proxy/readyz"
+       # "ok", or one reason per line (agent, self-check, storage ID)
+     kubectl -n {{ .Release.Namespace }} logs ds/hypervolume-csi-node -c hypervolume-csi | head -20
+
+   A node pod at 3/4 Ready means its driver isn't ready: read /readyz above. Troubleshooting: docs/reference/runbook.md §1.
+{{- $classes := list }}
+{{- range $fs := list "xfs" "ext4" }}{{ $c := index $.Values.storageClasses $fs }}{{ if $c.enabled }}{{ $classes = append $classes $c.name }}{{ end }}{{ end }}
+{{- if $classes }}
+
+StorageClasses: {{ join ", " $classes }} (WaitForFirstConsumer: a PVC stays Pending until a pod uses it).
+{{- end }}
+{{- if and (not .Values.resizer.enabled) (or (and .Values.storageClasses.xfs.enabled .Values.storageClasses.xfs.allowVolumeExpansion) (and .Values.storageClasses.ext4.enabled .Values.storageClasses.ext4.allowVolumeExpansion)) }}
+
+WARNING: resizer.enabled is false but a StorageClass allows expansion: PVC resize requests will stay pending.
+{{- end }}
+{{- if .Values.node.hostNetwork }}
+
+node.hostNetwork is on: ports {{ .Values.driver.httpPort }}, {{ .Values.node.livenessProbe.port }}, {{ .Values.node.registrar.port }} and {{ .Values.node.provisioner.port }} are host ports on every node.
+{{- end }}
+{{- if and .Values.metrics.podMonitor.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor")) }}
+
+WARNING: metrics.podMonitor.enabled is set but the cluster has no monitoring.coreos.com/v1 PodMonitor API
+(Prometheus Operator CRDs): no PodMonitor was created.
+{{- end }}
+{{- if and .Values.metrics.prometheusRule.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule")) }}
+
+WARNING: metrics.prometheusRule.enabled is set but the cluster has no monitoring.coreos.com/v1 PrometheusRule API:
+no PrometheusRule was created.
+{{- end }}
+
+Uninstall leaves the CSIDriver{{ if .Values.namespace.create }}, the namespace{{ end }} and the {{ $secret }} Secret behind on purpose (README.md, "Uninstall").

@@ -1,0 +1,88 @@
+# Synthetic sysfs fixture, built from CLAUDE.md "Host -> guest disk mapping (verified)" until a real capture
+# (tools/capture-sysfs.sh -> Fixtures/sysfs-captured/) arrives. Materialised into a temp dir by SysfsFixture at test time:
+# sysfs names contain ':' (not allowed in Windows checkouts) and the layout needs symlinks, so neither lives in git.
+#
+#   dir  <path>
+#   file <path> <content>      (content is the rest of the line; a newline is appended; empty = empty file)
+#   link <path> <target>       (relative symlink, as sysfs has)
+#   hex  <path> <hex bytes>    (binary file, e.g. a raw VPD page)
+#
+# Layout (mirrors real sysfs):
+#   controller A 39163581-238b-4ddc-bff0-8769639443fe (verified ID), storvsc, host0: LUN 0 = sda 8:0 (OS), LUN 2 = sdb 8:16
+#   controller B f8b3781b-1e82-4818-a1c3-63d806ec15bb, storvsc, host1: LUN 0 = sdc 8:32, LUN 2 = sdd 8:48
+#     (B's LUN 2 is the distractor: the same LUN on another controller)
+#   2dd1ce17-079e-403c-b352-a1921ee207ee: a netvsc (network) VMBus device, not SCSI
+#   7a9d8b2e-0c41-4f11-9e57-5f0d3c1b2a10: storvsc, no hostN yet
+# Disk identities (the encoding Hyper-V really uses is unverified; these exercise the probe's candidates):
+#   sdb: vpd_pg83 = an NAA designator (Microsoft OUI 0x002248, made-up rest) + a vendor-specific designator holding disk
+#        GUID 6b0c1f4e-2d7a-4c1b-9e3f-5a8d2c7b4e10 in RFC byte order; wwid = the NAA as text
+#   sdd: wwid = a T10 text ID with disk GUID 0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9 as text (a mismatch for any other ID)
+#   sda, sdc: no identity files
+
+# Controller A
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/class_id {ba6163d9-04a1-4d29-b605-72e2ffb1dc7f}
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/device_id {39163581-238b-4ddc-bff0-8769639443fe}
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/scsi_host/host0/scan
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/scsi_host/host0/proc_name storvsc
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/vendor Msft
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/model Virtual Disk
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/delete
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/block/sda/dev 8:0
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/block/sda/size 266338304
+dir  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/scsi_device/0:0:0:0
+link devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/scsi_device/0:0:0:0/device ../../../0:0:0:0
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/vendor Msft
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/model Virtual Disk
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/delete
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/rescan
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/block/sdb/dev 8:16
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/block/sdb/size 2097152
+hex  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/vpd_pg83 0083002801030010600224801a2b3c4d5e6f708192a3b4c5010000106b0c1f4e2d7a4c1b9e3f5a8d2c7b4e10
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/wwid naa.600224801a2b3c4d5e6f708192a3b4c5
+dir  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/scsi_device/0:0:0:2
+link devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/scsi_device/0:0:0:2/device ../../../0:0:0:2
+
+# Controller B
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/class_id {BA6163D9-04A1-4D29-B605-72E2FFB1DC7F}
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/device_id {f8b3781b-1e82-4818-a1c3-63d806ec15bb}
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/scsi_host/host1/scan
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/scsi_host/host1/proc_name storvsc
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:0/delete
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:0/block/sdc/dev 8:32
+dir  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:0/scsi_device/1:0:0:0
+link devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:0/scsi_device/1:0:0:0/device ../../../1:0:0:0
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/delete
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/block/sdd/dev 8:48
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/wwid t10.MSFT    0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9
+dir  devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/scsi_device/1:0:0:2
+link devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/scsi_device/1:0:0:2/device ../../../1:0:0:2
+
+# Not SCSI: synthetic network adapter (netvsc)
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/2dd1ce17-079e-403c-b352-a1921ee207ee/class_id {f8615163-df3e-46c5-913f-f2d2f965ed0e}
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/2dd1ce17-079e-403c-b352-a1921ee207ee/device_id {2dd1ce17-079e-403c-b352-a1921ee207ee}
+
+# storvsc controller not probed yet (no hostN)
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/7a9d8b2e-0c41-4f11-9e57-5f0d3c1b2a10/class_id {ba6163d9-04a1-4d29-b605-72e2ffb1dc7f}
+file devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/7a9d8b2e-0c41-4f11-9e57-5f0d3c1b2a10/device_id {7a9d8b2e-0c41-4f11-9e57-5f0d3c1b2a10}
+
+# /sys/bus/vmbus/devices
+link bus/vmbus/devices/39163581-238b-4ddc-bff0-8769639443fe ../../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe
+link bus/vmbus/devices/f8b3781b-1e82-4818-a1c3-63d806ec15bb ../../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb
+link bus/vmbus/devices/2dd1ce17-079e-403c-b352-a1921ee207ee ../../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/2dd1ce17-079e-403c-b352-a1921ee207ee
+link bus/vmbus/devices/7a9d8b2e-0c41-4f11-9e57-5f0d3c1b2a10 ../../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/7a9d8b2e-0c41-4f11-9e57-5f0d3c1b2a10
+
+# /sys/class/scsi_host
+link class/scsi_host/host0 ../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/scsi_host/host0
+link class/scsi_host/host1 ../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/scsi_host/host1
+
+# /sys/class/scsi_device
+link class/scsi_device/0:0:0:0 ../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/scsi_device/0:0:0:0
+link class/scsi_device/0:0:0:2 ../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/scsi_device/0:0:0:2
+link class/scsi_device/1:0:0:0 ../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:0/scsi_device/1:0:0:0
+link class/scsi_device/1:0:0:2 ../../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/scsi_device/1:0:0:2
+
+# /sys/block
+link block/sda ../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:0/block/sda
+link block/sdb ../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/39163581-238b-4ddc-bff0-8769639443fe/host0/target0:0:0/0:0:0:2/block/sdb
+link block/sdc ../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:0/block/sdc
+link block/sdd ../devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/f8b3781b-1e82-4818-a1c3-63d806ec15bb/host1/target1:0:0/1:0:0:2/block/sdd

@@ -1,0 +1,80 @@
+# Every optional part on, for helm lint / template / kubeconform in CI (test/chart/check-chart.sh); render it with
+# --api-versions monitoring.coreos.com/v1/PodMonitor --api-versions monitoring.coreos.com/v1/PrometheusRule.
+# Not an install recommendation.
+kubeletDir: /data/kubelet
+pluginDir: /data/hypervolume-plugin
+registrationDir: /data/kubelet/plugins_registry
+namespace:
+  create: true
+image:
+  registry: registry.example.com/storage
+  tag: dev
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+imagePullSecrets:
+  - name: registry-example
+auth:
+  existingSecret: hypervolume-auth-prod
+  secretKey: poolKey
+driver:
+  logLevel: Debug
+  httpPort: 19811
+  agent:
+    connections: 3
+    timeoutSeconds: 20
+    volumeTimeoutSeconds: 100
+  diskIdentity: strict
+  maxVolumesHeadroom: 2
+  shutdownTimeoutSeconds: 100
+node:
+  hostNetwork: true
+  terminationGracePeriodSeconds: 110
+  priorityClassName: system-cluster-critical
+  nodeSelector:
+    kubernetes.io/os: linux
+    hypervolume.io/node: "true"
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: DoesNotExist
+  podAnnotations:
+    example.com/note: all-on
+  podLabels:
+    example.com/team: storage
+  provisioner:
+    port: 19810
+  registrar:
+    port: 19809
+  livenessProbe:
+    port: 19808
+resizer:
+  replicas: 2
+  priorityClassName: system-cluster-critical
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  podLabels:
+    example.com/team: storage
+  externalResizer:
+    handleVolumeInuseError: true
+storageClasses:
+  xfs:
+    isDefault: true
+    reclaimPolicy: Retain
+    mountOptions: [noatime, logbsize=256k]
+  ext4:
+    enabled: true
+    allowVolumeExpansion: false
+    mountOptions: [noatime, commit=30, errors=remount-ro]
+metrics:
+  podMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  prometheusRule:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack

@@ -1,0 +1,36 @@
+# Writes a marker file once (keeping any earlier one) and stays up, so the data can be checked after the pod moves.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hypervolume-test
+  namespace: default
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: writer
+      image: busybox:1.37
+      command:
+        - sh
+        - -c
+        - |
+          set -e
+          [ -f /data/marker ] || { date -u +%FT%TZ > /data/marker; hostname >> /data/marker; }
+          echo "marker:"; cat /data/marker; df -h /data
+          exec sleep 2147483647
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: hypervolume-test

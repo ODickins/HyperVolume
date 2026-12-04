@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <!-- LibraryImport (Devices/LinuxNative): the generated marshalling code is unsafe. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- No culture-sensitive behaviour is wanted in a node daemon, and the image then needs no libicu. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      Native AOT (the image's publish; see the Dockerfile). Also turns the trim/AOT analyzers on for every build, and
+      warnings are errors: every dependency must be AOT-compatible. Builds, tests and the sanity host stay JIT.
+      StripSymbols: the symbols go to HyperVolume.Csi.dbg, kept out of the image (the Dockerfile's symbols target).
+    -->
+    <PublishAot>true</PublishAot>
+    <StripSymbols>true</StripSymbols>
+  </PropertyGroup>
+
+  <!-- Linux-only: lets the platform analyzer flag Windows-only API use. -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Grpc.AspNetCore" />
+  </ItemGroup>
+
+  <!-- Vendored CSI spec (see Protos/README.md). Server stubs only; the tests generate their own client. -->
+  <ItemGroup>
+    <Protobuf Include="Protos\csi.proto" GrpcServices="Server" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HyperVolume.Protocol\HyperVolume.Protocol.csproj" />
+    <ProjectReference Include="..\HyperVolume.Transport\HyperVolume.Transport.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,266 @@
+{{- $kubeletDir := include "hypervolume-csi.kubeletDir" . }}
+{{- $pluginDir := include "hypervolume-csi.pluginDir" . }}
+{{- $pluginDirUnderKubeletDir := include "hypervolume-csi.pluginDirUnderKubeletDir" . }}
+{{- $node := .Values.node }}
+# The HyperVolume node plugin (design §2): one pod per Linux node with
+#   - hypervolume-csi        the driver (--mode node: Identity + Controller + Node), privileged, holds the agent key;
+#   - csi-provisioner        external-provisioner in --node-deployment mode (distributed provisioning);
+#   - node-driver-registrar  registers the driver's socket with kubelet;
+#   - liveness-probe         turns CSI Probe into an HTTP health check for the driver container.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: hypervolume-csi-node
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: hypervolume-csi
+    app.kubernetes.io/component: node
+    {{- include "hypervolume-csi.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hypervolume-csi
+      app.kubernetes.io/component: node
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: {{ $node.maxUnavailable }}
+  template:
+    metadata:
+      labels:
+        {{- with $node.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        app.kubernetes.io/name: hypervolume-csi
+        app.kubernetes.io/part-of: hypervolume
+        app.kubernetes.io/component: node
+      annotations:
+        {{- with $node.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        kubectl.kubernetes.io/default-container: hypervolume-csi
+    spec:
+      serviceAccountName: hypervolume-csi-node
+      {{- with $node.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Host-namespace mount checks read /proc/1/mountinfo (findmnt --task 1).
+      hostPID: true
+      {{- if $node.hostNetwork }}
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      # SIGTERM lets in-flight stage/unstage and detached agent operations finish (driver --shutdown-timeout below
+      # this). Staged mounts persist on the host across restarts; nothing is unmounted on shutdown.
+      terminationGracePeriodSeconds: {{ $node.terminationGracePeriodSeconds }}
+      {{- with $node.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $node.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $node.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: hypervolume-csi
+          image: {{ include "hypervolume-csi.driverImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --mode=node
+            - --endpoint=unix:///csi/csi.sock
+            - --key-file={{ include "hypervolume-csi.keyFile" . }}
+            - --kubelet-dir={{ $kubeletDir }}
+            - --http-port={{ .Values.driver.httpPort }}
+            - --log-level={{ .Values.driver.logLevel }}
+            - --agent-port={{ .Values.driver.agent.port }}
+            - --agent-connections={{ .Values.driver.agent.connections }}
+            - --agent-timeout={{ .Values.driver.agent.timeoutSeconds }}
+            - --agent-volume-timeout={{ .Values.driver.agent.volumeTimeoutSeconds }}
+            - --disk-identity={{ .Values.driver.diskIdentity }}
+            - --max-volumes-headroom={{ .Values.driver.maxVolumesHeadroom }}
+            - --shutdown-timeout={{ .Values.driver.shutdownTimeoutSeconds }}
+            {{- if .Values.pluginDir }}
+            - --plugin-dir={{ $pluginDir }}
+            {{- end }}
+          env:
+            # The orphan check reads this Node's status.volumesInUse.
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            # Root and privileged: mkfs, mount and bind mounts into kubelet's directories, O_EXCL opens and
+            # SCSI rescans of hot-attached disks. The image's default user (65532) is for the resizer.
+            privileged: true
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+          ports:
+            - name: healthz
+              containerPort: {{ $node.livenessProbe.port }}
+              protocol: TCP
+            # The driver's own /readyz and /metrics.
+            - name: http
+              containerPort: {{ .Values.driver.httpPort }}
+              protocol: TCP
+          # Ready = the agent answers (handshake with inventory and a storage ID), the startup self-check passed, and
+          # the node's storage ID hasn't changed since the driver started. Not ready never restarts anything.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            {{- toYaml $node.driver.readinessProbe | nindent 12 }}
+          # Process health only (CSI Probe through the liveness-probe sidecar); agent health is not liveness.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            {{- toYaml $node.driver.livenessProbe | nindent 12 }}
+          resources:
+            {{- toYaml $node.driver.resources | nindent 12 }}
+          volumeMounts:
+            - name: kubelet-dir
+              mountPath: {{ $kubeletDir }}
+              mountPropagation: Bidirectional
+            - name: plugin-dir
+              mountPath: /csi
+            {{- if not $pluginDirUnderKubeletDir }}
+            # pluginDir is outside kubeletDir: the driver reaches it (locks/) at its host path too.
+            - name: plugin-dir
+              mountPath: {{ $pluginDir }}
+            {{- end }}
+            - name: device-dir
+              mountPath: /dev
+            - name: sys-dir
+              mountPath: /sys
+            # The pool key: a directory mount (no subPath) so a Secret update reaches the file without a restart.
+            - name: auth
+              mountPath: /etc/hypervolume/auth
+              readOnly: true
+
+        - name: csi-provisioner
+          image: {{ include "hypervolume-csi.image" (dict "image" $node.provisioner.image) }}
+          imagePullPolicy: {{ $node.provisioner.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --node-deployment
+            - --node-deployment-immediate-binding=false
+            - --strict-topology
+            - --immediate-topology=false
+            - --extra-create-metadata
+            # ≥ 70 s (design §2); also bounds the startup NodeGetInfo, which waits up to 60 s for the agent.
+            - --timeout={{ $node.provisioner.timeout }}
+            # No snapshot support: no orphaned-finalizer sweep (and no snapshot RBAC).
+            - --snapshot-orphan-sweep-interval=0
+            - --http-endpoint=:{{ $node.provisioner.port }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: provisioner
+              containerPort: {{ $node.provisioner.port }}
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $node.provisioner.resources | nindent 12 }}
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+
+        - name: node-driver-registrar
+          image: {{ include "hypervolume-csi.image" (dict "image" $node.registrar.image) }}
+          imagePullPolicy: {{ $node.registrar.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path={{ $pluginDir }}/csi.sock
+            - --http-endpoint=:{{ $node.registrar.port }}
+          ports:
+            - name: registrar
+              containerPort: {{ $node.registrar.port }}
+              protocol: TCP
+          # Healthy while its registration socket exists.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: registrar
+            {{- toYaml $node.registrar.livenessProbe | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $node.registrar.resources | nindent 12 }}
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+
+        - name: liveness-probe
+          image: {{ include "hypervolume-csi.image" (dict "image" $node.livenessProbe.image) }}
+          imagePullPolicy: {{ $node.livenessProbe.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --http-endpoint=:{{ $node.livenessProbe.port }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $node.livenessProbe.resources | nindent 12 }}
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+
+      volumes:
+        - name: kubelet-dir
+          hostPath:
+            path: {{ $kubeletDir }}
+            type: Directory
+        # The driver's own directory: its socket, and locks/ for the per-volume flocks.
+        - name: plugin-dir
+          hostPath:
+            path: {{ $pluginDir }}
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: {{ include "hypervolume-csi.registrationDir" . }}
+            type: Directory
+        # The host's /dev: a container's own /dev is a start-time snapshot that never shows a hot-added disk.
+        - name: device-dir
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: sys-dir
+          hostPath:
+            path: /sys
+            type: Directory
+        # Created by the admin from `auth show-key` (NOTES.txt, docs/reference/runbook.md); never templated by this chart.
+        - name: auth
+          secret:
+            secretName: {{ .Values.auth.existingSecret }}
+            defaultMode: 0400

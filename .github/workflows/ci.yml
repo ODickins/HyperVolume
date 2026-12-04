@@ -1,0 +1,252 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+
+jobs:
+  # The whole solution builds on Linux (the agent with EnableWindowsTargeting); the cross-platform and CSI tests run
+  # here. The Agent's tests run in the windows job: a known set of them is Windows-only (ACLs, paths).
+  linux:
+    name: Linux build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build HyperVolume.slnx -p:EnableWindowsTargeting=true
+      - name: Test (Transport, Protocol, Csi)
+        run: |
+          for project in HyperVolume.Transport.Tests HyperVolume.Protocol.Tests HyperVolume.Csi.Tests; do
+            dotnet test "tests/$project" --no-build --logger "trx;LogFileName=$project.trx" --results-directory artifacts/test-results
+          done
+      # The pinned external-resizer against the built driver in resizer mode (Docker, no cluster): it must pick trivial mode.
+      - name: external-resizer startup (trivial mode)
+        run: test/resizer/run-resizer-startup.sh --configuration Debug
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-test-results
+          path: artifacts/test-results
+          if-no-files-found: ignore
+
+  # Root in a privileged container (the runner's Docker): the RequiresRoot tests (loop devices, mkfs, mount) and
+  # csi-sanity against the real driver with the fake agent (test/sanity/run-sanity.sh).
+  root:
+    name: Root tests and csi-sanity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Only to build csi-sanity: kubernetes-csi/csi-test publishes no binaries. Static (CGO_ENABLED=0): it runs in the
+      # Alpine test container below.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Build csi-sanity v5.6.0
+        run: |
+          CGO_ENABLED=0 GOBIN="$RUNNER_TEMP/bin" go install github.com/kubernetes-csi/csi-test/v5/cmd/csi-sanity@v5.6.0
+          sudo modprobe loop || true
+          echo "kernel $(uname -r)"
+      # Both run in a privileged mcr.microsoft.com/dotnet/sdk:11.0-alpine container (pinned in the scripts) with
+      # Alpine's xfsprogs/e2fsprogs/util-linux: the driver image's musl libc and tool versions (the pinned xfs mkfs
+      # options need xfsprogs >= 6.13; the runner's apt has 6.6).
+      - name: RequiresRoot tests
+        run: |
+          tools/run-root-tests.sh --logger "trx;LogFileName=RequiresRoot.trx" --logger "console;verbosity=normal" \
+            --results-directory /results
+      - name: csi-sanity
+        if: success() || failure()
+        run: CSI_SANITY="$RUNNER_TEMP/bin/csi-sanity" test/sanity/run-sanity-in-container.sh
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: root-and-sanity-results
+          path: |
+            artifacts/test-results
+            artifacts/sanity
+          if-no-files-found: ignore
+
+  # The driver image (src/HyperVolume.Csi/Dockerfile, Native AOT), built locally and never pushed: the build itself
+  # fails on a trim/AOT warning, a missing driver tool or a BusyBox applet; then the resizer startup check runs the image
+  # (non-root, read-only). The stripped symbols (the Dockerfile's symbols stage, from the build cache) are uploaded.
+  image:
+    name: Driver image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          rc=0
+          docker buildx build --platform linux/amd64 -f src/HyperVolume.Csi/Dockerfile --progress plain \
+            --build-arg VERSION=0.0.0-ci --build-arg REVISION="$GITHUB_SHA" -t hypervolume-csi:ci --load . \
+            > "$RUNNER_TEMP/build.log" 2>&1 || rc=$?
+          grep 'tool check: ' "$RUNNER_TEMP/build.log" | grep -v ' RUN ' || true
+          if [ "$rc" -ne 0 ]; then tail -60 "$RUNNER_TEMP/build.log"; exit "$rc"; fi
+          docker images hypervolume-csi:ci
+      - name: Resizer startup (image)
+        run: test/resizer/run-resizer-startup.sh --image hypervolume-csi:ci
+      - name: Export the driver's symbols
+        run: |
+          docker buildx build --platform linux/amd64 -f src/HyperVolume.Csi/Dockerfile --progress plain \
+            --build-arg VERSION=0.0.0-ci --build-arg REVISION="$GITHUB_SHA" --target symbols \
+            --output type=local,dest=artifacts/symbols .
+          ls -la artifacts/symbols
+      - name: Upload the symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hypervolume-csi-symbols
+          path: artifacts/symbols
+          if-no-files-found: error
+
+  # The plain-YAML deploy (deploy/kubernetes): every file and the kustomize output, strict, against the oldest
+  # supported Kubernetes minor and the latest (docs/reference/requirements.md). kubectl is preinstalled on the runner. That these
+  # files match the Helm chart (the source of truth) is checked in the chart job.
+  manifests:
+    name: Kubernetes manifests (kubeconform)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install kubeconform
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP/bin" kubeconform
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Render with kustomize
+        run: |
+          mkdir -p artifacts/manifests
+          kubectl kustomize deploy/kubernetes > artifacts/manifests/hypervolume-csi.yaml
+          grep -n 'image:' artifacts/manifests/hypervolume-csi.yaml
+      - name: kubeconform (1.35 minimum, 1.37 latest)
+        run: |
+          for version in 1.35.0 1.37.0; do
+            echo "== Kubernetes $version"
+            kubeconform -strict -summary -kubernetes-version "$version" -ignore-filename-pattern kustomization.yaml \
+              deploy/kubernetes artifacts/manifests/hypervolume-csi.yaml
+          done
+
+  # The Helm chart (charts/hypervolume-csi): test/chart/check-chart.sh (chart version = product version, helm lint
+  # --strict, helm template for kubeadm/k3s/all-on + kubeconform 1.35/1.37 with the Prometheus Operator CRD schemas,
+  # the render guards, the chart-vs-deploy/kubernetes equivalence, the RBAC diff against the pinned sidecars' upstream
+  # rbac.yaml), then the external-resizer startup check with the chart-rendered resizer arguments.
+  # ct lint (chart-testing) isn't run: it needs Python's yamale and yamllint on top; helm lint --strict and the
+  # schema cover the chart.
+  chart:
+    name: Helm chart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HELM_VERSION: v4.3.2
+      HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Install helm and kubeconform
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  $RUNNER_TEMP/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP" linux-amd64/helm && mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/bin/"
+          curl -sSfL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP/bin" kubeconform
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Chart checks
+        run: test/chart/check-chart.sh artifacts/chart
+      - name: external-resizer startup with the chart's resizer arguments
+        run: |
+          dotnet build src/HyperVolume.Csi
+          test/resizer/run-resizer-startup.sh --configuration Debug --chart artifacts/chart/kubeadm.yaml
+      - name: Upload renders
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart-renders
+          path: artifacts/chart
+          if-no-files-found: ignore
+
+  # build.ps1 on Windows: the whole solution's tests (the Agent's included; the CSI tests skip off Linux) and the agent
+  # publish, and the agent MSI (WiX v7; its OSMF EULA is accepted in the installer project by the owner's decision).
+  windows:
+    name: Windows build.ps1 (tests, agent publish, MSI)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: build.ps1
+        shell: pwsh
+        run: ./build.ps1
+      - name: Upload MSI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-msi
+          path: artifacts/msi/*.msi
+          if-no-files-found: error
+
+  # Every workflow file through actionlint (with the runner's shellcheck for the run: scripts), sha256-pinned.
+  actionlint:
+    name: Workflow lint (actionlint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install actionlint
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/bin" actionlint
+      - name: actionlint
+        run: |
+          shellcheck --version | head -n 2
+          "$RUNNER_TEMP/bin/actionlint" -color
+
+  # The release pipeline's dry run (.github/workflows/release-build.yml, docs/reference/releasing.md): every release artifact
+  # built as <Version>-dev.<run number> (image with SBOM + provenance as an OCI layout, pushed, signed and attested
+  # only in a throwaway local registry with an ephemeral key; chart package; MSI; rendered manifest; SHA256SUMS; notes)
+  # and uploaded as workflow artifacts. No registry login, no real signing, no release. Pushes to branches only (a
+  # pull request's push already ran it; a tag runs release.yml itself).
+  release-dry-run:
+    name: Release dry run
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+    with:
+      dry_run: true

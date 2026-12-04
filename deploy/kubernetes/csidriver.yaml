@@ -1,0 +1,17 @@
+# Design §2. attachRequired: false (no ControllerPublish: the attach happens in NodeStage through the local host's
+# agent), so Kubernetes creates no VolumeAttachments. storageCapacity stays false until capacity tracking (Stage 13).
+# Keep this object across reinstalls: deleting it while volumes exist stops kubelet from unmounting them.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: csi.hypervolume.io
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+spec:
+  attachRequired: false
+  podInfoOnMount: false
+  fsGroupPolicy: File
+  storageCapacity: false
+  requiresRepublish: false
+  volumeLifecycleModes:
+    - Persistent

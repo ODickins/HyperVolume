@@ -1,0 +1,16 @@
+{{- if .Values.namespace.create }}
+# The node plugin is privileged (hostPID, hostPath, Bidirectional mount propagation), so the namespace must allow
+# privileged pods under Pod Security Admission. Nothing else should run in it: anyone who can create pods or exec
+# here can read the pool key's Secret (docs/reference/runbook.md, "Who can read the key"). Kept on uninstall (with the Secret).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    {{- include "hypervolume-csi.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged
+  annotations:
+    helm.sh/resource-policy: keep
+{{- end }}

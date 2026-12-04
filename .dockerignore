@@ -1,0 +1,20 @@
+# Build context for src/HyperVolume.Csi/Dockerfile (context = repo root). Only what the CSI publish needs is sent.
+**/bin/
+**/obj/
+**/TestResults/
+.git/
+.github/
+.claude/
+.vs/
+.vscode/
+.idea/
+artifacts/
+docs/
+deploy/
+installer/
+test/
+tests/
+tools/
+src/HyperVolume.Agent/
+**/*.user
+**/*.swp

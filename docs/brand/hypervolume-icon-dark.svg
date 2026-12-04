@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="78 38 124 124" width="512" height="512">
+<title>HyperVolume</title>
+  <polygon points="140,46 187,73 187,127 140,154 93,127 93,73" fill="#2B5486" stroke="#2B5486" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M116 112 v12 a24 7 0 0 0 48 0 v-12 a24 7 0 0 1 -48 0z" fill="#9FB8D9"/>
+  <path d="M116 96 v12 a24 7 0 0 0 48 0 v-12 a24 7 0 0 1 -48 0z" fill="#FFFFFF"/>
+  <ellipse cx="140" cy="96" rx="24" ry="7" fill="#14B8A6"/>
+  <rect x="121" y="70" width="10" height="10" rx="2" fill="#14B8A6"/>
+  <rect x="135" y="70" width="10" height="10" rx="2" fill="#FFFFFF"/>
+  <rect x="149" y="70" width="10" height="10" rx="2" fill="#14B8A6"/></svg>

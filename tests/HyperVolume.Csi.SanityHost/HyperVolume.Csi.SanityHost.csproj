@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Test-only: the real CSI driver (node mode, CsiApp.Build) for csi-sanity (test/sanity/run-sanity.sh), with two services
+    swapped in through configureServices: the agent transport is a Unix socket to the fake agent's console host, and the
+    block-device locator maps each attached volume to a loop device (tests/Shared/LoopDevices.cs, shared with the root
+    tests). Never ships; the production binary has no test switches. Linux and root only.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <!-- Aliased as in HyperVolume.Csi.Tests, so tests/Shared/LoopDevices.cs compiles the same in both. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\HyperVolume.Csi\HyperVolume.Csi.csproj" Aliases="driver" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\LoopDevices.cs" Link="LoopDevices.cs" />
+  </ItemGroup>
+
+</Project>
