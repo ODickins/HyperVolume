@@ -487,6 +487,7 @@ Verified on a real host with VM `K3S` (ID `9fb76e3e-96b6-475b-b29f-fc92db5d87a1`
 
 ## Installer
 - Per-machine, `Program Files\HyperVolume\Agent`, fixed UpgradeCode + MajorUpgrade. Service `HyperVolumeAgent` ("HyperVolume Agent"), registered with the argument `run` (`ServiceInstall Arguments="run"`), auto start, restart on failure ×3 after 10 s.
+- Icon: `docs/brand/hypervolume.ico` on the agent exe (`ApplicationIcon`, set only when building on Windows: elsewhere the SDK warns NETSDK1074) and in Add/Remove Programs (`<Icon>` + `ARPPRODUCTICON`; the wixproj passes `BrandDir`).
 - `VHDROOT` property: dialog with browse, or `msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="C:\ClusterStorage\Volume1\hypervolume" /qn`. Fresh install with no VHDROOT defaults to `<system drive>\ClusterStorage\Volume1\HyperVolume`. A deferred, non-impersonated custom action runs `HyperVolume.Agent.exe configure --vhd-root "[VHDROOT]" --create-vhd-root` before the service starts. On upgrade without VHDROOT nothing is written.
 - Uninstall removes program files, service, event source and the GuestCommunicationServices key. It never touches VhdRoot (marker, `_config`, `_hosts`), agent.json, `cluster.lastgood.json` or logs.
 - The MSI only writes the bootstrap `agent.json` (via `configure`) and the legacy marker. On first start the agent gives the marker its storage ID and seeds `<VhdRoot>\_config\cluster.json` from defaults (or from cluster sections left in an older `agent.json`), so a fresh default install works with no further steps.
