@@ -48,6 +48,10 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
   the file, while the VM's memory still holds a mounted filesystem. The lease is the only protection → plan 06 pins
   Saved VMs' leases.
 - Not yet checked across two hosts on a CSV.
+- A disk **can't be removed from a Saved VM**: `Remove-VMHardDiskDrive` fails "… because it is in a saved state"
+  (2026-12-04). So the only ways to free a Saved VM's disk are resuming it, discarding its state (`Remove-VMSavedState`)
+  or turning it off (`Stop-VM -TurnOff`): each makes the VM Off or Running, which the agent handles. `Save-VM` gives
+  `EnabledState` 6.
 
 ### Lease behaviour under a partition and a power-off (2026-12-04)
 - Leases are renewed by the host's agent whatever the guest's health: during a network partition the lease of the cut

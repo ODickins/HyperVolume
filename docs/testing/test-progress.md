@@ -52,8 +52,21 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       all Kubernetes node detection + toleration); on `setup2`'s return its NodeUnpublish/NodeUnstage succeeded without
       touching the disk now on `setup`
 - [ ] Force-deleted **node** (`kubectl delete node`) during a partition
-- [ ] Hung guest (kernel panic; VM stays Running): lease renewed, `volumeInUse` elsewhere, freed by `Stop-VM -TurnOff`
-- [ ] Guest reboot; VM Off with a StatefulSet pod; host failure (failover cluster); transient CSV error; Gen1 / no SCSI
+- [x] **Hung guest** — PASS on 0.1.1-upgradetest (2026-12-04): a Deployment writer (30 s not-ready/unreachable
+      tolerations) on `setup2`; `kernel.panic=0` and `sysrq c` at 21:51:02: Hyper-V kept the VM Running (heartbeat
+      `LostCommunication`); NotReady 21:51:43; evicted 21:52:08; the replacement on `setup` was refused on every retry
+      with `FailedPrecondition` "volumeInUse: … is attached to VM Test VM 2 on this host" for 1 minute, lease renewed
+      throughout (generation 1); `volume show`: "in use here by Test VM 2 (Running)", advice power off / detach.
+      `Stop-VM -TurnOff` 21:53:07 → disk removed and lease released 21:53:10.1, attached to `setup` 21:53:10.7,
+      replacement Running 21:53:15 and continued from line 21 (the old writer's last line) with 22. Nothing forced
+      the disk off the hung VM: freeing it took the human decision
+- [x] **Guest reboot** — PASS on 0.1.1-upgradetest (2026-12-04): a marker written and synced to `rc1-test`'s volume,
+      then `systemctl reboot` in `setup2` at 21:54:29; the VM never went Off, so the disk stayed attached at the host
+      and its lease held; after boot one `FailedMount` while the driver wasn't registered yet, then the driver
+      (21:56:09) staged with "already attached: True" at the same LUN 2, published, and the pod (restart 3, 21:56:11)
+      read the marker. Also: after the hung-guest power-off, `Start-VM` brought `setup2` Ready in < 1 min and
+      `rc1-test` was restaged (re-attached) by itself
+- [ ] VM Off with a StatefulSet pod; host failure (failover cluster); transient CSV error; Gen1 / no SCSI
       controller; DaemonSet rollout during mkfs; agent stopped for 2 minutes (M2 §5)
 - [ ] Device removed under a staged volume; SCSI slots full (`noFreeSlot`)
 
@@ -123,9 +136,24 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       Ctrl+C) on the host console (plan 03; only ~20 entries so far: paging over large logs still to do)
 - [x] rc.2: `logs level` show, `debug --for 10m` (expiry shown, "not applied yet" right after), `reset` (plan 04;
       two-host behaviour still to do)
-- [ ] Plan 01: no-argument help with the service running; `run` refused while the service runs; unelevated `run`
-      refused; console agent then service start refused; 10× `Restart-Service` with no failure; MSI over itself and a
-      major upgrade (no rollback); killed console agent then service start; mutex owner and DACL; non-admin squatting
+- [x] **Plan 01 on rc.2** (2026-12-04) — PASS: 10× `Restart-Service` back to back (21:39:05–21:39:33), every one
+      Running, a stopped/started pair in the Event Log each time, no Error or refusal; unelevated `run` → Fatal "must
+      run elevated", exit 1, Event Log Error; console `run` (21:40:07) then `Start-Service` refused after the 10 s
+      wait (Event Log 21:40:26 "another agent instance is already running"), service stayed Stopped; console agent
+      killed (`Stop-Process -Force`) → service started (21:40:39); mutex SDDL `O:BAG:SYD:P(A;;0x1f0001;;;SY)(A;;0x1f0001;;;BA)`;
+      a non-admin creating `Global\HyperVolume.Agent` → access denied. No "ended without releasing" Warning after the
+      kill, as expected: the killed process held the only handle, so the mutex was destroyed and the service created a
+      new one (abandonment only shows while another handle keeps it alive; unit-tested)
+- [x] Plan 01 on rc.2, continued — PASS: no-argument help with the service running (summary, exit 0, service still
+      Running); `run` while the service runs → Fatal "another agent instance is already running", exit 1, at once;
+      MSI repair over itself (`msiexec /fa`, every file replaced): exit 0, service stopped 21:43:05 and started
+      21:43:10, agent.json and the pool key intact (`auth list` ACL ok), no errors
+- [x] **MSI major upgrade** — PASS (2026-12-04): rc.2 (ProductVersion 0.1.0) → a local `build.ps1 -Version
+      0.1.1-upgradetest` MSI (0.1.1, `rc2-followups` bde5f98) with `msiexec /i … /qn`: exit 0, one product entry
+      afterwards (0.1.1, new ProductCode), rc.2 stopped 21:47:43 and 0.1.1-upgradetest started 21:47:49, agent.json
+      and the pool key intact, no errors, no rollback. On the cluster: the writer wrote every second through it (no gap
+      over 3 s), no driver restart, no readiness drop logged (the 6 s gap fell between handshakes). rc MSIs share
+      ProductVersion 0.1.0, so rc → rc isn't an upgrade: uninstall first, as documented
 - [ ] Plan 02 (colour): conhost and Windows Terminal (dark and light); redirected output has no escape codes;
       `Enter-PSSession` plain; `NO_COLOR` / `--no-colour`; magenta and dim readable on the blue PowerShell 5.1 console;
       Ctrl+C restores the console; `run`'s console log
@@ -133,7 +161,14 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       never blocking the service's writes, non-admin access, redirected output, Ctrl+Break, lazy NTFS size kept up with
 - [ ] Plan 04 (log levels): two hosts follow `logs level debug`; per-host level with expiry; reset; no key in any log
       at Verbose through a full lifecycle; "not applied yet" right after a change
-- [ ] Plan 05 (support): snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
+- [x] **Plan 05 single host** — PASS on 0.1.1-upgradetest (2026-12-04): `support snapshot` → `_support\<HOST>_<time>`
+      (469 KiB; 26 collectors: 24 ok, 2 skipped, 0 failed, 0 timed out), exit 0; snapshot folder ACL SYSTEM +
+      Administrators only; `summary.txt` right (OS, hardware, not clustered, agent/MSI version, mutex, root, storage
+      ID, cluster.json hash = applied hash, pools, keys "no problems", both Save stop actions in PROBLEMS); `support
+      list` (share/local/packs); `support pack --latest` → 64 KiB zip, exit 0; unpacked with the inner zips (46 files):
+      the pool key, with and without dashes, in **0** files; `support clean --older-than 1 --confirm` → nothing to
+      delete, exit 0
+- [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
       Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`
@@ -164,8 +199,13 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       2 s; "holding this host's 1 live lease(s) for 1 VM(s), taken from the lease files" (17:15:43); Error at 17:16:24;
       the guard abandoned two hung listings; the writer's lease held throughout (generation 1, renewed after recovery);
       "Hyper-V answers again" 17:18:28
-- [ ] Short TTL (30/10) with VMMS suspended longer than the TTL: the lease never lapses (hold ticker); timing Warning at
-      start
+- [x] **Short TTL (30/10) with VMMS suspended longer than the TTL** — PASS on rc.2 (2026-12-04, VMMS suspended
+      21:28:56–21:31:27, 5× the TTL): timing Warning on apply ("… is 20 s, not more than … (45 s)"); hold-only from
+      21:29:27, Error at 21:29:57 ("Holding 2 lease(s) for 2 VM(s) from the listing at …"); the writer's lease, read
+      every 5 s, renewed every 10–15 s, never closer than 15 s to expiry, generation 1 throughout; the writer wrote one
+      line a second with no gap over 3 s; `hyperVUnavailable` `AgentWarning` events on both nodes; "Hyper-V answers
+      again" 21:31:27. Follow-up: both `AgentWarning` events repeat their advice (the agent's message plus the driver's
+      own sentence saying the same)
 - [ ] One slow or unreadable VHDX: the cycle still pins a newly Saved VM; no Hyper-V alarm
 - [x] **Request while VMMS is stuck** — PASS on rc.2: a new PVC's CreateVolume answered `Unavailable` (retried 9 times),
       nothing hung; created and mounted on its own 48 s after recovery. Follow-up: after an agent restart during the
@@ -177,12 +217,15 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       present with the disk, releases after `Remove-VM`, audit line written; refuses (without `--force`) when the
       cluster can't be asked or a `_hosts` file is unreadable; on a failover cluster, refuses while the VM resource
       exists
-- [ ] Can a disk be removed from a Saved VM?
+- [x] **Can a disk be removed from a Saved VM?** — No (2026-12-04): `Remove-VMHardDiskDrive` on a Saved VM fails with
+      "Cannot remove device 'Virtual Hard Disk' from 'Test VM 2' because it is in a saved state"; `Save-VM` gives
+      `EnabledState` 6 (Saved)
 - [ ] A Save longer than 120 s: lease live while saving, pinned once saved
 - [ ] FastSaved: `EnabledState` 32779? Does `vmwp` keep the disk open?
 - [x] **`Remove-VMSavedState` on a Saved VM** — PASS on rc.2: saved 17:20:30 → pinned 17:20:34; `Remove-VMSavedState`
       17:20:47 → VM Off → "Removed volume … because the VM is off" and lease released 17:20:54 (7 s); volume free
-- [ ] `Stop-VM -TurnOff` on a Saved VM (the documented alternative)
+- [x] **`Stop-VM -TurnOff` on a Saved VM** — PASS on 0.1.1-upgradetest (2026-12-04): saved 21:56:46 → pinned
+      21:56:50; `Stop-VM -TurnOff -Force` 21:57:02 → Off → disk removed and lease released 21:57:10 (8 s); volume free
 - [ ] Host reboot with the Save stop action: `sc.exe queryex` shows `ACCEPTS_PRESHUTDOWN` (preshutdown timeout left at Windows' default);
       "PRESHUTDOWN: pinning …" logged; lease pinned throughout; attach from the other node refused; unpinned after the
       VM resumes; shutdown delayed by at most ~40 s
@@ -209,11 +252,22 @@ Kubernetes events:
       volume is usable again
 - [ ] For both: timeline of last acknowledged write → lease expiry or release → attach elsewhere → first new write;
       no window where two VMs could write
+- [x] **Lost attach response, single host** — PASS on rc.2 (2026-12-04): new 2 GiB PVC on `setup`, the driver
+      container SIGKILLed the moment the disk appeared in the guest (21:35:48.957, 2.6 s after the pod, before mkfs:
+      `blkid` exit 2); kubelet got `Unavailable` (EOF), the restarted driver's NodeStage at 21:35:50.669 got
+      "already attached: True" at the same LUN 3, one disk only, identity confirmed, blank → xfs, staged and published;
+      the pod read its file. Not hit: a kill during mkfs (mkfs of 2 GiB takes ~30 ms). Still to repeat on the cluster
+      (§8b) with a connection drop rather than a killed driver
 - [ ] **Lost attach response** (code walkthrough, then a fault test): the agent attaches the disk but the reply never
       reaches the CSI (connection drop / driver killed after the attach, before the reply). The retry must be safe:
       today attach decides "attached to the caller" first from a fresh listing and answers `alreadyAttached: true`
       with the same placement (V3-001); NodeStage then finds the device and doesn't format a disk that has data.
       Walk the code path, then test it by killing the driver right after the agent logs the attach
+- [x] **Lost detach response, single host** — PASS on rc.2 (2026-12-04): pod deleted, the driver SIGKILLed the moment
+      the disk left the guest (21:36:50.738, NodeUnstage's device delete); kubelet's UnmountDevice failed while the
+      driver restarted (crash back-off 10 s), the restarted driver's handshake showed 1 managed disk (the 2 GiB one
+      detached), and the retried NodeUnstage succeeded at 21:37:06 ("Unstaged volume …"); `setup2`'s volume untouched;
+      PVC delete → PV gone in < 8 s
 - [ ] Same for a lost **detach** response (NodeUnstage retried after the agent detached): must succeed without
       touching another VM's attachment (seen once on k3s after a power-off; repeat on the cluster)
 
