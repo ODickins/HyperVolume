@@ -428,7 +428,7 @@ public static class LogsCommand
         writer.UsageLine($"      elevation and is audited; see 'logs {LogLevelCommand.Verb} --help'.");
         writer.UsageLine("");
         writer.UsageLine("Filters (logs and logs tail):");
-        writer.UsageLine($"  {LogFilters.SinceFlag} <t>, {LogFilters.UntilFlag} <t>   30m, 2h, 3d back from now; a date (2026-12-04); or a local time (2026-12-04T13:00).");
+        writer.UsageLine($"  {LogFilters.SinceFlag} <t>, {LogFilters.UntilFlag} <t>   30m, 2h, 3d back from now; a date (2026-12-04); a local time (2026-12-04T13:00, or 13:00 for today).");
         writer.UsageLine($"  {LogFilters.LevelFlag} <level>          Minimum level: vrb, dbg, inf, wrn, err, ftl (or the full names). Entries without a level are left out.");
         writer.UsageLine($"  {LogFilters.LogFlag} <kind>[,<kind>]    Only these logs, by the kinds found in the folder (e.g. agent, audit). Default: all.");
         writer.UsageLine($"  {LogFilters.GrepFlag} <text>            Entries containing this text anywhere (case-insensitive; plain text, not a regex).");

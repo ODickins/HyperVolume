@@ -16,6 +16,18 @@ HyperVolume runs on a single standalone Hyper-V host or on a Hyper-V failover cl
 > [!IMPORTANT]
 > On a cluster, install HyperVolume on **every** host with the **same** VHDX folder path, such as `C:\ClusterStorage\Volume1\HyperVolume`. Every host must point at the same folder, because that's where the shared configuration, pool keys and leases that keep the hosts in step are stored.
 
+### Prepare the node VMs
+
+Set each Kubernetes node VM to **shut down** when its host does, rather than be saved, and turn off checkpoints. A saved VM keeps its volumes' state in its memory, so HyperVolume holds those volumes for it until it's resumed or turned off; a checkpoint chains the VM's disks, which blocks attaching and resizing them.
+
+Hyper-V changes the automatic stop action only while the VM is **off**, so do this before the VM's first start, or shut it down first (drain the node beforehand if it's already in the cluster):
+
+```powershell
+Stop-VM -Name <node vm>
+Set-VM -Name <node vm> -AutomaticStopAction ShutDown -CheckpointType Disabled
+Start-VM -Name <node vm>
+```
+
 ## 1. Install the agent on each Hyper-V host
 
 Install the HyperVolume agent on **every** Hyper-V host your Kubernetes node VMs will run on.

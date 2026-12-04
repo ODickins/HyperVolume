@@ -520,7 +520,7 @@ public static class SupportCommand
         {
             if (LogFilters.ParseTime(since, context.Environment.Time.GetUtcNow(), context.LocalZone) is not { } parsed)
             {
-                error.ErrorLine($"{SinceFlag} '{since}' is not a time: use a duration back from now (30m, 2h, 3d), a date (2026-12-04) or a local date and time (2026-12-04T13:00).");
+                error.ErrorLine($"{SinceFlag} '{since}' is not a time: use a duration back from now (30m, 2h, 3d), a date (2026-12-04), a local date and time (2026-12-04T13:00) or a local time today (13:00).");
                 return new UsageRefused();
             }
 

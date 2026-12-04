@@ -72,6 +72,7 @@ public sealed class VolumeReconciler(
     private IReadOnlyList<string>? _allowedPatterns;
     private bool _inactive;
     private readonly VirtualDiskSizeCache _sizes = new(hyperV);
+    private readonly HashSet<VolumeKey> _unreadableSizes = [];
 
     /// <summary>Read live: cluster.json changes apply from the next cycle.</summary>
     private ReconcilerOptions Options => reconcilerOptions.CurrentValue;
@@ -744,20 +745,22 @@ public sealed class VolumeReconciler(
         _failedListings++;
         _firstFailure ??= now;
         var vmCount = holds.Leases.Select(l => l.VmId).Distinct().Count();
-        var from = holds.ListedUtc is { } listed ? listed.ToString("o", System.Globalization.CultureInfo.InvariantCulture) : "the lease files (no listing since the agent started)";
+        var from = holds.ListedUtc is { } listed
+            ? "the listing at " + listed.ToString("o", System.Globalization.CultureInfo.InvariantCulture)
+            : "the lease files (no listing since the agent started)";
         if (!_alarmed && (_failedListings >= AlarmAfterFailures || now - _firstFailure >= AlarmAfter))
         {
             _alarmed = true;
             _unavailableWarnings.ShouldLog("unavailable");
             logger.LogError(
-                "Hyper-V isn't answering on this host since {Since:o} ({Reason}). Holding {Count} lease(s) for {VmCount} VM(s) from the listing at {ListedAt}, and changing nothing else: no acquire, detach, release or clean-up until Hyper-V answers. Volumes on this host can't be attached or detached meanwhile. See the runbook: Hyper-V not answering.",
+                "Hyper-V isn't answering on this host since {Since:o} ({Reason}). Holding {Count} lease(s) for {VmCount} VM(s) taken from {HoldsFrom}, and changing nothing else: no acquire, detach, release or clean-up until Hyper-V answers. Volumes on this host can't be attached or detached meanwhile. See the runbook: Hyper-V not answering.",
                 _firstFailure, reason, holds.Leases.Count, vmCount, from);
             _holdState.SetUnavailableSince(_firstFailure);
         }
         else if (_alarmed && _unavailableWarnings.ShouldLog("unavailable"))
         {
             logger.LogWarning(
-                "Hyper-V still isn't answering (since {Since:o}; {Reason}): still holding {Count} lease(s) for {VmCount} VM(s) from the listing at {ListedAt}. Volumes on this host can't be attached or detached until Hyper-V answers.",
+                "Hyper-V still isn't answering (since {Since:o}; {Reason}): still holding {Count} lease(s) for {VmCount} VM(s) taken from {HoldsFrom}. Volumes on this host can't be attached or detached until Hyper-V answers.",
                 _firstFailure, reason, holds.Leases.Count, vmCount, from);
         }
         else if (!_alarmed && _repeats.IsNew("hyperv-not-answering"))
@@ -902,8 +905,8 @@ public sealed class VolumeReconciler(
             {
                 logger.LogWarning(
                     vm.StopAction == VmAutomaticStopAction.Save
-                        ? "VM {VmName} ({VmId}) has HyperVolume disks and its automatic stop action is {StopAction}: a host shutdown saves it with its volumes' state in memory, so its volumes stay held (leases pinned) until it is resumed or turned off. Node VMs should shut down cleanly. Run: Set-VM -Name '{VmName}' -AutomaticStopAction ShutDown"
-                        : "VM {VmName} ({VmId}) has HyperVolume disks and its automatic stop action is {StopAction}: a host shutdown cuts its power and loses data not yet written to its volumes. Node VMs should shut down cleanly. Run: Set-VM -Name '{VmName}' -AutomaticStopAction ShutDown",
+                        ? "VM {VmName} ({VmId}) has HyperVolume disks and its automatic stop action is {StopAction}: a host shutdown saves it with its volumes' state in memory, so its volumes stay held (leases pinned) until it is resumed or turned off. Node VMs should shut down cleanly. Hyper-V changes the stop action only while the VM is off: drain the node, shut the VM down, run Set-VM -Name '{VmName}' -AutomaticStopAction ShutDown, then start it and uncordon the node."
+                        : "VM {VmName} ({VmId}) has HyperVolume disks and its automatic stop action is {StopAction}: a host shutdown cuts its power and loses data not yet written to its volumes. Node VMs should shut down cleanly. Hyper-V changes the stop action only while the VM is off: drain the node, shut the VM down, run Set-VM -Name '{VmName}' -AutomaticStopAction ShutDown, then start it and uncordon the node.",
                     vm.Name, vm.Id, vm.StopAction, vm.Name);
             }
         }
@@ -1012,18 +1015,29 @@ public sealed class VolumeReconciler(
             if (result.Value is VirtualDiskSize size)
             {
                 sizes[key] = size.VirtualSizeBytes;
+                if (_unreadableSizes.Remove(key))
+                {
+                    logger.LogInformation("The virtual size of volume {Volume} can be read again; pool usage is complete", key);
+                }
             }
             else
             {
                 sizes[key] = null;
-                if (result.Value is HyperVError error && _repeats.IsNew($"size|{key}"))
+                if (result.Value is HyperVError error)
                 {
-                    logger.LogWarning("Cannot read the virtual size of volume {Volume}; pool usage is incomplete: {Error}", key, error.Message);
+                    _unreadableSizes.Add(key);
+                    if (_repeats.IsNew($"size|{key}"))
+                    {
+                        logger.LogWarning(
+                            "Cannot read the virtual size of volume {Volume}; pool usage is incomplete (while it can't be read, creates and resizes in a pool with a quota answer notReady): {Error}",
+                            key, error.Message);
+                    }
                 }
             }
         }
 
         _sizes.Retain(scan.Disks.Values.Select(f => f.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _unreadableSizes.IntersectWith(scan.Disks.Keys);
         return sizes;
     }
 

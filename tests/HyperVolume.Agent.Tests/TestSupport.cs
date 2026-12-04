@@ -228,6 +228,12 @@ public sealed class FakeHyperVHost : IHyperVHost
 
     public string? RemoveError { get; set; }
 
+    /// <summary>Paths whose next N size reads fail with a Hyper-V error, then succeed.</summary>
+    public Dictionary<string, int> TransientSizeErrors { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Paths whose size reads time out.</summary>
+    public HashSet<string> SizeTimeouts { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Virtual sizes by path (case-insensitive); unknown paths get <see cref="DefaultVirtualSize"/>.</summary>
     public Dictionary<string, long> VirtualSizes { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -247,6 +253,17 @@ public sealed class FakeHyperVHost : IHyperVHost
     public Task<VirtualDiskSizeResult> GetVirtualDiskSizeAsync(string path, CancellationToken cancellationToken)
     {
         SizeQueries++;
+        if (TransientSizeErrors.TryGetValue(path, out var left) && left > 0)
+        {
+            TransientSizeErrors[path] = left - 1;
+            return Task.FromResult<VirtualDiskSizeResult>(new HyperVError("returned 32768 (test)", "returned 32768"));
+        }
+
+        if (SizeTimeouts.Contains(path))
+        {
+            return Task.FromResult<VirtualDiskSizeResult>(HyperVError.Timeout("size read timed out (test)"));
+        }
+
         return Task.FromResult<VirtualDiskSizeResult>(SizeErrors.Contains(path)
             ? new HyperVError("size unavailable (test)")
             : new VirtualDiskSize(VirtualSizes.GetValueOrDefault(path, DefaultVirtualSize)));

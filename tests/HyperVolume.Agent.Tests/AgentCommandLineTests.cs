@@ -297,4 +297,64 @@ public sealed class CommandHelpTests : IDisposable
         Assert.Contains($"config {ConfigValidateCommand.Validate} <path>", _err.ToString(), StringComparison.Ordinal);
         Assert.Equal("", _out.ToString());
     }
+
+    [Theory]
+    [InlineData("add", "--help")]
+    [InlineData("set", "-h")]
+    [InlineData("remove-pattern", "/?")]
+    public async Task Pool_HelpStraightAfterTheVerb_IsUsage(string verb, string form)
+    {
+        var context = new PoolCommandContext(SettingsPath, "hv01", TimeProvider.System, () => false, new FakeHyperVHost(), new FakeAclVerifier(),
+            Serilog.Core.Logger.None, _out, _err, @"CONTOSO\admin1");
+        AssertUsageOnStdout(await PoolCommand.RunAsync([verb, form], context), $"pool {PoolCommand.AllowImplicit}");
+    }
+
+    [Fact]
+    public async Task Volume_ShowHelp_IsUsage()
+    {
+        var context = new VolumeCommandContext(SettingsPath, "hv01", TimeProvider.System, () => false, new FakeHyperVHost(), _out, _err);
+        AssertUsageOnStdout(await VolumeCommand.RunAsync(["show", "--help"], context), $"volume {VolumeCommand.Show}");
+    }
+
+    [Fact]
+    public void Auth_InitHelp_IsUsage()
+    {
+        var context = new AuthCommandContext(SettingsPath, "hv01", TimeProvider.System, () => false, new PlainPoolFolderCreator(), new FakeAclVerifier(),
+            Serilog.Core.Logger.None, _out, _err, @"CONTOSO\admin1");
+        AssertUsageOnStdout(AuthCommand.Run(["init", "--help"], context), $"auth {AuthCommand.RotateKey}");
+    }
+
+    [Fact]
+    public void Storage_ShowHelp_IsUsage() =>
+        AssertUsageOnStdout(StorageCommand.Run(["show", "-h"], SettingsPath, "hv01", TimeProvider.System, Serilog.Core.Logger.None, _out, _err), $"storage {StorageCommand.RegenerateId}");
+
+    [Theory]
+    [InlineData("help")]
+    [InlineData("--help")]
+    public void AsksForHelp_OnlyStraightAfterTheVerb_AndNotTheBareWordThere(string form)
+    {
+        Assert.True(CommandLine.AsksForHelp([form]));
+        Assert.Equal(form != "help", CommandLine.AsksForHelp(["add", form]));
+        Assert.False(CommandLine.AsksForHelp(["set", "prod", "--description", form]));
+    }
+
+    [Fact]
+    public void ConfigureUnelevated_IsRefusedAfterUsage_AndWritesNothing()
+    {
+        Assert.Equal(ConfigureCommand.ExitFailure, ConfigureCommand.Run(["--port", "54810"], SettingsPath, _out, _err, secureSettingsDirectory: false, isElevated: () => false));
+        Assert.Contains("must run elevated", _err.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(SettingsPath));
+        Assert.Equal(ConfigureCommand.ExitUsage, ConfigureCommand.Run(["--bogus"], SettingsPath, _out, _err, secureSettingsDirectory: false, isElevated: () => false));
+    }
+
+    [Fact]
+    public void StorageRegenerateUnelevated_IsRefused_ButShowIsNot()
+    {
+        Assert.Equal(StorageCommand.ExitFailure, StorageCommand.Run(["regenerate-id", "--confirm"], SettingsPath, "hv01", TimeProvider.System, Serilog.Core.Logger.None, _out, _err, () => false));
+        Assert.Contains("must run elevated", _err.ToString(), StringComparison.Ordinal);
+
+        _err.GetStringBuilder().Clear();
+        StorageCommand.Run(["show"], SettingsPath, "hv01", TimeProvider.System, Serilog.Core.Logger.None, _out, _err, () => false);
+        Assert.DoesNotContain("must run elevated", _err.ToString(), StringComparison.Ordinal);
+    }
 }

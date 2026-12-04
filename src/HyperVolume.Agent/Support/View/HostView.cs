@@ -309,7 +309,7 @@ public static class HostView
 
         foreach (var vm in attached.Values.SelectMany(list => list).Select(a => a.Vm).Where(vm => vm.StopAction == VmAutomaticStopAction.Save).DistinctBy(vm => vm.Id))
         {
-            problems.Add($"VM {vm.Name} has HyperVolume disks and its automatic stop action is Save (vmAutomaticStopSaves): a host shutdown saves it and its volumes stay held until it is resumed or turned off; set it to ShutDown");
+            problems.Add($"VM {vm.Name} has HyperVolume disks and its automatic stop action is Save (vmAutomaticStopSaves): a host shutdown saves it and its volumes stay held until it is resumed or turned off; set it to ShutDown (Hyper-V changes it only while the VM is off: drain the node and shut the VM down first)");
         }
 
         if (input.HyperVUnavailableSince is { } since)

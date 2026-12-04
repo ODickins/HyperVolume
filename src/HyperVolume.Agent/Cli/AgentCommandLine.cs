@@ -109,7 +109,7 @@ public static class AgentCommandLine
         writer.WriteLine(CliStyle.Heading, "Setup");
         Entry(writer, ConfigureCommand.Name, "Create or change this host's agent.json (VHDX root, port, polling, logging).");
         Entry(writer, $"{ConfigValidateCommand.Name} {ConfigValidateCommand.Validate}", $"Check an agent.json or cluster.json file with the agent's own rules.{NoElevation}");
-        Entry(writer, $"{StorageCommand.Name} {StorageCommand.Show}", "Show the VHDX root's storage ID.");
+        Entry(writer, $"{StorageCommand.Name} {StorageCommand.Show}", $"Show the VHDX root's storage ID.{NoElevation}");
         Entry(writer, $"{StorageCommand.Name} {StorageCommand.RegenerateId}", $"Give a copied VHDX root a new storage ID (needs {StorageCommand.ConfirmFlag}).");
         writer.WriteLine();
 

@@ -78,7 +78,7 @@ public static partial class VolumeCommand
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(context);
         var (output, error) = (context.Output, context.Error);
-        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        if (CommandLine.AsksForHelp(args))
         {
             WriteUsage(output);
             return ExitSuccess;
@@ -239,8 +239,9 @@ public static partial class VolumeCommand
 
         foreach (var saving in (local ?? []).Where(a => a.Vm.StopAction == VmAutomaticStopAction.Save).Select(a => a.Vm).DistinctBy(vm => vm.Id))
         {
-            Field(output, "Stop action:", CliSpan.WarningText($"VM {saving.Name} is saved at a host shutdown (automatic stop action Save); node VMs should shut down: "),
-                CliSpan.Untrusted($"Set-VM -Name '{saving.Name}' -AutomaticStopAction ShutDown", CliStyle.Command));
+            Field(output, "Stop action:", CliSpan.WarningText($"VM {saving.Name} is saved at a host shutdown (automatic stop action Save); node VMs should shut down. Hyper-V changes it only while the VM is off: drain the node, shut the VM down, "),
+                CliSpan.Untrusted($"Set-VM -Name '{saving.Name}' -AutomaticStopAction ShutDown", CliStyle.Command),
+                CliSpan.WarningText(", then start it and uncordon the node."));
         }
 
         Field(output, "Checkpoints:", children.Count == 0 && local?.Any(a => a.ThroughChain) != true
@@ -571,8 +572,8 @@ public static partial class VolumeCommand
         writer.UsageLine($"  HyperVolume.Agent.exe volume release-lease [{PoolFlag} <pool>] {NameFlag} <volume> {ConfirmFlag} [{ForceFlag}]");
         writer.UsageLine("      Deletes the volume's lease file: the human confirmation that frees a volume whose VM or host is gone");
         writer.UsageLine("      (a pinned lease is never freed otherwise). Refused while a VM on this host that isn't off has the disk;");
-        writer.UsageLine($"      {ForceFlag} overrides the other refusals (this host's VMs can't be listed, the lease's host is live, or the");
-        writer.UsageLine("      failover cluster knows the VM). Audited.");
+        writer.UsageLine($"      {ForceFlag} overrides the other refusals (this host's VMs can't be listed, the lease's host is live, the");
+        writer.UsageLine("      failover cluster knows the VM or can't be asked, or the lease host's status file can't be read). Audited.");
         writer.UsageLine($"      Omit {PoolFlag} for the default pool.");
     }
 }

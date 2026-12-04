@@ -144,7 +144,7 @@ public static class PoolCommand
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(context);
         var error = context.Error;
-        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        if (CommandLine.AsksForHelp(args))
         {
             WriteUsage(context.Output);
             return ExitSuccess;

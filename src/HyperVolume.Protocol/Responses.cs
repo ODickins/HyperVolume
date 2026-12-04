@@ -46,7 +46,7 @@ public enum HandshakeWarningCode
 
     /// <summary>
     /// The calling VM's automatic stop action is Save: a host shutdown would save it with its volumes' state in memory.
-    /// Node VMs should shut down (<c>Set-VM -AutomaticStopAction ShutDown</c>).
+    /// Node VMs should shut down (<c>Set-VM -AutomaticStopAction ShutDown</c>, which Hyper-V accepts only while the VM is off).
     /// </summary>
     [JsonStringEnumMemberName("vmAutomaticStopSaves")]
     VmAutomaticStopSaves,

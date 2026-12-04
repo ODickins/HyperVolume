@@ -33,9 +33,13 @@ volume ID (`kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'`) is `<st
   Get-VM <node-vm> | Set-VM -CheckpointType Disabled
   ```
 - Node VMs should **shut down** when their host does, not be saved (Hyper-V's default automatic stop action is Save,
-  which keeps a VM's volumes held, with their state in its saved memory, until it is resumed or turned off; §12):
+  which keeps a VM's volumes held, with their state in its saved memory, until it is resumed or turned off; §12).
+  Hyper-V changes the stop action **only while the VM is off** (on a running VM `Set-VM` fails with a bare
+  `0x80041001`), so set it before the VM's first start, or drain the node and shut the VM down first:
   ```powershell
-  Get-VM <node-vm> | Set-VM -AutomaticStopAction ShutDown
+  Stop-VM <node-vm>
+  Set-VM <node-vm> -AutomaticStopAction ShutDown
+  Start-VM <node-vm>
   ```
 - Exclude node VMs from VM-level backup (a backup checkpoint chains the attached VHDXs; design §12).
 - The node VMs must reach the agent over vsock. From a node (needs `socat`): `echo '{"type":"ping"}' | socat -t 5 - VSOCK-CONNECT:2:54810`
@@ -486,6 +490,10 @@ Recover:
    ```
    then, if the agent still can't list the VMs, `& $agent volume release-lease --name <pv name> --confirm --force`
    (`--force` because Hyper-V can't confirm the VM is off; check it first).
+   **Hyper-V may start that VM again by itself** as soon as VMMS answers (seen 2026-12-04: the guest booted a second
+   after VMMS was resumed, with no `Start-VM`). So once VMMS answers, turn the VM off or remove the disk from it
+   (`Stop-VM -TurnOff`, or `Remove-VMHardDiskDrive`) before anything else uses the volume; until then, don't attach it
+   anywhere else by hand.
 
 ## 12. Saved node VMs
 A saved VM's worker process has exited, so nothing locks its VHDX, but its memory (a mounted filesystem, a dirty cache)
@@ -520,7 +528,11 @@ release the lease as above.
 the leases of VMs with that action when Windows announces the shutdown (PRESHUTDOWN, at most 25 s, then the agent stops;
 Windows allows a service up to 3 minutes by default), so their volumes stay held while the host is down, and it warns about such VMs (the agent log, the
 `vmAutomaticStopSaves` handshake warning, `volume show`, the support snapshot). Prefer
-`Set-VM -AutomaticStopAction ShutDown` on node VMs: they then shut down cleanly and their volumes are freed.
+`Set-VM -AutomaticStopAction ShutDown` on node VMs (with the VM off: drain, `Stop-VM`, `Set-VM`, `Start-VM`, uncordon):
+they then shut down cleanly and their volumes are freed. Verified 2026-12-04: with Save, PRESHUTDOWN pinned every lease
+in ~10 ms and the VMs were restored after boot, their leases back to the normal TTL on the agent's first cycle; with
+ShutDown nothing was pinned and the leases (still live after a ~1 minute reboot) were renewed; a node drained before the
+reboot had nothing left to pin.
 
 **Timing.** Keep `Leases:TtlSeconds` − `Leases:RenewIntervalSeconds` above `Agent:HyperVTimeoutSeconds` + 5 s +
 `Reconciler:IntervalSeconds` (the defaults 120 − 30 > 30 + 5 + 10); the agent warns at start and on a change when it

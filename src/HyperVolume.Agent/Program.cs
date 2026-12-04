@@ -58,7 +58,8 @@ static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter st
         case RunCommand { Name: ConfigureCommand.Name, Rest: var rest }:
         {
             var settingsPath = SettingsPaths.SettingsFile;
-            return ConfigureCommand.Run(rest, settingsPath, stdout, stderr, secureSettingsDirectory: SettingsPaths.IsDefault(settingsPath));
+            return ConfigureCommand.Run(rest, settingsPath, stdout, stderr, secureSettingsDirectory: SettingsPaths.IsDefault(settingsPath),
+                isElevated: () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator));
         }
 
         case RunCommand { Name: ConfigValidateCommand.Name, Rest: var rest }:
@@ -71,7 +72,8 @@ static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter st
             var settingsPath = SettingsPaths.SettingsFile;
             var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
             await using var log = LoggingSetup.CreateCommandLogger(logging);
-            return StorageCommand.Run(rest, settingsPath, Environment.MachineName, TimeProvider.System, log, stdout, stderr);
+            return StorageCommand.Run(rest, settingsPath, Environment.MachineName, TimeProvider.System, log, stdout, stderr,
+                () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator));
         }
 
         case RunCommand { Name: AuthCommand.Name, Rest: var rest }:

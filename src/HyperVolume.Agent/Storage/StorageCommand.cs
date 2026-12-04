@@ -22,6 +22,7 @@ public static class StorageCommand
 
     /// <param name="args">Arguments after <c>storage</c>.</param>
     /// <param name="log">Audit log (the agent's log file); regenerate-id is logged at Warning.</param>
+    /// <param name="isElevated">True when running as an Administrator; regenerate-id is refused otherwise (exit 1). Null: not checked (tests).</param>
     public static int Run(
         IReadOnlyList<string> args,
         string settingsPath,
@@ -29,10 +30,11 @@ public static class StorageCommand
         TimeProvider timeProvider,
         ILogger log,
         TextWriter output,
-        TextWriter error)
+        TextWriter error,
+        Func<bool>? isElevated = null)
     {
         ArgumentNullException.ThrowIfNull(args);
-        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        if (CommandLine.AsksForHelp(args))
         {
             WriteUsage(output);
             return ExitSuccess;
@@ -54,6 +56,13 @@ public static class StorageCommand
             error.InfoLine("A new storage ID changes the topology of every volume on this root: existing PersistentVolumes bound to the old ID won't schedule.");
             error.InfoLine("Only do this on an intentional copy of a VHDX root, so the two roots stop sharing an ID.");
             return ExitUsage;
+        }
+
+        // show is read-only and needs no elevation; regenerate-id rewrites the storage marker.
+        if (isRegenerate && isElevated is not null && !isElevated())
+        {
+            error.ErrorLine("storage regenerate-id must run elevated (as an Administrator).");
+            return ExitFailure;
         }
 
         string root;

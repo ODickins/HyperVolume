@@ -16,7 +16,7 @@ public union CallerPoolResult(CallerPool, ErrorResponse);
 /// then the pool folder ensured. Unknown caller → <c>notReady</c>; refused → <c>poolRefused</c>; root down →
 /// <c>vhdRootUnavailable</c>; another storage ID → <c>storageIdMismatch</c> (nothing created).
 /// </summary>
-public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoot, PoolFolders poolFolders)
+public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoot, PoolFolders poolFolders, LeaseHoldState? holdState = null)
 {
     public CallerPoolResult Resolve(CallerContext caller, string? expectedStorageId = null)
     {
@@ -25,7 +25,7 @@ public sealed class CallerPools(IVolumeInventory inventory, IVhdRootState vhdRoo
         switch (inventory.Current?.Vms.GetValueOrDefault(caller.VmId)?.Assignment.Value)
         {
             case null:
-                return Error(ErrorCode.NotReady, "The agent's inventory doesn't include this VM yet; retry shortly.");
+                return Error(ErrorCode.NotReady, Auth.RequestAuthoriser.NotInInventory(holdState));
             case PoolRefused:
                 // As from the authoriser: the reason's details (tags, pool names) are for the agent log only.
                 return Error(ErrorCode.PoolRefused, HandshakeHandler.RefusalMessage);
