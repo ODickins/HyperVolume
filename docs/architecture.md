@@ -135,7 +135,8 @@ test/chart/check-chart.sh                 # chart lint, render and equivalence c
 
 ## Further reading
 
-- [CSI driver design](staging/csi-design.md)
-- [CSI implementation plan](staging/csi-implementation-plan.md)
-- [Runbook](staging/runbook.md)
-- [Releasing](staging/releasing.md)
+- [CSI driver design](reference/csi-design.md)
+- [Runbook](reference/runbook.md)
+- [Pinned versions and requirements](reference/requirements.md)
+- [Releasing](reference/releasing.md)
+- [Test progress](testing/test-progress.md) and [evidence](testing/evidence.md)

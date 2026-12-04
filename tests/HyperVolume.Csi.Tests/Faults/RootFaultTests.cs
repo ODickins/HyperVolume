@@ -20,7 +20,7 @@ namespace HyperVolume.Csi.Tests.Faults;
 /// <summary>
 /// The fault-injection suite (design §14.5, Stage 10): what can be scripted without Hyper-V, with the fake agent and loop
 /// devices standing in for the host and its hot-added disks, and the real device layer (O_EXCL, mkfs, mount, flock).
-/// Real-host faults (live migration, guest reboot, VM Off, host failure, …) are in docs/staging/m2-checklist.md. Root only:
+/// Real-host faults (live migration, guest reboot, VM Off, host failure, …) are in docs/testing/test-progress.md. Root only:
 /// tools/run-root-tests.sh, CI's root job.
 /// </summary>
 [Trait("Category", RequiresRootFactAttribute.Category)]

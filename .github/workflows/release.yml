@@ -8,7 +8,7 @@ name: Release
 #   release        the GitHub release (pre-release for a -suffix), the assets + SHA256SUMS (+ its Sigstore bundle)
 # workflow_dispatch: dry_run (default true) builds everything and publishes nothing (the file must be on the default
 # branch for the Run button); dry_run false is only accepted on a v* tag. ci.yml runs the dry run (release-build.yml)
-# on every push to a branch. Only GITHUB_TOKEN is used. docs/staging/releasing.md.
+# on every push to a branch. Only GITHUB_TOKEN is used. docs/reference/releasing.md.
 on:
   push:
     tags:

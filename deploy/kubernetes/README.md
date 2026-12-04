@@ -5,7 +5,7 @@ The node plugin and the resizer from plain YAML (kustomize-friendly). The Helm c
 these files are the same objects for `kubectl apply -k`. Change the chart first, then these files: CI's chart job fails
 when the chart's default render and these files differ (`test/chart/check-equivalence.sh`; the only allowed differences
 are Helm's own labels and `helm.sh/resource-policy: keep` on the CSIDriver).
-Installation, verification and recovery procedures: [`docs/staging/runbook.md`](../../docs/staging/runbook.md).
+Installation, verification and recovery procedures: [`docs/reference/runbook.md`](../../docs/reference/runbook.md).
 
 | File | What |
 |---|---|
@@ -51,7 +51,7 @@ kubectl apply -k deploy/kubernetes
 
 To bump one: `docker buildx imagetools inspect registry.k8s.io/sig-storage/<image>:<tag>` gives the index digest;
 check the flags used here still exist (`docker run --rm <image>@<digest> --help`), re-diff the RBAC against the
-release's `deploy/kubernetes/rbac.yaml`, and update `docs/staging/requirements.md`.
+release's `deploy/kubernetes/rbac.yaml`, and update `docs/reference/requirements.md`.
 
 ## The driver image
 `daemonset-node.yaml` and `deployment-resizer.yaml` name `ghcr.io/odickins/hypervolume-csi:0.1.0`; change it in one
@@ -65,7 +65,7 @@ images:
 ```
 
 Build it with `./build-csi.ps1 [-Registry <registry/namespace>] [-Push]` (requirements: Docker with buildx). Releases
-publish the image to GHCR (`docs/staging/releasing.md`), and each GitHub release attaches `hypervolume-csi-<version>.yaml`, this
+publish the image to GHCR (`docs/reference/releasing.md`), and each GitHub release attaches `hypervolume-csi-<version>.yaml`, this
 same set of objects rendered from the chart with the image pinned by digest (`kubectl apply -f` it). For a build of
 your own, push to a registry your nodes can pull from, or import
 the image on every node (`docker save ghcr.io/odickins/hypervolume-csi:0.1.0 | ssh <node> sudo ctr -n k8s.io images import -`;

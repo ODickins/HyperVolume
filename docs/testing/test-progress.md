@@ -153,6 +153,9 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [ ] Host reboot with `kubectl drain` just before it: no pin created for the detached disk
 - [ ] Host reboot with the ShutDown stop action: nothing pinned; disks released after boot
 - [ ] Quick migration of a Saved VM: the destination re-pins with its own host name; the source never takes it back
+- [ ] Host shutdown in a failover cluster (drain on shutdown live-migrates instead of saving): if the source pinned
+      first (`hostShutdownSave`), the destination unpins within one reconcile cycle ("back to the normal TTL"), takes
+      the host name, and no volume stays pinned; if the destination renewed first, the source's pin is skipped
 - [ ] `vmwp` kill recovery with VMMS suspended, then `release-lease --force`
 - [ ] Cross-host lock: leases lapsed, VM Running → Hyper-V refuses the attach on the other host as "in use"
 - [ ] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)

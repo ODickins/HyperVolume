@@ -42,7 +42,6 @@ The main goal is that HyperVolume never touches a VHDX file whose state it doesn
 Longer term:
 
 - **Snapshots:** volume snapshots through the standard Kubernetes snapshot API.
-- **Replication (exploring):** possibly built on snapshots.
 
 ## How it works
 

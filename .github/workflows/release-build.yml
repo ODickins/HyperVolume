@@ -2,7 +2,7 @@ name: Release build
 
 # Builds every release artifact and publishes nothing: no registry login, no signing with a real identity, no GitHub
 # release. Called by release.yml (on a v* tag, then its publish jobs push and sign exactly these bytes) and by ci.yml
-# (dry run on every push to a branch). docs/staging/releasing.md describes the whole pipeline.
+# (dry run on every push to a branch). docs/reference/releasing.md describes the whole pipeline.
 #
 # Artifacts (workflow artifacts of the calling run):
 #   release-image-oci  the driver image as an OCI layout tarball (linux/amd64 + buildx SBOM and provenance), digest
@@ -310,7 +310,7 @@ jobs:
           {
             echo "# HyperVolume CSI driver $VERSION: helm template of charts/hypervolume-csi $VERSION with its default values"
             echo "# plus namespace.create=true, the driver image pinned by digest. Create the hypervolume-auth Secret first"
-            echo "# (docs/staging/runbook.md, Install step 2), then: kubectl apply -f hypervolume-csi-$VERSION.yaml"
+            echo "# (docs/reference/runbook.md, Install step 2), then: kubectl apply -f hypervolume-csi-$VERSION.yaml"
             helm template hypervolume-csi "out/assets/hypervolume-csi-$VERSION.tgz" -n hypervolume-system \
               --set namespace.create=true --set "image.digest=$DIGEST"
           } > "$manifest"
@@ -339,7 +339,7 @@ jobs:
           identity="$repo_url/.github/workflows/release.yml@refs/tags/v$VERSION"
           identity_regexp="^${repo_url//./\\.}/\\.github/workflows/release\\.yml@refs/tags/v.*\$"
           issuer="https://token.actions.githubusercontent.com"
-          docs="$repo_url/blob/v$VERSION/docs/staging"
+          docs="$repo_url/blob/v$VERSION/docs"
           tick='`' fence='```'
           {
             echo "## Install"
@@ -349,12 +349,12 @@ jobs:
               echo "MSI before installing a later build of the same version."
               echo
             fi
-            echo "**Hyper-V hosts:** ${tick}HyperVolume.Agent-$VERSION.msi${tick} on every host ([integration guide]($docs/staging/integration-guide.html),"
-            echo "[runbook]($docs/staging/runbook.md) §1). The MSI is **not code-signed** yet, so SmartScreen may warn: check it against"
+            echo "**Hyper-V hosts:** ${tick}HyperVolume.Agent-$VERSION.msi${tick} on every host ([getting started]($docs/getting-started.md),"
+            echo "[runbook]($docs/reference/runbook.md) §1). The MSI is **not code-signed** yet, so SmartScreen may warn: check it against"
             echo "${tick}SHA256SUMS${tick} instead."
             echo
             echo "**Kubernetes** 1.35 or later, node VMs **linux/amd64 only** (the image has no other platform). Create the"
-            echo "namespace and the ${tick}hypervolume-auth${tick} Secret first ([runbook]($docs/staging/runbook.md) §1 step 2), then:"
+            echo "namespace and the ${tick}hypervolume-auth${tick} Secret first ([runbook]($docs/reference/runbook.md) §1 step 2), then:"
             echo
             echo "${fence}bash"
             echo "helm install hypervolume-csi oci://$CHART_REPO/hypervolume-csi --version $VERSION -n hypervolume-system"
@@ -386,7 +386,7 @@ jobs:
             echo "buildx's SBOM and SLSA provenance (attested with cosign too); both are attached as"
             echo "${tick}hypervolume-csi-$VERSION.spdx.json${tick} and ${tick}hypervolume-csi-$VERSION.provenance.json${tick}."
             echo "${tick}hypervolume-csi-$VERSION-linux-amd64.dbg${tick}: the driver's symbols, for symbolising a Native AOT stack trace."
-            echo "How releases are made: [docs/staging/releasing.md]($docs/staging/releasing.md)."
+            echo "How releases are made: [docs/reference/releasing.md]($docs/reference/releasing.md)."
           } > out/release-notes.md
           cat out/release-notes.md
       - name: Upload the release assets

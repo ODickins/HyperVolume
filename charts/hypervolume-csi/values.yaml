@@ -29,7 +29,7 @@ namespace:
 # -- The driver image (both the node DaemonSet and the resizer Deployment). Built with ./build-csi.ps1, which tags
 # <registry>/hypervolume-csi:<Version> and :dev. Rendered as <registry>/<repository>:<tag>[@<digest>].
 image:
-  # -- Registry and namespace (no trailing slash). Releases publish the image here (docs/staging/releasing.md: tag = the
+  # -- Registry and namespace (no trailing slash). Releases publish the image here (docs/reference/releasing.md: tag = the
   # chart's appVersion); for a build of your own, set your registry or import the image on every node.
   registry: ghcr.io/odickins
   repository: hypervolume-csi
@@ -45,7 +45,7 @@ imagePullSecrets: []
 
 auth:
   # -- The Secret that holds the pool key (created by you from the agent's `auth show-key`; NOTES.txt and
-  # docs/staging/runbook.md). The chart never creates it and never takes the key as a value: setting anything else under
+  # docs/reference/runbook.md). The chart never creates it and never takes the key as a value: setting anything else under
   # auth (auth.key, auth.authKey, …) fails the render.
   existingSecret: hypervolume-auth
   # -- The key in that Secret that holds the pool key. The driver reads /etc/hypervolume/auth/<secretKey>.
@@ -277,7 +277,7 @@ metrics:
     scrapeTimeout: 10s
     # -- Extra labels, e.g. the one your Prometheus selects PodMonitors by (release: kube-prometheus-stack).
     labels: {}
-  # A PrometheusRule with the runbook's alerts (docs/staging/runbook.md §8). Rendered only when the cluster has the
+  # A PrometheusRule with the runbook's alerts (docs/reference/runbook.md §8). Rendered only when the cluster has the
   # monitoring.coreos.com/v1 PrometheusRule API (helm template: --api-versions monitoring.coreos.com/v1/PrometheusRule).
   prometheusRule:
     enabled: false

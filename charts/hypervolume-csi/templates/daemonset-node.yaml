@@ -259,7 +259,7 @@ spec:
           hostPath:
             path: /sys
             type: Directory
-        # Created by the admin from `auth show-key` (NOTES.txt, docs/staging/runbook.md); never templated by this chart.
+        # Created by the admin from `auth show-key` (NOTES.txt, docs/reference/runbook.md); never templated by this chart.
         - name: auth
           secret:
             secretName: {{ .Values.auth.existingSecret }}

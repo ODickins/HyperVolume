@@ -29,7 +29,7 @@ until it does (step 1 below).
      kubectl create secret generic {{ $secret }} -n {{ .Release.Namespace }} --from-file={{ .Values.auth.secretKey }}=./authKey
      rm -f ./authKey
 
-   (Rotation: docs/staging/runbook.md §4; no restart is needed, the driver re-reads the file per request.)
+   (Rotation: docs/reference/runbook.md §4; no restart is needed, the driver re-reads the file per request.)
 
 2. Wait for the rollout:
 
@@ -48,7 +48,7 @@ until it does (step 1 below).
        # "ok", or one reason per line (agent, self-check, storage ID)
      kubectl -n {{ .Release.Namespace }} logs ds/hypervolume-csi-node -c hypervolume-csi | head -20
 
-   A node pod at 3/4 Ready means its driver isn't ready: read /readyz above. Troubleshooting: docs/staging/runbook.md §1.
+   A node pod at 3/4 Ready means its driver isn't ready: read /readyz above. Troubleshooting: docs/reference/runbook.md §1.
 {{- $classes := list }}
 {{- range $fs := list "xfs" "ext4" }}{{ $c := index $.Values.storageClasses $fs }}{{ if $c.enabled }}{{ $classes = append $classes $c.name }}{{ end }}{{ end }}
 {{- if $classes }}

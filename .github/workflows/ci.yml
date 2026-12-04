@@ -119,7 +119,7 @@ jobs:
           if-no-files-found: error
 
   # The plain-YAML deploy (deploy/kubernetes): every file and the kustomize output, strict, against the oldest
-  # supported Kubernetes minor and the latest (docs/staging/requirements.md). kubectl is preinstalled on the runner. That these
+  # supported Kubernetes minor and the latest (docs/reference/requirements.md). kubectl is preinstalled on the runner. That these
   # files match the Helm chart (the source of truth) is checked in the chart job.
   manifests:
     name: Kubernetes manifests (kubeconform)
@@ -237,7 +237,7 @@ jobs:
           shellcheck --version | head -n 2
           "$RUNNER_TEMP/bin/actionlint" -color
 
-  # The release pipeline's dry run (.github/workflows/release-build.yml, docs/staging/releasing.md): every release artifact
+  # The release pipeline's dry run (.github/workflows/release-build.yml, docs/reference/releasing.md): every release artifact
   # built as <Version>-dev.<run number> (image with SBOM + provenance as an OCI layout, pushed, signed and attested
   # only in a throwaway local registry with an ephemeral key; chart package; MSI; rendered manifest; SHA256SUMS; notes)
   # and uploaded as workflow artifacts. No registry login, no real signing, no release. Pushes to branches only (a

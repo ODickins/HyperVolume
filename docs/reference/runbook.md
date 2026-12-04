@@ -44,7 +44,7 @@ volume ID (`kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'`) is `<st
 - The driver image in a registry the nodes can pull from (`./build-csi.ps1 -Registry <registry/namespace> -Push`;
   the chart takes it as `--set image.registry=<registry/namespace>`, the plain YAML in
   `deploy/kubernetes/kustomization.yaml`), or imported on every node (deploy README).
-- Helm v4 (`docs/staging/requirements.md`) for the chart; `kubectl` either way.
+- Helm v4 (`docs/reference/requirements.md`) for the chart; `kubectl` either way.
 
 ### Step 1: the agent on every Hyper-V host
 Install the MSI on every host that runs node VMs, with the **same** VHDX root path (on a CSV) everywhere:
@@ -110,7 +110,7 @@ Who can read the key afterwards: anyone with `get` on Secrets in `hypervolume-sy
 
 ### Step 3: install the driver
 **With Helm (recommended)**, from the repository root ([chart README](../../charts/hypervolume-csi/README.md) for every value).
-A released chart installs straight from GHCR with its own image instead (`docs/staging/releasing.md`):
+A released chart installs straight from GHCR with its own image instead (`docs/reference/releasing.md`):
 `helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> -n "$NS"` (k3s: the
 same; `--set kubeletDir=<dir>` only for a non-default kubelet root).
 
@@ -466,17 +466,20 @@ lists it all. The folders and the zip are readable by SYSTEM and Administrators 
 Symptoms: the agent logs an Error "Hyper-V isn't answering: the VMs on this host can't be listed since …" (then a
 Warning every 15 minutes while it lasts); node VMs on that host get a `hyperVUnavailable` handshake warning (an
 `AgentWarning` Node event); pods on those nodes stay `ContainerCreating` (NodeStage answers `Unavailable` within
-`Agent:HyperVTimeoutSeconds`, 30 s by default, and kubelet retries); `volume show` on any host prints "<host>'s agent
+`Agent:HyperVTimeoutSeconds` + 5 s, about 35 s by default, and kubelet retries); `volume show` on any host prints "<host>'s agent
 can't list its VMs since …" for that host's leases (from `_hosts\<host>.json`, `hyperVUnavailableSinceUtc`).
 
 What the agent does: every Hyper-V call is bounded (`Agent:HyperVTimeoutSeconds`); while its VMs can't be listed it
-**holds** exactly the leases its last good cycle held (renewing them as usual, pinned ones stay pinned) and changes
-nothing else: no attach, detach, release or clean-up. Running VMs keep their volumes, and no other host can take them.
+**holds** exactly the leases its last good cycle held, plus any a request took since (renewed on their own timer,
+whatever Hyper-V call is stuck; pinned ones stay pinned), and changes nothing else: no attach, detach, release or
+clean-up. Running VMs keep their volumes, and no other host can take them.
 After an agent restart during the outage it holds this host's own live leases from the lease files. There is no time
 limit: the leases are freed only when Hyper-V answers again (normal rules resume, logged at Information) or a human acts.
 
 Recover:
 1. Restart VMMS on that host: `Restart-Service vmms` (running VMs keep running). The agent recovers on its next cycle.
+   If it then logs an Error "N Hyper-V calls are still stuck; restart the agent to free them" (calls that never
+   returned; the agent still probes Hyper-V every 5 minutes), restart the agent: `Restart-Service HyperVolumeAgent`.
 2. A VM that must be freed while VMMS stays stuck: end that VM's worker process (it powers the VM off hard):
    ```powershell
    Get-CimInstance Win32_Process -Filter "Name='vmwp.exe'" | Where-Object CommandLine -match '<vm id>' | Invoke-CimMethod -MethodName Terminate
@@ -506,10 +509,19 @@ by hand (elevated, audited), from any host:
 
 It refuses while a VM on this host that isn't off has the disk (never overridable), and without `--force` when this
 host's VMs can't be listed, when the lease's host is live (release it there), or when the failover cluster still has a
-VM resource for that VM. It deletes the lease only if it is still exactly what it checked.
+VM resource for that VM. It also refuses without `--force` when the failover cluster can't be asked or the lease host's status file exists but
+can't be read. It deletes the lease only if it is still exactly what it checked.
+
+A Warning "pinned by host X, which has had no live status for over an hour" (from any host's agent; also in
+`volume show`, with that host's last heartbeat) means a pinned lease's host is down: if that host won't come back,
+release the lease as above.
 
 **Host shutdown.** Hyper-V's default automatic stop action is Save, so a host reboot saves its node VMs. The agent pins
 the leases of VMs with that action when Windows announces the shutdown (PRESHUTDOWN, at most 25 s; the MSI gives the
-service 30 s), so their volumes stay held while the host is down, and it warns about such VMs (the agent log, the
+service 60 s), so their volumes stay held while the host is down, and it warns about such VMs (the agent log, the
 `vmAutomaticStopSaves` handshake warning, `volume show`, the support snapshot). Prefer
 `Set-VM -AutomaticStopAction ShutDown` on node VMs: they then shut down cleanly and their volumes are freed.
+
+**Timing.** Keep `Leases:TtlSeconds` − `Leases:RenewIntervalSeconds` above `Agent:HyperVTimeoutSeconds` + 5 s +
+`Reconciler:IntervalSeconds` (the defaults 120 − 30 > 30 + 5 + 10); the agent warns at start and on a change when it
+isn't.
