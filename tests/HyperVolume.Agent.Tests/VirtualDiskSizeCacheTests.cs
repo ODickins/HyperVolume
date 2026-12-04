@@ -80,4 +80,15 @@ public sealed class NotInInventoryMessageTests
         Assert.Equal(Auth.RequestAuthoriser.HyperVUnavailableNotInInventoryMessage, message);
         Assert.DoesNotContain("inventory", message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AfterAStartWhoseFirstListingFailed_ItSaysHyperVIsntAnswering_BeforeTheAlarm()
+    {
+        var holds = new LeaseHoldState();
+        holds.Publish(LeaseHolds.None with { Seeded = true });
+        Assert.Equal(Auth.RequestAuthoriser.HyperVUnavailableNotInInventoryMessage, Auth.RequestAuthoriser.NotInInventory(holds));
+
+        holds.Publish(LeaseHolds.None with { ListedUtc = DateTimeOffset.UnixEpoch });
+        Assert.Equal(Auth.RequestAuthoriser.NotInInventoryMessage, Auth.RequestAuthoriser.NotInInventory(holds));
+    }
 }

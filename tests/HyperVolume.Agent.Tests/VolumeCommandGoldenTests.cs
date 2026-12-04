@@ -270,8 +270,8 @@ public sealed class VolumeCommandGoldenTests : IDisposable
               HyperVolume.Agent.exe volume release-lease [--pool <pool>] --name <volume> --confirm [--force]
                   Deletes the volume's lease file: the human confirmation that frees a volume whose VM or host is gone
                   (a pinned lease is never freed otherwise). Refused while a VM on this host that isn't off has the disk;
-                  --force overrides the other refusals (this host's VMs can't be listed, the lease's host is live, or the
-                  failover cluster knows the VM). Audited.
+                  --force overrides the other refusals (this host's VMs can't be listed, the lease's host is live, the
+                  failover cluster knows the VM or can't be asked, or the lease host's status file can't be read). Audited.
                   Omit --pool for the default pool.
             """, "");
     }

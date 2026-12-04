@@ -40,11 +40,15 @@ public sealed class RequestAuthoriser(
         "Hyper-V on this VM's host isn't answering, so the agent can't confirm this VM yet; retry shortly. An administrator should check the agent log on the Hyper-V host.";
 
     /// <summary>
-    /// The <c>notReady</c> message for a caller the inventory doesn't include: while this host can't list its VMs
-    /// (after an agent restart during a stuck VMMS there is no listing at all), say so instead of "not yet".
+    /// The <c>notReady</c> message for a caller the inventory doesn't include: while this host can't list its VMs, say
+    /// so instead of "not yet". That is from the alarm on (<see cref="LeaseHoldState.HyperVUnavailableSince"/>), or as
+    /// soon as the first listing after an agent start has failed and the holds were seeded from the lease files
+    /// (<see cref="LeaseHolds.Seeded"/>; the alarm comes ~40 s later, seen on a real host 2026-12-04).
     /// </summary>
     public static string NotInInventory(LeaseHoldState? holdState) =>
-        holdState?.HyperVUnavailableSince is null ? NotInInventoryMessage : HyperVUnavailableNotInInventoryMessage;
+        holdState is not null && (holdState.HyperVUnavailableSince is not null || holdState.Holds?.Seeded == true)
+            ? HyperVUnavailableNotInInventoryMessage
+            : NotInInventoryMessage;
 
     private readonly HashSet<(Guid VmId, string Pool, DateTimeOffset Expires)> _previousKeyLogged = [];
     private readonly Lock _lock = new();
