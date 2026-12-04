@@ -4,9 +4,19 @@ using HyperVolume.Agent.Storage;
 
 namespace HyperVolume.Agent.Cli;
 
-/// <summary>Rules the admin commands share (<c>auth</c>, <c>volume</c>): the VHDX root from agent.json, and <c>--pool</c>.</summary>
+/// <summary>
+/// Rules the admin commands share: the help forms, and (<c>auth</c>, <c>volume</c>) the VHDX root from agent.json and
+/// <c>--pool</c>.
+/// </summary>
 public static class CommandLine
 {
+    /// <summary>The arguments that ask for usage, at the top level and as a command's first argument (any case).</summary>
+    public static IReadOnlyList<string> HelpForms { get; } = ["help", "--help", "-h", "/?"];
+
+    /// <summary>True when <paramref name="argument"/> is one of <see cref="HelpForms"/>.</summary>
+    public static bool IsHelp(string? argument) =>
+        argument is not null && HelpForms.Any(form => string.Equals(form, argument, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>What <c>_default</c> (and <c>default</c>) normalise to: refused, see <see cref="ResolvePool"/>.</summary>
     private const string DefaultPoolAlias = "default";
 

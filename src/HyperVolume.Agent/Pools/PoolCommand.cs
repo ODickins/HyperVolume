@@ -142,7 +142,7 @@ public static class PoolCommand
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(context);
         var error = context.Error;
-        if (args.Count > 0 && args[0] is "--help" or "-h" or "/?" or "help")
+        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
         {
             WriteUsage(context.Output);
             return ExitSuccess;

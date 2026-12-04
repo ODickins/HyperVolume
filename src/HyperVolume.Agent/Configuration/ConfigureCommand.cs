@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HyperVolume.Agent.Cli;
 using HyperVolume.Agent.Storage;
 
 namespace HyperVolume.Agent.Configuration;
@@ -60,7 +61,7 @@ public static class ConfigureCommand
         for (var i = 0; i < args.Count; i++)
         {
             var arg = args[i];
-            if (arg is "--help" or "-h" or "/?")
+            if (CommandLine.IsHelp(arg))
             {
                 WriteUsage(output);
                 return ExitSuccess;

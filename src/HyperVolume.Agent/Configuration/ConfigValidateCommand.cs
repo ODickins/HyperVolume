@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HyperVolume.Agent.Cli;
 
 namespace HyperVolume.Agent.Configuration;
 
@@ -20,10 +21,16 @@ public static class ConfigValidateCommand
     /// <param name="args">Arguments after <c>config</c>.</param>
     public static int Run(IReadOnlyList<string> args, TextWriter output, TextWriter error)
     {
+        ArgumentNullException.ThrowIfNull(args);
+        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        {
+            WriteUsage(output);
+            return ExitValid;
+        }
+
         if (args is not [var verb, var path] || !string.Equals(verb, Validate, StringComparison.OrdinalIgnoreCase))
         {
-            error.WriteLine("Usage: HyperVolume.Agent.exe config validate <path>");
-            error.WriteLine("  Checks a cluster.json (or a local agent.json) and prints every problem. Exit 0 if valid.");
+            WriteUsage(error);
             return ExitUsage;
         }
 
@@ -99,6 +106,12 @@ public static class ConfigValidateCommand
             default:
                 return ExitInvalid;
         }
+    }
+
+    private static void WriteUsage(TextWriter writer)
+    {
+        writer.WriteLine($"Usage: HyperVolume.Agent.exe {Name} {Validate} <path>");
+        writer.WriteLine("  Checks a cluster.json (or a local agent.json) and prints every problem. Exit 0 if valid.");
     }
 
     /// <summary>

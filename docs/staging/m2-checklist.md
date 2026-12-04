@@ -100,9 +100,36 @@ agent log show, and that the data written before the fault is intact afterwards.
 - [ ] **DaemonSet rollout during a stage** (`kubectl -n $NS rollout restart ds/$DS` while a large volume's mkfs runs):
   the old pod finishes the mkfs within its grace period (or refused to start it), the new pod's NodeStage joins after
   the flock is released; no interrupted-mkfs volume.
-- [ ] **Agent service stopped** on a host (`Stop-Service HyperVolume.Agent`) for 2 minutes: that node's `readyz`
+- [ ] **Agent service stopped** on a host (`Stop-Service HyperVolumeAgent`) for 2 minutes: that node's `readyz`
   fails (`agent: …`), stages fail `Unavailable`, nothing is detached; after `Start-Service` everything recovers without
   restarting the driver.
+
+## 5a. Agent command line and single instance (plan 01; elevated PowerShell on a host, `$agent` as in M1)
+- [ ] After installing the new MSI: `sc.exe qc HyperVolumeAgent` shows `BINARY_PATH_NAME` ending in
+  `HyperVolume.Agent.exe" run`.
+- [ ] Service running: `& $agent` prints the help summary, exit 0 (`$LASTEXITCODE`), no listener started (a vsock ping
+  from a guest is still answered by the service only); `& $agent pol list` prints `Unknown command 'pol'.` and the
+  summary on stderr, exit 2; `& $agent auth --help` prints the auth usage, exit 0.
+- [ ] Service running: `& $agent run` is refused with "another agent instance is already running", exit 1; the service
+  is unaffected (vsock ping still answered); no `agent-YYYYMMDD_001.log` appears in the log folder.
+- [ ] `& $agent run` from an **unelevated** prompt: refused ("must run elevated"), exit 1, before the lock is touched.
+- [ ] `Stop-Service HyperVolumeAgent`, `& $agent run` in a console, then `Start-Service HyperVolumeAgent` in another:
+  the service fails to start, with the Fatal in the Application Event Log (source "HyperVolume Agent"); Ctrl+C the
+  console, then the service starts.
+- [ ] Restart and upgrade race: `1..10 | % { Restart-Service HyperVolumeAgent }` with no failure (each start waits up
+  to 10 s for the stopping process to release the instance lock), and install the same MSI over itself
+  (`msiexec /i <msi> REINSTALL=ALL REINSTALLMODE=vamus /qn`, then a MajorUpgrade from the previous build) with no
+  rollback and the service Running afterwards.
+- [ ] Kill the console agent with Task Manager (or `Stop-Process -Force`), then start the service: it starts and logs
+  a Warning that the previous instance ended without releasing the instance lock.
+- [ ] Squatting: a non-admin user can't create `Global\HyperVolume.Agent` from an interactive session
+  (`SeCreateGlobalPrivilege`); and with the service stopped, a scheduled task running as a non-admin user in session 0
+  that creates a mutex of that name and sleeps makes `Start-Service` fail with "an object named
+  Global\HyperVolume.Agent exists and isn't owned by SYSTEM or Administrators" in the Event Log (never starts silently).
+- [ ] With the service running, check the mutex is owned by Administrators with only SYSTEM + Administrators full
+  control (e.g. Sysinternals `accesschk -o \BaseNamedObjects\HyperVolume.Agent` or Process Explorer's handle
+  view), and that an elevated console's `run` reports "already running", not the squatting message, both ways round
+  (service first, console first).
 
 ## 6. Results
 Record per item: date, Kubernetes version, kernel, host build, image digest, pass/fail, notes. Failures become issues

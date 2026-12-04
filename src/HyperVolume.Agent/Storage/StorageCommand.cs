@@ -1,3 +1,4 @@
+using HyperVolume.Agent.Cli;
 using HyperVolume.Agent.Configuration;
 using ILogger = Serilog.ILogger;
 
@@ -30,6 +31,13 @@ public static class StorageCommand
         TextWriter output,
         TextWriter error)
     {
+        ArgumentNullException.ThrowIfNull(args);
+        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        {
+            WriteUsage(output);
+            return ExitSuccess;
+        }
+
         var verb = args.Count > 0 ? args[0] : null;
         var rest = args.Skip(1).ToList();
         var isShow = string.Equals(verb, Show, StringComparison.OrdinalIgnoreCase);

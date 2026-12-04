@@ -67,6 +67,7 @@
                         Start="auto"
                         ErrorControl="normal"
                         Account="LocalSystem"
+                        Arguments="run"
                         Vital="yes">
           <!-- TODO (see CLAUDE.md): move to NT SERVICE\HyperVolumeAgent in Hyper-V Administrators. -->
           <util:ServiceConfig FirstFailureActionType="restart"

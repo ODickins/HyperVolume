@@ -60,6 +60,12 @@ public static class VolumeCommand
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(context);
         var (output, error) = (context.Output, context.Error);
+        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        {
+            WriteUsage(output);
+            return ExitSuccess;
+        }
+
         if (Parse(args) is not { } parsed)
         {
             WriteUsage(error);

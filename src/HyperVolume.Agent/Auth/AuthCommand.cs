@@ -83,6 +83,12 @@ public static class AuthCommand
     {
         ArgumentNullException.ThrowIfNull(context);
         var error = context.Error;
+        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        {
+            WriteUsage(context.Output);
+            return ExitSuccess;
+        }
+
         if (Parse(args) is not { } options)
         {
             WriteUsage(error);

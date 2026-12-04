@@ -30,6 +30,32 @@ public static class LoggingSetup
                 rollOnFileSizeLimit: true,
                 retainedFileCountLimit: options.RetainedFileCount);
 
+        var eventLogProblem = AddConsoleAndEventLog(configuration, writeToConsole);
+        var logger = configuration.CreateLogger();
+        if (eventLogProblem is not null)
+        {
+            logger.Warning("Windows Event Log source {Source} is unavailable, so start/stop and fatal events go to the log file only: {Reason}",
+                AgentInfo.EventLogSource, eventLogProblem);
+        }
+
+        return logger;
+    }
+
+    /// <summary>
+    /// For a refusal before the agent may touch its log files (not elevated, or another agent instance holds the
+    /// instance lock): console when interactive, and the Windows Event Log for Fatal. No file sink: the running agent
+    /// holds <c>agent-YYYYMMDD.log</c> open, so a file sink here would roll to a stray <c>agent-YYYYMMDD_001.log</c>.
+    /// </summary>
+    public static Logger CreateStartupLogger(bool writeToConsole)
+    {
+        var configuration = CoreConfiguration(new LoggingOptions());
+        AddConsoleAndEventLog(configuration, writeToConsole);
+        return configuration.CreateLogger();
+    }
+
+    /// <summary>Console (when asked) and the Event Log sink for start/stop and Fatal. Returns null or why the Event Log is unavailable.</summary>
+    private static string? AddConsoleAndEventLog(LoggerConfiguration configuration, bool writeToConsole)
+    {
         if (writeToConsole)
         {
             configuration.WriteTo.Console(outputTemplate: ConsoleTemplate);
@@ -44,14 +70,7 @@ public static class LoggingSetup
                 .WriteTo.EventLog(AgentInfo.EventLogSource, "Application", manageEventSource: false, outputTemplate: "{Message:lj}{NewLine}{Exception}"));
         }
 
-        var logger = configuration.CreateLogger();
-        if (eventLogProblem is not null)
-        {
-            logger.Warning("Windows Event Log source {Source} is unavailable, so start/stop and fatal events go to the log file only: {Reason}",
-                AgentInfo.EventLogSource, eventLogProblem);
-        }
-
-        return logger;
+        return eventLogProblem;
     }
 
     /// <summary>The file name pattern of the commands' audit log (Serilog adds the date and, past the size limit, a sequence).</summary>
