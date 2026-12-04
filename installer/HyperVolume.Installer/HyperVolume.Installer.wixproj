@@ -12,7 +12,9 @@
          the pre-release shows only in the file name. An rc MSI therefore has the same ProductVersion as the final
          release: uninstall it before installing the final MSI (docs/staging/releasing.md). -->
     <MsiProductVersion>$([System.Text.RegularExpressions.Regex]::Match('$(Version)', '^\d+\.\d+\.\d+').Value)</MsiProductVersion>
-    <DefineConstants>ProductVersion=$(MsiProductVersion);AgentPublishDir=$(AgentPublishDir)</DefineConstants>
+    <!-- docs/brand: the icon shown in Add/Remove Programs (ARPPRODUCTICON); the same .ico the agent exe carries. -->
+    <BrandDir>$(MSBuildThisFileDirectory)..\..\docs\brand\</BrandDir>
+    <DefineConstants>ProductVersion=$(MsiProductVersion);AgentPublishDir=$(AgentPublishDir);BrandDir=$(BrandDir)</DefineConstants>
     <!-- WiX v7's Open Source Maintenance Fee EULA (https://docs.firegiant.com/wix/osmf/), accepted by the project owner
          (2026-12-03): HyperVolume is a non-revenue open-source project, and release MSIs are built by the project's own
          CI. Without it the build stops with WIX7015. Anyone building the MSI for a revenue-generating organisation should

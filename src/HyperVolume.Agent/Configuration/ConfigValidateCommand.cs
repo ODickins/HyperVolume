@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HyperVolume.Agent.Cli;
 
 namespace HyperVolume.Agent.Configuration;
 
@@ -20,10 +21,16 @@ public static class ConfigValidateCommand
     /// <param name="args">Arguments after <c>config</c>.</param>
     public static int Run(IReadOnlyList<string> args, TextWriter output, TextWriter error)
     {
+        ArgumentNullException.ThrowIfNull(args);
+        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        {
+            WriteUsage(output);
+            return ExitValid;
+        }
+
         if (args is not [var verb, var path] || !string.Equals(verb, Validate, StringComparison.OrdinalIgnoreCase))
         {
-            error.WriteLine("Usage: HyperVolume.Agent.exe config validate <path>");
-            error.WriteLine("  Checks a cluster.json (or a local agent.json) and prints every problem. Exit 0 if valid.");
+            WriteUsage(error);
             return ExitUsage;
         }
 
@@ -34,7 +41,7 @@ public static class ConfigValidateCommand
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            error.WriteLine($"Cannot read '{path}': {ex.Message}");
+            error.ErrorLine($"Cannot read '{path}': {ex.Message}");
             return ExitInvalid;
         }
 
@@ -46,26 +53,24 @@ public static class ConfigValidateCommand
         switch (ClusterSettingsLoader.FromJson(path, content).Value)
         {
             case ClusterSettingsLoaded loaded:
-                output.WriteLine($"Valid cluster settings: {path}");
-                output.WriteLine($"  schemaVersion {loaded.Settings.SchemaVersion}, SHA-256 {loaded.Hash}");
+                output.Line(CliSpan.Success("Valid cluster settings:"), CliSpan.Plain($" {path}"));
+                output.Line(CliSpan.Plain("  schemaVersion "), CliSpan.Value($"{loaded.Settings.SchemaVersion}"), CliSpan.Plain(", SHA-256 "), CliSpan.Value(loaded.Hash));
                 if (loaded.IsNewerSchema)
                 {
-                    output.WriteLine($"  Warning: schemaVersion {loaded.Settings.SchemaVersion} is newer than this agent's ({ClusterSettings.CurrentSchemaVersion}); keys it doesn't know are ignored.");
+                    output.Line(
+                        CliSpan.Plain("  "), CliSpan.Warning("Warning:"),
+                        CliSpan.WarningText($" schemaVersion {loaded.Settings.SchemaVersion} is newer than this agent's ({ClusterSettings.CurrentSchemaVersion}); keys it doesn't know are ignored."));
                 }
 
                 foreach (var key in loaded.UnknownKeys)
                 {
-                    output.WriteLine($"  Note: unknown key '{key}' is ignored.");
+                    output.Line(CliSpan.Plain("  "), CliSpan.Info("Note: unknown key '"), CliSpan.Untrusted(key, CliStyle.Info), CliSpan.Info("' is ignored."));
                 }
 
                 return ExitValid;
 
             case ClusterSettingsInvalid invalid:
-                error.WriteLine($"Invalid cluster settings: {path}");
-                foreach (var message in invalid.Errors)
-                {
-                    error.WriteLine($"  {message}");
-                }
+                WriteProblems(error, $"Invalid cluster settings: {path}", invalid.Errors);
 
                 return ExitInvalid;
 
@@ -79,26 +84,41 @@ public static class ConfigValidateCommand
         switch (SettingsLoader.FromJson(path, content).Value)
         {
             case SettingsLoaded loaded:
-                output.WriteLine($"Valid local agent settings: {path}");
+                output.Line(CliSpan.Success("Valid local agent settings:"), CliSpan.Plain($" {path}"));
                 if (loaded.Legacy.Any)
                 {
-                    output.WriteLine($"  Note: {string.Join(", ", loaded.Legacy.Names)} belong in <VhdRoot>\\_config\\cluster.json; here they are only used to seed a missing cluster.json.");
+                    output.Line(CliSpan.Plain("  "), CliSpan.Info($"Note: {string.Join(", ", loaded.Legacy.Names)} belong in <VhdRoot>\\_config\\cluster.json; here they are only used to seed a missing cluster.json."));
                 }
 
                 return ExitValid;
 
             case SettingsInvalid invalid:
-                error.WriteLine($"Invalid local agent settings: {path}");
-                foreach (var message in invalid.Errors)
-                {
-                    error.WriteLine($"  {message}");
-                }
+                WriteProblems(error, $"Invalid local agent settings: {path}", invalid.Errors);
 
                 return ExitInvalid;
 
             default:
                 return ExitInvalid;
         }
+    }
+
+    /// <summary>
+    /// The verdict (red) and one indented line per problem. A problem can quote the file's content (a value, a key), so
+    /// it is written as untrusted text: control characters escaped, on one line.
+    /// </summary>
+    private static void WriteProblems(TextWriter error, string heading, IEnumerable<string> problems)
+    {
+        error.ErrorLine(heading);
+        foreach (var message in problems)
+        {
+            error.Line(CliSpan.Plain("  "), CliSpan.Untrusted(message, CliStyle.ErrorText));
+        }
+    }
+
+    private static void WriteUsage(TextWriter writer)
+    {
+        writer.UsageLine($"Usage: HyperVolume.Agent.exe {Name} {Validate} <path>");
+        writer.WriteLine("  Checks a cluster.json (or a local agent.json) and prints every problem. Exit 0 if valid.");
     }
 
     /// <summary>

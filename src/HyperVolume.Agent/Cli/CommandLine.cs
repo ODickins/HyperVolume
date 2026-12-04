@@ -4,9 +4,42 @@ using HyperVolume.Agent.Storage;
 
 namespace HyperVolume.Agent.Cli;
 
-/// <summary>Rules the admin commands share (<c>auth</c>, <c>volume</c>): the VHDX root from agent.json, and <c>--pool</c>.</summary>
+/// <summary>
+/// Rules the admin commands share: the help forms, and (<c>auth</c>, <c>volume</c>) the VHDX root from agent.json and
+/// <c>--pool</c>.
+/// </summary>
 public static class CommandLine
 {
+    /// <summary>The arguments that ask for usage, at the top level and as a command's first argument (any case).</summary>
+    public static IReadOnlyList<string> HelpForms { get; } = ["help", "--help", "-h", "/?"];
+
+    /// <summary>True when <paramref name="argument"/> is one of <see cref="HelpForms"/>.</summary>
+    public static bool IsHelp(string? argument) =>
+        argument is not null && HelpForms.Any(form => string.Equals(form, argument, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Runs a command; an unexpected exception is written in full (<c>ex.ToString()</c>, red) to
+    /// <paramref name="error"/>, which <c>Program.cs</c> makes the escaping stderr <see cref="CliWriter"/>, so not even
+    /// an exception message can drive the console. Exit 1 then.
+    /// </summary>
+    public static async Task<int> RunGuardedAsync(Func<Task<int>> command, TextWriter error)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(error);
+        try
+        {
+            return await command().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            error.ErrorLine(ex.ToString());
+            return ExitUnexpected;
+        }
+    }
+
+    /// <summary>The exit code after an unexpected exception (as the commands' own failures).</summary>
+    public const int ExitUnexpected = 1;
+
     /// <summary>What <c>_default</c> (and <c>default</c>) normalise to: refused, see <see cref="ResolvePool"/>.</summary>
     private const string DefaultPoolAlias = "default";
 
@@ -24,10 +57,10 @@ public static class CommandLine
                 root = configured;
                 break;
             case SettingsLoaded loaded:
-                error.WriteLine($"No VHDX root is configured in '{loaded.Path}'. Run 'HyperVolume.Agent.exe configure --vhd-root <path>' first.");
+                error.ErrorLine($"No VHDX root is configured in '{loaded.Path}'. Run 'HyperVolume.Agent.exe configure --vhd-root <path>' first.");
                 return null;
             case SettingsInvalid invalid:
-                error.WriteLine($"Settings file '{invalid.Path}' is invalid: {string.Join(" ", invalid.Errors)}");
+                error.ErrorLine($"Settings file '{invalid.Path}' is invalid: {string.Join(" ", invalid.Errors)}");
                 return null;
             default:
                 return null;
@@ -38,10 +71,10 @@ public static class CommandLine
             case StorageIdReady or StorageIdMissing:
                 return root;
             case MarkerUnreadable unreadable:
-                error.WriteLine($"The VHDX root '{root}' is unavailable: its marker is unreadable ({unreadable.Reason}).");
+                error.ErrorLine($"The VHDX root '{root}' is unavailable: its marker is unreadable ({unreadable.Reason}).");
                 return null;
             default:
-                error.WriteLine($"The VHDX root '{root}' is unavailable: '{VhdRootMarker.PathFor(root)}' does not exist (offline or not configured).");
+                error.ErrorLine($"The VHDX root '{root}' is unavailable: '{VhdRootMarker.PathFor(root)}' does not exist (offline or not configured).");
                 return null;
         }
     }
@@ -60,13 +93,13 @@ public static class CommandLine
             case ValidPoolName valid when value is not null && (value.Trim().StartsWith('_') || valid.Name == DefaultPoolAlias):
                 // '_default' is the default pool's folder, but as a pool name it normalises to the ordinary pool 'default':
                 // never let either spelling silently address a different pool than the admin meant.
-                error.WriteLine($"Refused: '{value}' would address the ordinary pool '{valid.Name}', not the default pool.");
-                error.WriteLine($"The default pool ({PoolNames.DefaultFolder}) is selected by omitting {flag}. Pool names can't start with '_' or be 'default'.");
+                error.ErrorLine("Refused:", $"'{value}' would address the ordinary pool '{valid.Name}', not the default pool.");
+                error.InfoLine($"The default pool ({PoolNames.DefaultFolder}) is selected by omitting {flag}. Pool names can't start with '_' or be 'default'.");
                 return null;
             case ValidPoolName valid:
                 return valid.Name;
             case InvalidPoolName invalid:
-                error.WriteLine($"'{value}' is not a valid pool name: {invalid.Reason}.");
+                error.ErrorLine($"'{value}' is not a valid pool name: {invalid.Reason}.");
                 return null;
             default:
                 return null;

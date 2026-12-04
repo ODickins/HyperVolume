@@ -23,6 +23,10 @@
 
     <Property Id="ARPNOMODIFY" Value="1" />
 
+    <!-- The HyperVolume icon (docs/brand, the same .ico the agent exe carries) in Add/Remove Programs. -->
+    <Icon Id="HyperVolume.ico" SourceFile="$(var.BrandDir)hypervolume.ico" />
+    <Property Id="ARPPRODUCTICON" Value="HyperVolume.ico" />
+
     <!-- Public, settable on the command line. Set by the UI dialog on a fresh interactive install. -->
     <Property Id="VHDROOT" Secure="yes" />
 
@@ -67,6 +71,7 @@
                         Start="auto"
                         ErrorControl="normal"
                         Account="LocalSystem"
+                        Arguments="run"
                         Vital="yes">
           <!-- TODO (see CLAUDE.md): move to NT SERVICE\HyperVolumeAgent in Hyper-V Administrators. -->
           <util:ServiceConfig FirstFailureActionType="restart"

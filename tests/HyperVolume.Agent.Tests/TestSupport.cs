@@ -32,6 +32,42 @@ public sealed class WindowsFileRaceFactAttribute : FactAttribute
 }
 
 /// <summary>
+/// Needs Windows and an elevated process (as <c>build.ps1</c> and CI's <c>windows</c> job run): a <c>Global\</c> named
+/// object with an Administrators-only DACL. Skipped elsewhere, with the reason.
+/// </summary>
+public sealed class WindowsElevatedFactAttribute : FactAttribute
+{
+    public WindowsElevatedFactAttribute()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip = "Windows-only.";
+        }
+        else if (!new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent())
+                     .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+        {
+            Skip = "Needs an elevated (administrator) process, as build.ps1 and CI run.";
+        }
+    }
+
+    /// <summary>Also skip when the process runs as LocalSystem (objects it creates are owned by SYSTEM).</summary>
+    public bool SkipAsLocalSystem
+    {
+        get;
+        set
+        {
+            field = value;
+            if (value && Skip is null && OperatingSystem.IsWindows()
+                && System.Security.Principal.WindowsIdentity.GetCurrent().User is { } user
+                && user.IsWellKnown(System.Security.Principal.WellKnownSidType.LocalSystemSid))
+            {
+                Skip = "Running as LocalSystem: a mutex this process creates is owned by SYSTEM, which is trusted.";
+            }
+        }
+    }
+}
+
+/// <summary>
 /// Clock under test control: wall clock (<see cref="GetUtcNow"/>) and monotonic clock (<see cref="GetTimestamp"/>, in
 /// ticks). <see cref="Advance"/> moves both; <see cref="StepWallClock"/> moves only the wall clock, like a time-sync
 /// correction. Timers and delays run on real time, unless <see cref="ControlsTimers"/>: then they fire only from

@@ -100,9 +100,62 @@ agent log show, and that the data written before the fault is intact afterwards.
 - [ ] **DaemonSet rollout during a stage** (`kubectl -n $NS rollout restart ds/$DS` while a large volume's mkfs runs):
   the old pod finishes the mkfs within its grace period (or refused to start it), the new pod's NodeStage joins after
   the flock is released; no interrupted-mkfs volume.
-- [ ] **Agent service stopped** on a host (`Stop-Service HyperVolume.Agent`) for 2 minutes: that node's `readyz`
+- [ ] **Agent service stopped** on a host (`Stop-Service HyperVolumeAgent`) for 2 minutes: that node's `readyz`
   fails (`agent: …`), stages fail `Unavailable`, nothing is detached; after `Start-Service` everything recovers without
   restarting the driver.
+
+## 5a. Agent command line and single instance (plan 01; elevated PowerShell on a host, `$agent` as in M1)
+- [ ] After installing the new MSI: `sc.exe qc HyperVolumeAgent` shows `BINARY_PATH_NAME` ending in
+  `HyperVolume.Agent.exe" run`.
+- [ ] Service running: `& $agent` prints the help summary, exit 0 (`$LASTEXITCODE`), no listener started (a vsock ping
+  from a guest is still answered by the service only); `& $agent pol list` prints `Unknown command 'pol'.` and the
+  summary on stderr, exit 2; `& $agent auth --help` prints the auth usage, exit 0.
+- [ ] Service running: `& $agent run` is refused with "another agent instance is already running", exit 1; the service
+  is unaffected (vsock ping still answered); no `agent-YYYYMMDD_001.log` appears in the log folder.
+- [ ] `& $agent run` from an **unelevated** prompt: refused ("must run elevated"), exit 1, before the lock is touched.
+- [ ] `Stop-Service HyperVolumeAgent`, `& $agent run` in a console, then `Start-Service HyperVolumeAgent` in another:
+  the service fails to start, with the Fatal in the Application Event Log (source "HyperVolume Agent"); Ctrl+C the
+  console, then the service starts.
+- [ ] Restart and upgrade race: `1..10 | % { Restart-Service HyperVolumeAgent }` with no failure (each start waits up
+  to 10 s for the stopping process to release the instance lock), and install the same MSI over itself
+  (`msiexec /i <msi> REINSTALL=ALL REINSTALLMODE=vamus /qn`, then a MajorUpgrade from the previous build) with no
+  rollback and the service Running afterwards.
+- [ ] Kill the console agent with Task Manager (or `Stop-Process -Force`), then start the service: it starts and logs
+  a Warning that the previous instance ended without releasing the instance lock.
+- [ ] Squatting: a non-admin user can't create `Global\HyperVolume.Agent` from an interactive session
+  (`SeCreateGlobalPrivilege`); and with the service stopped, a scheduled task running as a non-admin user in session 0
+  that creates a mutex of that name and sleeps makes `Start-Service` fail with "an object named
+  Global\HyperVolume.Agent exists and isn't owned by SYSTEM or Administrators" in the Event Log (never starts silently).
+- [ ] With the service running, check the mutex is owned by Administrators with only SYSTEM + Administrators full
+  control (e.g. Sysinternals `accesschk -o \BaseNamedObjects\HyperVolume.Agent` or Process Explorer's handle
+  view), and that an elevated console's `run` reports "already running", not the squatting message, both ways round
+  (service first, console first).
+
+## 5b. Agent command-line colour (plan 02; elevated PowerShell on a host, `$agent` as in M1)
+- [ ] Server 2022/2025 classic conhost (`powershell.exe` from Start, not Windows Terminal): `& $agent auth show-key`
+  shows the key in bold green, `Pool:`/`Key:`/`Created:` dim, the kubectl/PowerShell steps cyan; with an untrusted key
+  file (or a pool with no key) the `Refused:`/error text is red. After the command exits the console works normally:
+  typed text and later output in the default colour, the console mode restored (no lingering colour, no stray escape
+  characters from other programs).
+- [ ] Windows Terminal (PowerShell 7 and 5.1 profiles, a dark and a light theme): the same.
+- [ ] `& $agent auth show-key > k.txt`: `k.txt` has no escape characters (`Format-Hex k.txt | Select-String 1B` finds
+  nothing), and any warning on stderr is still coloured on the console.
+- [ ] `Enter-PSSession` to the host, `& $agent auth list`: plain, readable (no escape codes).
+- [ ] `$env:NO_COLOR=1; & $agent pool list`: plain. `Remove-Item env:NO_COLOR; & $agent --no-colour pool list` and
+  `& $agent --no-color pool list`: plain. `& $agent pool list --no-colour` is a usage error (the flag only goes before
+  the command). `& $agent help` lists `--no-colour, --no-color` under Options.
+- [ ] `& $agent pool list`: in the `limits:` lines the open-state words (`unlimited`, `no cap`, `no limit`,
+  `not suspended`, also `enabled`/`true`/`no key yet`) read clearly in magenta on Windows Terminal (dark and light
+  themes) and on the classic blue PowerShell 5.1 console; set values are bold; `SUSPENDED`/`DISABLED` yellow. If
+  magenta is hard to read on the blue background, the plan's fallback is `Setting` → bright cyan (96) and
+  `Command` → plain bold (1), in `Cli/CliStyle.cs` (record the choice in plan 02; not underline).
+- [ ] Classic blue PowerShell 5.1 console background: dim (`Pool:` labels, timestamps in `auth list`) and bright blue
+  (`Note:` lines, "nothing changed") are readable; if dim isn't, map `Dim`/`Label` to plain in `Cli/CliStyle.cs`.
+- [ ] Ctrl+C during a slow `& $agent pool list` (many volumes, or Hyper-V slow): the prompt comes back in the default
+  colour, no raw `←[…m` text appears, and the console still interprets later output normally (VT processing is
+  deliberately left on after Ctrl+C).
+- [ ] `& $agent run` in a console: Serilog's coloured log as before; with `$env:NO_COLOR=1` (or `& $agent --no-colour
+  run`, or `& $agent run > run.log`) the console log has no colour.
 
 ## 6. Results
 Record per item: date, Kubernetes version, kernel, host build, image digest, pass/fail, notes. Failures become issues

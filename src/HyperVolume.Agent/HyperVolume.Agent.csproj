@@ -4,6 +4,15 @@
     <TargetFramework>net11.0-windows</TargetFramework>
     <OutputType>Exe</OutputType>
     <AssemblyName>HyperVolume.Agent</AssemblyName>
+    <!-- LibraryImport (Cli/ConsoleColourSupport: console modes): the generated marshalling code is unsafe. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <!-- The HyperVolume icon (docs/brand) on the exe: Explorer, Task Manager, the service's image. Windows builds only:
+       elsewhere the SDK can't write resources into the apphost and warns NETSDK1074, which fails the warning-free build
+       (the Linux CI build of the agent is a compile check; shipped exes are built on Windows by build.ps1). -->
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <ApplicationIcon>$(MSBuildThisFileDirectory)..\..\docs\brand\hypervolume.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

@@ -5,6 +5,7 @@ using Serilog;
 using Serilog.Core;
 using Serilog.Events;
 using Serilog.Filters;
+using Serilog.Sinks.SystemConsole.Themes;
 
 namespace HyperVolume.Agent.Hosting;
 
@@ -19,7 +20,8 @@ public static class LoggingSetup
     /// Rolling file log (by interval and by size, capped file count), console when interactive, and the
     /// Windows Event Log for start/stop (<see cref="AgentLifecycle"/>) and Fatal events only.
     /// </summary>
-    public static Logger CreateLogger(LoggingOptions options, bool writeToConsole)
+    /// <param name="plainConsole">The console sink without colours (<c>NO_COLOR</c>, <c>--no-color</c>, stdout redirected).</param>
+    public static Logger CreateLogger(LoggingOptions options, bool writeToConsole, bool plainConsole)
     {
         var configuration = CoreConfiguration(options)
             .WriteTo.File(
@@ -30,9 +32,46 @@ public static class LoggingSetup
                 rollOnFileSizeLimit: true,
                 retainedFileCountLimit: options.RetainedFileCount);
 
+        var eventLogProblem = AddConsoleAndEventLog(configuration, writeToConsole, plainConsole);
+        var logger = configuration.CreateLogger();
+        if (eventLogProblem is not null)
+        {
+            logger.Warning("Windows Event Log source {Source} is unavailable, so start/stop and fatal events go to the log file only: {Reason}",
+                AgentInfo.EventLogSource, eventLogProblem);
+        }
+
+        return logger;
+    }
+
+    /// <summary>
+    /// For a refusal before the agent may touch its log files (not elevated, or another agent instance holds the
+    /// instance lock): console when interactive, and the Windows Event Log for Fatal. No file sink: the running agent
+    /// holds <c>agent-YYYYMMDD.log</c> open, so a file sink here would roll to a stray <c>agent-YYYYMMDD_001.log</c>.
+    /// </summary>
+    /// <param name="plainConsole">The console sink without colours (as for <see cref="CreateLogger"/>).</param>
+    public static Logger CreateStartupLogger(bool writeToConsole, bool plainConsole)
+    {
+        var configuration = CoreConfiguration(new LoggingOptions());
+        AddConsoleAndEventLog(configuration, writeToConsole, plainConsole);
+        return configuration.CreateLogger();
+    }
+
+    /// <summary>
+    /// Console (when asked; Serilog's own colours by level, or none when <paramref name="plainConsole"/>) and the Event
+    /// Log sink for start/stop and Fatal. Returns null or why the Event Log is unavailable.
+    /// </summary>
+    private static string? AddConsoleAndEventLog(LoggerConfiguration configuration, bool writeToConsole, bool plainConsole)
+    {
         if (writeToConsole)
         {
-            configuration.WriteTo.Console(outputTemplate: ConsoleTemplate);
+            if (plainConsole)
+            {
+                configuration.WriteTo.Console(outputTemplate: ConsoleTemplate, theme: ConsoleTheme.None);
+            }
+            else
+            {
+                configuration.WriteTo.Console(outputTemplate: ConsoleTemplate);
+            }
         }
 
         var eventLogProblem = TryEnsureEventLogSource();
@@ -44,14 +83,7 @@ public static class LoggingSetup
                 .WriteTo.EventLog(AgentInfo.EventLogSource, "Application", manageEventSource: false, outputTemplate: "{Message:lj}{NewLine}{Exception}"));
         }
 
-        var logger = configuration.CreateLogger();
-        if (eventLogProblem is not null)
-        {
-            logger.Warning("Windows Event Log source {Source} is unavailable, so start/stop and fatal events go to the log file only: {Reason}",
-                AgentInfo.EventLogSource, eventLogProblem);
-        }
-
-        return logger;
+        return eventLogProblem;
     }
 
     /// <summary>The file name pattern of the commands' audit log (Serilog adds the date and, past the size limit, a sequence).</summary>
