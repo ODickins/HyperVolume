@@ -12,6 +12,9 @@ namespace HyperVolume.Csi.Hosting;
 /// <summary>Builds and runs the driver: one gRPC server on a Unix socket; the mode decides which services are mapped.</summary>
 public static class CsiApp
 {
+    /// <summary>How long Kestrel keeps an idle connection: long enough that a sidecar's connection never idles out.</summary>
+    internal static readonly TimeSpan IdleConnectionTimeout = TimeSpan.FromDays(365);
+
     /// <param name="configureLogging">Tests add a capturing provider here; production passes nothing.</param>
     /// <param name="configureServices">Tests replace services here (the agent transport, the clock); production passes nothing.</param>
     public static WebApplication Build(CsiOptions options, Action<ILoggingBuilder>? configureLogging = null, Action<IServiceCollection>? configureServices = null)
@@ -24,6 +27,15 @@ public static class CsiApp
         builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
+
+            // Don't close idle connections. The CSI sidecars (provisioner, resizer) hold one gRPC connection for their
+            // whole life and exit when it goes away; Kestrel's default (130 s) closed it after every quiet spell, so the
+            // first volume operation afterwards restarted the sidecar ("Lost connection to CSI driver, exiting") and
+            // waited out its back-off. A long finite value, not Timeout.InfiniteTimeSpan: Kestrel stores that as
+            // TimeSpan.MaxValue and its HTTP/2 idle check then fires on the next heartbeat (seen on real hosts: closed
+            // ~1 s after the last stream). Server-wide, so the HTTP/1 /readyz and /metrics port keeps idle
+            // connections too; its clients (kubelet probes, Prometheus) close or reuse theirs.
+            kestrel.Limits.KeepAliveTimeout = IdleConnectionTimeout;
             kestrel.ListenUnixSocket(binding.BindPath, listen => listen.Protocols = HttpProtocols.Http2);
             if (options.HttpPort != 0)
             {

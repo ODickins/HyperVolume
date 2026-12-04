@@ -1,5 +1,6 @@
 using Csi.V1;
 using Grpc.Core;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace HyperVolume.Csi.Tests;
 
@@ -38,6 +39,17 @@ public sealed class EndToEndTests : IDisposable
         Assert.Equal(
             NodeModeNodeCapabilities,
             node.Capabilities.Select(c => c.Rpc.Type));
+    }
+
+    [LinuxFact]
+    public async Task IdleConnections_AreNeverClosed_SoTheSidecarsKeepTheirs()
+    {
+        // Found on real hosts: with Kestrel's 130 s default the provisioner's connection was closed after every quiet
+        // spell and the sidecar exited on its next call; with InfiniteTimeSpan it closed on the next heartbeat.
+        await using var driver = await RunningDriver.StartAsync(_folder, "resizer");
+        var kestrel = driver.App.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerOptions>>().Value;
+
+        Assert.Equal(TimeSpan.FromDays(365), kestrel.Limits.KeepAliveTimeout);
     }
 
     /// <summary>Design §4, node mode, M2.</summary>
