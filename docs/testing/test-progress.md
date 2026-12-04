@@ -71,7 +71,15 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
 - [x] rc.1 lifecycle: create/attach/xfs in 6 s, write, online expand 1 → 2 GiB, move `setup` → `setup2` with checksum
       intact, delete
 - [x] rc.1 MSI installed on the host (then replaced by dev builds for later tests)
-- [ ] Next rc: repeat this section (it will carry the driver fixes below)
+- [x] **v0.1.0-rc.2** (2026-12-04): release run green (one MSI-job re-run after a runner-side timeout in the support
+      smoke test); `SHA256SUMS`, image (`sha256:1ae68c99…`), chart signatures and SBOM/provenance attestations verified;
+      all assets match; packages public
+- [x] rc.2 from scratch (root recreated, new storage ID `a1417ca3-…`, chart from GHCR, Secret from a file): pods run the
+      signed digest; both nodes ready; `vmAutomaticStopSaves` `AgentWarning` Node events for both Save-action VMs
+- [x] rc.2 lifecycle: create/attach/xfs 3 s, write, online expand 1 → 2 GiB (93 s), move `setup` → `setup2` in 4 s
+      with checksum intact, delete (PV gone in 4 s); 0 container restarts (rc.1: move 32 s, delete 33 s, provisioner
+      restarts)
+- [x] rc.2 MSI: icon in Add/Remove Programs
 
 ## 5. Bugs found on the real host and fixed (each re-tested)
 - [x] Pool keys locked out by Hyper-V's pool-folder ACL → keys moved to `_keys` (5c4fd92)
@@ -106,7 +114,15 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
 Real-host checks for the command-line work. Seen so far: the service registered as `"…\HyperVolume.Agent.exe" run`
 and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the host.
 - [x] Service registered with `run` and running after the MSI install (plan 01)
+- [x] rc.2: no arguments → help summary, exit 0; `run` with the service running → Fatal "another agent instance is
+      already running", exit 1; unknown command → message + help, exit 2 (plan 01)
+- [x] rc.2: colour readable on the host console; `--no-colour` plain; `auth show-key > file` has no escape codes
+      (plan 02)
 - [x] `logs list` and a filtered `logs` read on the host (plan 03)
+- [x] rc.2: `logs` pager (full screen, `/` search, `q` restores the screen) and `logs tail` (agent + audit merged,
+      Ctrl+C) on the host console (plan 03; only ~20 entries so far: paging over large logs still to do)
+- [x] rc.2: `logs level` show, `debug --for 10m` (expiry shown, "not applied yet" right after), `reset` (plan 04;
+      two-host behaviour still to do)
 - [ ] Plan 01: no-argument help with the service running; `run` refused while the service runs; unelevated `run`
       refused; console agent then service start refused; 10× `Restart-Service` with no failure; MSI over itself and a
       major upgrade (no rollback); killed console agent then service start; mutex owner and DACL; non-admin squatting
@@ -121,32 +137,52 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
       Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`
-- [ ] Icon: the agent exe in Explorer and the product in Add/Remove Programs
+- [x] Icon in Add/Remove Programs (rc.2)
+- [ ] Icon on the agent exe in Explorer
 
 ## 8. Stuck VMMS and Saved VMs (plan 06)
-- [ ] **Saved hole closed:** `Save-VM` → `volume show` pinned, "expires never"; agent stopped longer than the TTL →
-      lease still live; attach from the other node `volumeInUse` naming the saved VM; `Start-VM` → 120 s TTL again;
-      data intact
-- [ ] **Stuck VMMS** (suspend `vmms.exe`): Warning, then Error "Hyper-V isn't answering"; `hyperVUnavailable` Node event;
-      `_hosts` gains `hyperVUnavailableSinceUtc`; leases still renewed after 5 minutes; attach from the other node
-      `volumeInUse`; resume → "answers again"
+- [x] **Saved hole closed** — PASS on rc.2, 2026-12-04 (one host): `Save-VM` 16:52:44 → lease pinned 16:52:51
+      (`expiresUtc` 9999-01-01, `vmSaved`, generation 1; `volume show` "held while the VM is saved: expires never");
+      replacement on `setup` refused `volumeInUse` (one host: "attached to VM … on this host"; the lease-based message
+      needs a second host); agent stopped 16:54:13–16:57:13 (> TTL): lease still pinned, same `pinnedUtc`, generation
+      1; `Start-VM` 16:58:10 → "back to the normal TTL" 16:58:14; **the resumed VM wrote lines 50–54 to the disk after the
+      resume** (lines 1–49 before the save; a 327 s gap between 49 and 50), then its evicted pod was unstaged and the
+      lease released; the replacement resumed from 54, no gaps/duplicates (Running after kubelet's ~2 min retry
+      back-off). Without the pin those post-resume writes would have hit a filesystem already mounted elsewhere
+- [ ] Same with a second host: the other host's attach refused by the pinned lease ("while that VM is saved")
+- [x] **Stuck VMMS** — PASS on rc.2, 2026-12-04 (`NtSuspendProcess(vmms)` 17:01:03–17:05:10): Warning at 17:01:33.9
+      (the 30 s timeout), `hyperVUnavailable` `AgentWarning` Node event at 17:02:15, `_hosts` `hyperVUnavailableSinceUtc`
+      17:01:33.93; lease renewed during the outage (17:04:44, expiry +120 s); a later listing call hung past 35 s and
+      was abandoned by the guard (17:04:14); "Hyper-V answers again" at 17:05:10.278; the writer on the other VM never
+      stalled; 0 container restarts
+- [ ] Stuck VMMS with a second host: attach from the other host `volumeInUse`
 - [ ] Each CIM operation kind under a suspended `vmms` (query, `GetInstance` job poll, `InvokeMethod`) times out within
       `HyperVTimeoutSeconds` + 5 s (note whether MI or the guard ended it); at most 3 stuck calls, then one probe per
       5 minutes with the "restart the agent" Error
 - [ ] VMMS resumed while calls are still stuck: the agent recovers within 5 minutes, or the Error says to restart it
-- [ ] Agent restarted during a stuck VMMS: "taken from the lease files" Warning; leases renewed; expired ones not revived
+- [x] **Agent restarted during a stuck VMMS** — PASS on rc.2 (VMMS suspended 17:14:22–17:18:28): `Restart-Service` took
+      2 s; "holding this host's 1 live lease(s) for 1 VM(s), taken from the lease files" (17:15:43); Error at 17:16:24;
+      the guard abandoned two hung listings; the writer's lease held throughout (generation 1, renewed after recovery);
+      "Hyper-V answers again" 17:18:28
 - [ ] Short TTL (30/10) with VMMS suspended longer than the TTL: the lease never lapses (hold ticker); timing Warning at
       start
 - [ ] One slow or unreadable VHDX: the cycle still pins a newly Saved VM; no Hyper-V alarm
-- [ ] NodeStage while VMMS is stuck → `Unavailable` within ~35 s and retried; no hung requests
-- [ ] Manual release: Saved VM deleted → pinned lease kept with a Warning; `release-lease` refuses while the VM is
+- [x] **Request while VMMS is stuck** — PASS on rc.2: a new PVC's CreateVolume answered `Unavailable` (retried 9 times),
+      nothing hung; created and mounted on its own 48 s after recovery. Follow-up: after an agent restart during the
+      outage the message says "the agent's inventory doesn't include this VM yet" — should say Hyper-V isn't answering;
+      the Error's "from the listing at the lease files" should read "taken from the lease files"
+- [x] **`release-lease` refusals** — PASS on rc.2: no `--confirm` → exit 2; VM running with the disk → refused with the
+      reason, exit 1, and `--force` does not override it; lease unchanged
+- [ ] Manual release (full): Saved VM deleted → pinned lease kept with a Warning; `release-lease` refuses while the VM is
       present with the disk, releases after `Remove-VM`, audit line written; refuses (without `--force`) when the
       cluster can't be asked or a `_hosts` file is unreadable; on a failover cluster, refuses while the VM resource
       exists
 - [ ] Can a disk be removed from a Saved VM?
 - [ ] A Save longer than 120 s: lease live while saving, pinned once saved
 - [ ] FastSaved: `EnabledState` 32779? Does `vmwp` keep the disk open?
-- [ ] `Remove-VMSavedState` vs `Stop-VM -TurnOff` on a Saved VM: VM Off → disk detached, lease released
+- [x] **`Remove-VMSavedState` on a Saved VM** — PASS on rc.2: saved 17:20:30 → pinned 17:20:34; `Remove-VMSavedState`
+      17:20:47 → VM Off → "Removed volume … because the VM is off" and lease released 17:20:54 (7 s); volume free
+- [ ] `Stop-VM -TurnOff` on a Saved VM (the documented alternative)
 - [ ] Host reboot with the Save stop action: `sc.exe queryex` shows `ACCEPTS_PRESHUTDOWN` (preshutdown timeout left at Windows' default);
       "PRESHUTDOWN: pinning …" logged; lease pinned throughout; attach from the other node refused; unpinned after the
       VM resumes; shutdown delayed by at most ~40 s

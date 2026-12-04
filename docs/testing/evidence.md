@@ -57,6 +57,17 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
 - Agent log lines for the whole sequence (attach, detach on unstage, release, reconciler removal) are in the agent log
   of that day; key lines quoted in the test record.
 
+### Stuck VMMS and the WMI timeout (2026-12-04, rc.2)
+- With `vmms.exe` suspended (`NtSuspendProcess`), the first VM listing came back after exactly 30 s with Windows'
+  own "Timed out" (`CimOperationOptions.Timeout` honoured), but a later listing hung past 35 s and the agent's guard
+  had to abandon it. MI's timeout alone isn't enough: the guard (abandon + breaker) is needed.
+- Running VMs, and I/O to their attached HyperVolume disks, are unaffected by a suspended VMMS.
+
+### A resumed Saved VM writes to its disks at once (2026-12-04, rc.2)
+- A writer pod's VM was saved mid-write (line 49), kept saved ~5½ minutes, then resumed: it wrote lines 50–54 to
+  the volume before its (already evicted) pod was removed. A Saved VM's disks must stay exclusively its own until it
+  is resumed or turned off — the pinned lease.
+
 ## Kubernetes and the CSI driver
 
 ### Kestrel closes idle gRPC connections (2026-12-04)
