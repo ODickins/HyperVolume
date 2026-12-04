@@ -313,21 +313,21 @@ Fixed on `rc2-followups` (1cdefcf, 3761c24) and verified on the host with agent 
       in 8 minutes on 0.1.1)
 
 Found:
-- [ ] **Virtual size read fails intermittently on busy volumes**: "Cannot read the virtual size … GetVirtualHardDiskSettingData
+- [x] (fixed: one retry; needs a long run to confirm) **Virtual size read fails intermittently on busy volumes**: "Cannot read the virtual size … GetVirtualHardDiskSettingData
       … returned 32768" (Hyper-V's generic Failed) at 22:12:43 and again at 22:20:41, both times for the two volumes
       with a writer appending every second (New Virtual Machine), never for the idle one; `Get-VHD` and `pool list`
       read them fine in between. Suspect the dynamic VHDX's metadata while it grows. Effect: pool usage unknown for a
       cycle → create/resize `notReady`. To do: reproduce with Debug on, count how often; consider retrying once, a
       last-known size for an unchanged-size attached disk, an Information line when it clears, and the Hyper-V error
       text in the Warning
-- [ ] `Set-VM -AutomaticStopAction` only works with the VM Off (a running VM gives a bare 0x80041001): the agent
+- [x] `Set-VM -AutomaticStopAction` only works with the VM Off (a running VM gives a bare 0x80041001): the agent
       Warning, the `vmAutomaticStopSaves` handshake/Node event and `volume show` should say to shut the VM down first
-- [ ] Both `AgentWarning` Node events repeat their advice (the agent's message plus the driver's own sentence)
-- [ ] `logs --since/--until` refuse a time on its own (`21:41`); `logs level --until` accepts one: make them agree
-- [ ] After an agent restart during a stuck VMMS: requests say "the agent's inventory doesn't include this VM yet"
+- [x] Both `AgentWarning` Node events repeat their advice (the agent's message plus the driver's own sentence)
+- [x] `logs --since/--until` refuse a time on its own (`21:41`); `logs level --until` accepts one: make them agree
+- [x] After an agent restart during a stuck VMMS: requests say "the agent's inventory doesn't include this VM yet"
       (should say Hyper-V isn't answering); the Error's "from the listing at the lease files" → "taken from the lease
       files"
-- [ ] Runbook (stuck VMMS / `release-lease --force`): Hyper-V restarted a VM whose worker was killed as soon as VMMS
+- [x] Runbook (stuck VMMS / `release-lease --force`): Hyper-V restarted a VM whose worker was killed as soon as VMMS
       answered; after a forced release, turn the old VM off or detach the disk once VMMS answers
 
 ## 9. Not yet tested (M2 and later stages)
