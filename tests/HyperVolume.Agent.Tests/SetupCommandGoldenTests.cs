@@ -112,9 +112,12 @@ public sealed class SetupCommandGoldenTests : IDisposable
     [InlineData(CliMode.Colour)]
     public void ConfigValidate(CliMode colour)
     {
-        Golden.Equal(Validate(colour, ClusterSettingsLoader.DefaultDocument()), ConfigValidateCommand.ExitValid, """
+        // The default document's bytes (and so its hash) follow the platform's line endings: hash what was written.
+        var defaults = ClusterSettingsLoader.DefaultDocument();
+        var defaultsHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(defaults)));
+        Golden.Equal(Validate(colour, defaults), ConfigValidateCommand.ExitValid, $$"""
             Valid cluster settings: <temp>/cluster.json
-              schemaVersion 1, SHA-256 2f192835cb7397aa9f7b7a14fa91c80f7dd7206bbb034ee3a82852f251978f06
+              schemaVersion 1, SHA-256 {{defaultsHash}}
             """, "");
         Golden.Equal(Validate(colour, """{ "schemaVersion": 2, "Leases": { "TtlSeconds": 120 }, "Extra": 1 }"""), ConfigValidateCommand.ExitValid, """
             Valid cluster settings: <temp>/cluster.json
@@ -204,11 +207,11 @@ public sealed class SetupCommandGoldenTests : IDisposable
             The resulting settings would be invalid; '<temp>/settings/agent.json' was not changed:
               Agent:Port must be between 1 and 2147483647 (got 0).
             """);
-        Golden.Equal(Configure(colour, "--port"), 2, "", """
+        Golden.Equal(Configure(colour, "--port"), 2, "", $$"""
             Option '--port' needs a value.
             Usage: HyperVolume.Agent.exe configure [options]
 
-            Creates /usr/share/HyperVolume/agent.json with defaults if it is missing,
+            Creates {{SettingsPaths.DefaultSettingsFile}} with defaults if it is missing,
             otherwise changes only the settings passed. Writes the VHDX root marker if the folder exists.
 
               --vhd-root <path>                 Absolute folder for VHDX files (on a CSV). Pass "" to clear.
