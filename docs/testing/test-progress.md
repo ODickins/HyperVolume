@@ -226,16 +226,41 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       17:20:47 → VM Off → "Removed volume … because the VM is off" and lease released 17:20:54 (7 s); volume free
 - [x] **`Stop-VM -TurnOff` on a Saved VM** — PASS on 0.1.1-upgradetest (2026-12-04): saved 21:56:46 → pinned
       21:56:50; `Stop-VM -TurnOff -Force` 21:57:02 → Off → disk removed and lease released 21:57:10 (8 s); volume free
-- [ ] Host reboot with the Save stop action: `sc.exe queryex` shows `ACCEPTS_PRESHUTDOWN` (preshutdown timeout left at Windows' default);
-      "PRESHUTDOWN: pinning …" logged; lease pinned throughout; attach from the other node refused; unpinned after the
-      VM resumes; shutdown delayed by at most ~40 s
-- [ ] Host reboot with `kubectl drain` just before it: no pin created for the detached disk
-- [ ] Host reboot with the ShutDown stop action: nothing pinned; disks released after boot
+- [x] **Host reboot with the Save stop action** — PASS on 0.1.1-upgradetest (2026-12-04, `Restart-Computer` ~22:04:25):
+      "The host is shutting down (PRESHUTDOWN): pinning …" 22:04:29.769, all 3 leases (both VMs) pinned
+      `hostShutdownSave` within 10 ms, "pinned 3 of 3 …; 0 … left to expire", agent stopped 22:04:29 (no visible delay to
+      the shutdown); after boot the agent started 22:05:23, Hyper-V restored both VMs (guest `setup` up since 10:29:
+      resumed, not rebooted), and within 0.3 s of its first cycle every lease was "back to the normal TTL (was pinned
+      since …, hostShutdownSave)"; generation 1 throughout; both writers paused 55 s and continued with the next line
+      (no pod restart), `rc1-test`'s marker intact. Not covered: an attach from another node while pinned (both node
+      VMs were on this host) and `sc.exe queryex` (not captured)
+- [x] **Host reboot with `kubectl drain` just before it** — PASS on 0.1.1-upgradetest (2026-12-04): Test VM 2 set back
+      to Save (Off first); `kubectl drain setup2 --force` evicted `rc1-test` (22:19:30–22:20:01), its disk left the
+      guest by 22:20:05 and its lease was released (`volume show`: free); reboot 22:22: "pinned 0 of 0 …; 2 lease(s) of
+      VMs that shut down or turn off are left to expire" (New Virtual Machine, ShutDown): no pin for the drained,
+      Save-configured VM; after boot both leases live and unpinned, generation 1, writers continued; `setup2`
+      uncordoned
+- [x] **Host reboot with the ShutDown stop action** — PASS on 0.1.1-upgradetest (2026-12-04): `sc.exe queryex` shows
+      `ACCEPTS_PRESHUTDOWN`; `Set-VM -AutomaticStopAction` on a **running** VM fails with a bare WMI 0x80041001 (Hyper-V
+      changes it only while the VM is Off), so both VMs were shut down (`Stop-VM`, ~3 min for the k3s server): each
+      VM's disks removed and leases released "because the VM is off", re-attached by the CSI after `Start-VM`, writers
+      continued (split-writer from 4201, hung-writer from 1043). Reboot 22:14: "PRESHUTDOWN …" then "pinned 0 of 0 …;
+      3 lease(s) of VMs that shut down or turn off are left to expire"; after boot the VMs started fresh, leases live,
+      not pinned, generation 1; the Save stop-action Warnings stopped. Seen once, 1 minute after the re-attach
+      (22:12:43): "Cannot read the virtual size of volume … GetVirtualHardDiskSettingData … returned 32768" for both of
+      New Virtual Machine's volumes (see Follow-ups)
 - [ ] Quick migration of a Saved VM: the destination re-pins with its own host name; the source never takes it back
 - [ ] Host shutdown in a failover cluster (drain on shutdown live-migrates instead of saving): if the source pinned
       first (`hostShutdownSave`), the destination unpins within one reconcile cycle ("back to the normal TTL"), takes
       the host name, and no volume stays pinned; if the destination renewed first, the source's pin is skipped
-- [ ] `vmwp` kill recovery with VMMS suspended, then `release-lease --force`
+- [x] **`vmwp` kill with VMMS suspended, then `release-lease --force`** — PASS on 0.1.1-upgradetest (2026-12-04): VMMS
+      suspended 21:58:32, Test VM 2's `vmwp` killed 21:58:37 (the guest's connection aborted); hold-only from 21:59:09,
+      the dead VM's lease still renewed (21:58:54); `release-lease --confirm` refused (exit 1): "This host's VMs can't be
+      listed … Check it by hand, then add --force", audited at Information; `--force` → WARNING line, released (exit
+      0), audited at Warning with the full lease JSON and what `--force` overrode; the agent then "Stopped holding the
+      lease … it is now no lease" and never recreated it (65 s, VMMS still suspended). VMMS resumed 22:01:39 → the
+      reconciler saw the VM Off and removed the disk 22:01:39.7. **Hyper-V then started the VM again by itself** (guest
+      boot 22:01:40, no `Start-VM`), and the CSI re-attached the volume 22:01:50 (lease generation 1, new)
 - [ ] Cross-host lock: leases lapsed, VM Running → Hyper-V refuses the attach on the other host as "in use"
 - [ ] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
@@ -270,6 +295,24 @@ Kubernetes events:
       PVC delete → PV gone in < 8 s
 - [ ] Same for a lost **detach** response (NodeUnstage retried after the agent detached): must succeed without
       touching another VM's attachment (seen once on k3s after a power-off; repeat on the cluster)
+
+## 8c. Follow-ups found in testing (2026-12-04 evening)
+- [ ] **Virtual size read fails intermittently on busy volumes**: "Cannot read the virtual size … GetVirtualHardDiskSettingData
+      … returned 32768" (Hyper-V's generic Failed) at 22:12:43 and again at 22:20:41, both times for the two volumes
+      with a writer appending every second (New Virtual Machine), never for the idle one; `Get-VHD` and `pool list`
+      read them fine in between. Suspect the dynamic VHDX's metadata while it grows. Effect: pool usage unknown for a
+      cycle → create/resize `notReady`. To do: reproduce with Debug on, count how often; consider retrying once, a
+      last-known size for an unchanged-size attached disk, an Information line when it clears, and the Hyper-V error
+      text in the Warning
+- [ ] `Set-VM -AutomaticStopAction` only works with the VM Off (a running VM gives a bare 0x80041001): the agent
+      Warning, the `vmAutomaticStopSaves` handshake/Node event and `volume show` should say to shut the VM down first
+- [ ] Both `AgentWarning` Node events repeat their advice (the agent's message plus the driver's own sentence)
+- [ ] `logs --since/--until` refuse a time on its own (`21:41`); `logs level --until` accepts one: make them agree
+- [ ] After an agent restart during a stuck VMMS: requests say "the agent's inventory doesn't include this VM yet"
+      (should say Hyper-V isn't answering); the Error's "from the listing at the lease files" → "taken from the lease
+      files"
+- [ ] Runbook (stuck VMMS / `release-lease --force`): Hyper-V restarted a VM whose worker was killed as soon as VMMS
+      answered; after a forced release, turn the old VM off or detach the disk once VMMS answers
 
 ## 9. Not yet tested (M2 and later stages)
 - [ ] Online expansion ext4; offline expansion; read-only publish during expansion

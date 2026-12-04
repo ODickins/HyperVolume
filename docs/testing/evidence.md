@@ -67,6 +67,16 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
   had to abandon it. MI's timeout alone isn't enough: the guard (abandon + breaker) is needed.
 - Running VMs, and I/O to their attached HyperVolume disks, are unaffected by a suspended VMMS.
 
+### A killed worker process: the VM comes back by itself (2026-12-04)
+- `Stop-Process -Force` on a running VM's `vmwp.exe` (admin) works. With VMMS suspended nothing changes in Hyper-V's
+  view. As soon as VMMS was resumed, the VM was Off for a moment (the agent removed its HyperVolume disk "because the
+  VM is off") and was then **started again by Hyper-V itself**: the guest booted within a second, with no `Start-VM`.
+- So a VM "dead" through a worker crash may come back without anyone starting it. The agent's ordering made it boot
+  without the disk this time; had it started first, it would have been Running with the disk and the agent would treat
+  it as an ordinary running VM. Anyone using `release-lease --force` for such a VM should turn it off or detach the
+  disk first (the command already says "make sure the old VM never resumes with it"). Not yet known: whether this is
+  always so, or depends on the VM's settings.
+
 ### A resumed Saved VM writes to its disks at once (2026-12-04, rc.2)
 - A writer pod's VM was saved mid-write (line 49), kept saved ~5½ minutes, then resumed: it wrote lines 50–54 to
   the volume before its (already evicted) pod was removed. A Saved VM's disks must stay exclusively its own until it
