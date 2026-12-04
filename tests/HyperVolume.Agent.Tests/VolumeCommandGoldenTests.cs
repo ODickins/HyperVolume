@@ -83,6 +83,7 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             Lease:         none
             On hv01:  not attached to any VM on this host
             Checkpoints:   not in a checkpoint chain
+            Verdict:       free
 
             Suggested fix:
               Nothing holds the volume: no live lease, and no VM on this host has it attached.
@@ -106,6 +107,7 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             Lease:         VM k8s-node-7 (0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a) on host hv02, live, expires 2026-12-02 12:01:30Z unless renewed (renewed 2026-12-02 11:59:30Z, generation 3)
             On hv01:  not attached to any VM on this host
             Checkpoints:   not in a checkpoint chain
+            Verdict:       in use on hv02 (lease until 2026-12-02 12:01:30Z)
 
             Suggested fix:
               Power off VM k8s-node-7 on host hv02, or detach on host hv02 with Remove-VMHardDiskDrive; the lease is released within 10 s.
@@ -130,6 +132,7 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             Lease:         VM k8s-node-7 (0f3c2a9e-1b4d-4c5e-8f6a-7b8c9d0e1f2a) on host hv02, EXPIRED at 2026-12-02 11:59:59Z (no longer holds the volume) (renewed 2026-12-02 11:57:59Z, generation 3)
             On hv01:  not attached to any VM on this host
             Checkpoints:   not in a checkpoint chain
+            Verdict:       free
 
             Suggested fix:
               Nothing holds the volume: no live lease, and no VM on this host has it attached.
@@ -156,6 +159,7 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             On hv01:  attached to VM k8s-node-1 (<vm1>, Running) at SCSI 0:3
             On hv01:  attached to VM k8s-node-2 (<vm2>, Off) at SCSI 1:2
             Checkpoints:   not in a checkpoint chain
+            Verdict:       in use here by k8s-node-1 (Running)
 
             Suggested fix:
               Power off VM k8s-node-1 on host hv01, or detach on host hv01 with Remove-VMHardDiskDrive -VMName 'k8s-node-1' -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 3; the lease is released within 10 s.
@@ -184,6 +188,7 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             Lease:         none
             On hv01:  attached to VM k8s-node-1 (<vm>, Running) at SCSI 0:1 through a checkpoint chain: <temp>/root/_default/pvc-a_6F1C9B9E-34B5-4B8E-9E0F-0C7E3A1B2C3D.avhdx -> <temp>/root/_default/pvc-a.vhdx
             Checkpoints:   IN A CHECKPOINT CHAIN (1 checkpoint file(s) beside it: pvc-a_6F1C9B9E-34B5-4B8E-9E0F-0C7E3A1B2C3D.avhdx)
+            Verdict:       in a checkpoint chain: merge or delete the checkpoints
 
             Suggested fix:
               VM k8s-node-1 on host hv01 has the volume through a checkpoint chain: merge or delete its checkpoints (Get-VMSnapshot -VMName 'k8s-node-1'; Remove-VMSnapshot -VMName 'k8s-node-1' -Name <name>). Never remove or delete the .avhdx by hand: that loses data.
@@ -211,6 +216,7 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             On hv01:  not attached to any VM on this host
             Checkpoints:   not in a checkpoint chain
             Settings:      '<temp>/root/_config/cluster.json' couldn't be used (schemaVersion must be a whole number of at least 1 (got 0).); timings below assume the defaults.
+            Verdict:       lease unreadable, held until 2026-12-02 12:02:00Z
 
             Suggested fix:
               The lease file is unreadable and counts as held until 2026-12-02 12:02:00Z; wait (an agent then replaces it). Don't delete it by hand while a VM may have the disk.
@@ -234,6 +240,7 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             Lease:         none
             On hv01:  can't list the VMs on this host: WMI down (test)
             Checkpoints:   not in a checkpoint chain
+            Verdict:       can't tell (no live lease; this host's VMs couldn't be listed)
 
             Suggested fix:
               No live lease. The VMs on this host couldn't be listed, so check them by hand (Get-VMHardDiskDrive).

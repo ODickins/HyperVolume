@@ -113,7 +113,8 @@ public sealed class HostStatusService(
                 Write(ready.Path, new HostStatus(host.HostName, AgentInfo.Version, status.Hash, status.AppliedAtUtc, now, storageId));
             }
 
-            _findings = Compare(ready.Path, status.Hash, storageId, now);
+            _findings = Compare(ready.Path, host.HostName, status.Hash, storageId, now,
+                (file, error) => logger.LogDebug("Skipping unreadable host status file {File}: {Error}", file, error));
             Report(_findings);
         }
         finally
@@ -184,8 +185,16 @@ public sealed class HostStatusService(
         }
     }
 
-    private HostSyncFindings Compare(string root, string? myHash, Guid? myStorageId, DateTimeOffset now)
+    /// <summary>
+    /// Compares the other live hosts' status files with this host's applied hash and storage ID: what the service reports
+    /// (<c>ConfigOutOfSync</c>, <c>StorageIdMismatch</c>), and what <c>support snapshot</c> records (taking
+    /// <paramref name="myHash"/> from its own <c>_hosts</c> file). Files older than <see cref="StaleAfter"/> are ignored;
+    /// unreadable ones are skipped (<paramref name="skipped"/> is told the file and why). Read-only.
+    /// </summary>
+    public static HostSyncFindings Compare(
+        string root, string myHostName, string? myHash, Guid? myStorageId, DateTimeOffset now, Action<string, string>? skipped = null)
     {
+        ArgumentNullException.ThrowIfNull(myHostName);
         var folder = VolumeFiles.HostsFolderPath(root);
         if (!Directory.Exists(folder))
         {
@@ -197,23 +206,23 @@ public sealed class HostStatusService(
         foreach (var file in Directory.EnumerateFiles(folder, "*.json"))
         {
             var name = Path.GetFileNameWithoutExtension(file);
-            if (string.Equals(name, host.HostName, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(name, myHostName, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            HostStatus? other;
-            try
+            if (Read(file, out var reason) is not { } other)
             {
-                other = JsonSerializer.Deserialize(File.ReadAllBytes(file), HostStatusJsonContext.Default.HostStatus);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-            {
-                logger.LogDebug("Skipping unreadable host status file {File}: {Error}", file, ex.Message);
+                // A file that parses to nothing is skipped silently, as it always was; only real failures are reported.
+                if (reason is not null)
+                {
+                    skipped?.Invoke(file, reason);
+                }
+
                 continue;
             }
 
-            if (other is null || now - other.LastHeartbeatUtc > StaleAfter)
+            if (now - other.LastHeartbeatUtc > StaleAfter)
             {
                 continue;
             }
@@ -233,6 +242,49 @@ public sealed class HostStatusService(
         return new HostSyncFindings(
             [.. outOfSync.OrderBy(h => h.HostName, StringComparer.OrdinalIgnoreCase)],
             [.. mismatches.OrderBy(h => h.HostName, StringComparer.OrdinalIgnoreCase)]);
+    }
+
+    /// <summary>
+    /// One host status file, or null when it can't be read or parsed (<paramref name="reason"/> says why; null when the
+    /// file simply holds no status, e.g. <c>null</c>). Read sharing read, write and delete, so a reader never makes an
+    /// agent's replace of its own file fail.
+    /// </summary>
+    public static HostStatus? Read(string file, out string? reason)
+    {
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var memory = new MemoryStream();
+            stream.CopyTo(memory);
+            return Parse(memory.ToArray(), out reason);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            reason = ex.Message;
+            return null;
+        }
+    }
+
+    /// <summary>A host status file's content, or null (see <see cref="Read"/>).</summary>
+    public static HostStatus? Parse(byte[] content, out string? reason)
+    {
+        try
+        {
+            reason = null;
+            return JsonSerializer.Deserialize(content, HostStatusJsonContext.Default.HostStatus);
+        }
+        catch (JsonException ex)
+        {
+            reason = ex.Message;
+            return null;
+        }
+    }
+
+    /// <summary>True when <paramref name="status"/>'s heartbeat is within <see cref="StaleAfter"/> of <paramref name="now"/>.</summary>
+    public static bool IsLive(HostStatus status, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        return now - status.LastHeartbeatUtc <= StaleAfter;
     }
 
     private void Report(HostSyncFindings findings)

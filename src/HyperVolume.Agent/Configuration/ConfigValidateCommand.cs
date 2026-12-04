@@ -48,6 +48,16 @@ public static class ConfigValidateCommand
         return IsBootstrapFile(content) ? ValidateBootstrap(path, content, output, error) : ValidateCluster(path, content, output, error);
     }
 
+    /// <summary>
+    /// <c>config validate</c> on content already read (the support snapshot reads files sharing read, write and delete, so it
+    /// never makes the service's own replace of <c>cluster.lastgood.json</c> fail): the same output, the same exit code.
+    /// </summary>
+    internal static int ValidateContent(string path, byte[] content, TextWriter output, TextWriter error)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        return IsBootstrapFile(content) ? ValidateBootstrap(path, content, output, error) : ValidateCluster(path, content, output, error);
+    }
+
     private static int ValidateCluster(string path, byte[] content, TextWriter output, TextWriter error)
     {
         switch (ClusterSettingsLoader.FromJson(path, content).Value)

@@ -193,6 +193,43 @@ agent log show, and that the data written before the fault is intact afterwards.
 - [ ] `& $agent logs level` right after a change: hosts that haven't polled yet show `not applied yet on <host>`; the
   guests' handshakes report `configOutOfSync` meanwhile (at most one `AgentWarning` Node event per 30 min).
 
+## 5e. Agent support snapshot (plan 05; elevated PowerShell on each host, `$agent` as in M1)
+- [ ] Two-node cluster, root on a CSV: `& $agent support snapshot` on both; `& $agent support list` shows both (sizes,
+  `complete`, failed-collector counts); `& $agent support pack` on one writes a zip with both hosts' folders,
+  `cross-host.txt`, `held-by-host.txt` and `pack.txt`; open it and read each host's `summary.txt`.
+- [ ] Search the whole unpacked zip (and the `logs.zip` inside each snapshot, unpacked) for each pool's key and its
+  first 8 characters (`Select-String -SimpleMatch -Path <unpacked>\* -Pattern <key>` recursively): no hits.
+- [ ] Take the CSV offline (or rename the marker): the snapshot goes to `%ProgramData%\HyperVolume\support` with the
+  reason in yellow, and nothing is created under the root.
+- [ ] On a node whose cluster service is stopped: the `cluster` and `eventlog.failoverclustering` collectors end
+  `skipped` or `failed` within their timeout and the snapshot is still written. `root\MSCluster` with packet privacy
+  (amendment 19) works on a healthy node; note which `MSCluster_ClusterSharedVolume` properties exist (the collector
+  picks `Name`, `VolumeName`, `OwnerNode`, `FaultState`, `BackupState`, `RedirectedAccess`, `State`) and that
+  `cluster\cluster.json`'s `vhdRootCsv` names the CSV holding the root.
+- [ ] `icacls <VhdRoot>\_support`, a snapshot folder, `%ProgramData%\HyperVolume\support`, `...\support\packs` and a
+  pack zip: SYSTEM + Administrators only, protected (no inherited Authenticated Users / Users), owner Administrators.
+- [ ] Pre-create `_support` as a non-admin user (or add `Users:(M)` to it): `support snapshot` uses the local folder,
+  says why, and doesn't re-permission `_support`; `support pack` and `clean` skip it with a warning.
+- [ ] A junction inside a snapshot folder pointing at `_keys` (`New-Item -ItemType Junction`): `support pack` and
+  `support clean` warn and never follow it.
+- [ ] Snapshot while the service writes logs at Debug (`& $agent logs level debug`): no sharing violation in either,
+  the service unaffected (`LeaseContended` never logged).
+- [ ] Timing: a full snapshot with 14 x 50 MB logs; note duration and `logs.zip` size here.
+- [ ] Check the Windows-only parts against the real host: `agent\service.json`'s `failureActions` matches
+  `sc.exe qfailure HyperVolumeAgent`; `agent\install.json` finds the MSI by its UpgradeCode (packed GUID) with the
+  right version; `hyperv\guest-services.json` shows the agent's service ID registered; the Hyper-V VMMS, Worker and
+  StorageVSP channels are read (names right) and filtered to HyperVolume's VMs; `hyperv\vms.json` has generation,
+  configuration version, processors and memory for each VM; `host\network.json` and `host\storage.json` are filled.
+- [ ] Review fixes (Windows-only parts): a junction at `_hosts` or `_config` pointing at `_keys` is reported and not read,
+  and no key file's SHA-256 appears in `manifest.json` (checks the path a handle really reaches,
+  `GetFinalPathNameByHandle`, on a CSV path); `--out` into a folder Users can write is refused; while a snapshot runs,
+  renaming or deleting its `.partial` folder fails (held open without delete sharing); Ctrl+C mid-snapshot and
+  mid-pack leaves no `.partial` folder or zip; `host\network.json` has `Speed`/`DriverVersionString` per adapter and
+  IP addresses (the CIM `MSFT_NetIPAddress` property names).
+- [ ] `--volume <pv name>`: `view\volume-<pv name>.txt` has the volume's entry and its agent log lines; it is first in
+  `summary.txt`. Rename a `.vhdx` from another node mid-snapshot (or put the CSV into redirected access on one node): the
+  view shows `?` or the disagreement in `cross-host.txt`, never a wrong `NO`.
+
 ## 6. Results
 Record per item: date, Kubernetes version, kernel, host build, image digest, pass/fail, notes. Failures become issues
 or plan items before Stage 11.

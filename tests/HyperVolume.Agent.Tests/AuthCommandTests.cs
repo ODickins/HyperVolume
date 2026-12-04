@@ -482,6 +482,8 @@ public sealed class AuthCommandTests : IDisposable
         Assert.Contains("no key folder yet", run.Output, StringComparison.Ordinal);
         Auth("init");
         Assert.DoesNotContain(Auth("list").Output.Split('\n'), l => l.StartsWith("_keys", StringComparison.Ordinal));
+        Directory.CreateDirectory(Path.Combine(Root, Volumes.VolumeFiles.SupportFolder, "HV01_20261204T104102345Z"));
+        Assert.DoesNotContain(Volumes.VolumeFiles.SupportFolder, Auth("list").Output, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -301,6 +301,9 @@ public sealed class SetupCommandGoldenTests : IDisposable
               logs tail          Follow every log live. (no elevation needed)
               logs list          Show the log folder and its files. (no elevation needed)
               logs level         Show or set the service log level, cluster-wide or per host, applied live.
+              support snapshot   Collect this host's environment, settings (secrets masked) and logs for a support request.
+              support list | pack | clean
+                                 List the snapshots, pack every host's newest into one zip to send, or delete old ones.
 
               run                Run the agent in this console instead of as the service (for debugging).
                                  Stop the service first ('Stop-Service HyperVolumeAgent'): only one agent can run on a host.

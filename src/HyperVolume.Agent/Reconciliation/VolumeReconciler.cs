@@ -335,7 +335,7 @@ public sealed class VolumeReconciler(
             var folderName = Path.GetFileName(directory);
             if (VolumeFiles.IsReservedFolder(folderName))
             {
-                // _config, _hosts and _keys: HyperVolume's own folders, never pools or volumes.
+                // _config, _hosts, _keys and _support: HyperVolume's own folders, never pools or volumes.
                 continue;
             }
 

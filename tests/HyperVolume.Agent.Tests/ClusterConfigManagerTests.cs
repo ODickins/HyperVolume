@@ -460,6 +460,8 @@ public sealed class ClusterConfigManagerTests : IDisposable
     [InlineData("_CONFIG")]
     [InlineData("_keys")]
     [InlineData("_Keys")]
+    [InlineData("_support")]
+    [InlineData("_SUPPORT")]
     public void ReservedFolders_AreNeverPools(string folder)
     {
         Assert.True(VolumeFiles.IsReservedFolder(folder));

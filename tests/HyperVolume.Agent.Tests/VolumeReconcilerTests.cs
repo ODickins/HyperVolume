@@ -394,6 +394,7 @@ public sealed class VolumeReconcilerTests : IDisposable
     public async Task ConfigHostsAndKeysFolders_AreNeverPoolsOrVolumes_AndNeverWarnedAbout()
     {
         Assert.Contains(VolumeFiles.KeysFolder, VolumeFiles.ReservedFolders);
+        Assert.Contains(VolumeFiles.SupportFolder, VolumeFiles.ReservedFolders);
         foreach (var folder in VolumeFiles.ReservedFolders)
         {
             Directory.CreateDirectory(_root.Combine(folder));
@@ -404,11 +405,13 @@ public sealed class VolumeReconcilerTests : IDisposable
         File.WriteAllText(_root.Combine(VolumeFiles.ConfigFolder, "cluster.json"), "{}");
         File.WriteAllText(_root.Combine(VolumeFiles.KeysFolder, "_default.json"), "{}");
         File.WriteAllText(_root.Combine(VolumeFiles.KeysFolder, "_default.lock"), "");
+        Directory.CreateDirectory(_root.Combine(VolumeFiles.SupportFolder, "HV01_20261204T104102345Z"));
+        Directory.CreateDirectory(_root.Combine(VolumeFiles.SupportFolder, ".HV02_20261204T104102345Z.partial"));
         await Cycle();
 
         Assert.Empty(_inventory.Current!.Volumes);
         Assert.DoesNotContain(_inventory.Current.Pools.Keys, k => VolumeFiles.IsReservedFolder(k));
-        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning && (e.Message.Contains("_config", StringComparison.Ordinal) || e.Message.Contains("_hosts", StringComparison.Ordinal) || e.Message.Contains("_keys", StringComparison.Ordinal)));
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning && (e.Message.Contains("_config", StringComparison.Ordinal) || e.Message.Contains("_hosts", StringComparison.Ordinal) || e.Message.Contains("_keys", StringComparison.Ordinal) || e.Message.Contains("_support", StringComparison.Ordinal)));
         Assert.True(File.Exists(_root.Combine(VolumeFiles.ConfigFolder, "pvc-a.lease")));
     }
 

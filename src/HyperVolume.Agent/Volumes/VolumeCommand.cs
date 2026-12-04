@@ -208,9 +208,13 @@ public static class VolumeCommand
             Field(output, "Settings:", CliSpan.WarningText(settingsNote));
         }
 
+        var findings = new VolumeFindings(context.HostName, now, lease, local, children, reconciler.IntervalSeconds);
+        var verdict = VolumeVerdicts.Decide(new VolumeVerdictFindings(new VolumeFileFound(), lease, local, children.Count, context.HostName, now));
+        Field(output, "Verdict:", CliSpan.Untrusted(verdict.Text, CliStyle.Value));
+
         output.WriteLine();
         output.WriteLine(CliStyle.Heading, "Suggested fix:");
-        foreach (var line in Advise(new VolumeFindings(context.HostName, now, lease, local, children, reconciler.IntervalSeconds)))
+        foreach (var line in Advise(findings))
         {
             output.Line([CliSpan.Plain("  "), .. line]);
         }

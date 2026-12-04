@@ -189,7 +189,7 @@ When it persists:
 ```
 
 It prints the lease owner (VM, host, live or expired), which VMs on this host have the disk attached, any checkpoint
-chain, and the suggested fix. Then one of:
+chain, a one-line verdict (`Verdict:`, the same words a support snapshot's `volumes.txt` uses) and the suggested fix. Then one of:
 - the owner VM is gone or broken: **power it off** (`Stop-VM -Name <vm> -TurnOff`). The agent detaches disks from Off
   VMs and releases the lease within `Reconciler:IntervalSeconds`;
 - the owner VM must keep running: find the old pod / staging mount on that node and remove it, or detach by hand on
@@ -419,3 +419,35 @@ reports at Warning.
 4. `kubectl delete secret hypervolume-auth -n hypervolume-system` (if the namespace wasn't deleted with step 2; Helm never
    deletes it), and on
    the host `auth rotate-key --confirm --grace-minutes 0` if the cluster is gone for good.
+
+## 10. Collecting a support snapshot
+When something needs the owner's (or a colleague's) eyes, collect every host's picture at once instead of piecemeal:
+
+```powershell
+& $agent support snapshot                 # on EVERY Hyper-V host (elevated); add --volume <pv name> [--pool <name>] for a named volume
+& $agent support pack                     # then on any ONE host: one zip of every host's newest snapshot
+```
+
+`support snapshot` writes `<VhdRoot>\_support\<HOST>_<UTC>\` (or `%ProgramData%\HyperVolume\support\` when the root
+can't be used, saying why in yellow; `--out <folder>` writes elsewhere: a folder only SYSTEM and Administrators can write
+and own) and changes nothing else on the host. Ctrl+C stops it and leaves nothing behind. Inside:
+`summary.txt` (one page, with a **Problems** list), `manifest.json` (each collector's status), the OS, hotfixes, hardware,
+storage, network and time; Hyper-V and the VMs HyperVolume uses; the failover cluster; the agent service, install and
+settings; the shared `cluster.json`, every host's status file, pools, key **metadata** and ACLs; `view\` (this host's
+view of the root: `volumes.txt` to search, `held-by-this-host.txt`, `problems.txt`); recent event logs; and `logs.zip`.
+One part failing or timing out never stops the rest (`summary.txt` lists which). It refuses to write to the CSV if that
+would eat into `Capacity:ReservePercent`: use `--out`, `--log-days <n>` or `--no-logs`.
+
+`support pack` writes `%ProgramData%\HyperVolume\support\packs\hypervolume-support_<UTC>.zip` (`--out <file>`
+elsewhere, never on the CSV; `--host`, `--since` to choose) with `cross-host.txt` (every volume as each host saw it,
+disagreements flagged: open it first for "pod can't mount pvc-X") and `held-by-host.txt`, and warns about live hosts
+with no fresh snapshot. `support list` shows what's there; `support clean --older-than <days> --confirm` deletes old
+snapshots and packs (nothing else).
+
+**Pool keys are never included**: key files are never copied (only whether they exist, when they were created and
+their permissions), secret-looking JSON properties are masked, and every file is scanned for every pool's key and any
+hit replaced with `***pool-key***` (a WARNING, because a key in a log is a bug: report it). When the keys can't be
+loaded (the root unavailable, `_keys` with the wrong permissions) it says so loudly and the files are **not** scanned:
+search them yourself before sending. The snapshot does contain
+host, VM, pool and cluster names, paths, IP addresses, account names and event text: `README.txt` in each snapshot
+lists it all. The folders and the zip are readable by SYSTEM and Administrators only.

@@ -19,8 +19,12 @@ public sealed record VolumeFileFound;
 /// <summary>The file system confirmed there is no such file (or no folder).</summary>
 public sealed record VolumeFileNotFound;
 
-/// <summary>The stat itself failed (I/O error, access denied, CSV metadata hiccup): whether the file exists is unknown.</summary>
-public sealed record VolumeFileStatFailed(string Reason);
+/// <summary>
+/// The stat itself failed (I/O error, access denied, CSV metadata hiccup): whether the file exists is unknown.
+/// <paramref name="Win32Error"/> is the Win32 error code from the exception's HRESULT when it carries one (e.g. 59,
+/// <c>ERROR_UNEXP_NET_ERR</c>; 121, <c>ERROR_SEM_TIMEOUT</c>), else null.
+/// </summary>
+public sealed record VolumeFileStatFailed(string Reason, int? Win32Error = null);
 
 /// <summary>Whether a volume file exists, telling "not found" from "can't tell" (V3-001; <see cref="File.Exists(string)"/> is false for both).</summary>
 public union VolumeFileStat(VolumeFileFound, VolumeFileNotFound, VolumeFileStatFailed);
@@ -61,8 +65,25 @@ public static class VolumeFiles
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new VolumeFileStatFailed(ex.Message);
+            return new VolumeFileStatFailed(ex.Message, Win32ErrorOf(ex));
         }
+    }
+
+    /// <summary>
+    /// The Win32 error code an I/O exception carries (<c>HRESULT_FROM_WIN32</c>: facility 7), or 5
+    /// (<c>ERROR_ACCESS_DENIED</c>) for <see cref="UnauthorizedAccessException"/>; null when there is none.
+    /// </summary>
+    public static int? Win32ErrorOf(Exception ex)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+        const int FacilityWin32 = 7;
+        if (ex is UnauthorizedAccessException)
+        {
+            return 5;
+        }
+
+        var hresult = ex.HResult;
+        return ((hresult >> 16) & 0x1FFF) == FacilityWin32 ? hresult & 0xFFFF : null;
     }
 
     public static string DiskFileName(string name) => name + DiskExtension;
@@ -108,8 +129,8 @@ public static class VolumeFiles
     }
 
     /// <summary>
-    /// <c>_config</c> (cluster.json), <c>_hosts</c> (host status files) and <c>_keys</c> (pool keys): HyperVolume's own,
-    /// never pools or volumes.
+    /// <c>_config</c> (cluster.json), <c>_hosts</c> (host status files), <c>_keys</c> (pool keys) and <c>_support</c>
+    /// (support snapshots): HyperVolume's own, never pools or volumes.
     /// </summary>
     public const string ConfigFolder = "_config";
 
@@ -118,7 +139,13 @@ public static class VolumeFiles
     /// <summary>The pools' key files (see <c>Auth.PoolKeyFiles</c>): <c>_keys\&lt;pool folder&gt;.json</c>.</summary>
     public const string KeysFolder = "_keys";
 
-    public static readonly IReadOnlyList<string> ReservedFolders = [ConfigFolder, HostsFolder, KeysFolder];
+    /// <summary>
+    /// <c>support snapshot</c>'s output (<c>_support\&lt;HOST&gt;_&lt;UTC&gt;\</c>; see <c>Support.SupportPaths</c>). Never
+    /// scanned, listed or warned about; the agent never writes or deletes anything in it.
+    /// </summary>
+    public const string SupportFolder = "_support";
+
+    public static readonly IReadOnlyList<string> ReservedFolders = [ConfigFolder, HostsFolder, KeysFolder, SupportFolder];
 
     /// <summary>
     /// The pool's key file before keys moved to <c>_keys</c> (Hyper-V re-permissions a pool folder when it attaches a
@@ -149,6 +176,8 @@ public static class VolumeFiles
     public static string HostsFolderPath(string root) => Path.Combine(root, HostsFolder);
 
     public static string KeysFolderPath(string root) => Path.Combine(root, KeysFolder);
+
+    public static string SupportFolderPath(string root) => Path.Combine(root, SupportFolder);
 
     /// <summary>Canonical pool folder name for a folder found under the root, or null if it isn't a pool folder.</summary>
     public static string? PoolFolderOrNull(string folderName)

@@ -8,6 +8,7 @@ using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Logs;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
+using HyperVolume.Agent.Support;
 using HyperVolume.Agent.Volumes;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -123,6 +124,52 @@ static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter st
                 hyperV,
                 stdout,
                 stderr));
+        }
+
+        case RunCommand { Name: SupportCommand.Name, Rest: var rest }:
+        {
+            // Read-only towards the system (Hyper-V and WMI queries, file reads); writes only its own snapshot or pack.
+            // Snapshot, pack and clean are audited.
+            var settingsPath = SettingsPaths.SettingsFile;
+            var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
+            await using var log = LoggingSetup.CreateCommandLogger(logging);
+            var names = new WindowsPoolKeyAclVerifier();
+            var hyperV = new CimHyperVHost(NullLogger<CimHyperVHost>.Instance, new ScsiControllerResolver(NullLogger<ScsiControllerResolver>.Instance));
+            using var cancel = new CancellationTokenSource();
+            ConsoleCancelEventHandler onCancel = (_, e) =>
+            {
+                if (e.SpecialKey == ConsoleSpecialKey.ControlC && !cancel.IsCancellationRequested)
+                {
+                    e.Cancel = true;
+                    cancel.Cancel();
+                }
+            };
+            Console.CancelKeyPress += onCancel;
+            try
+            {
+                return await SupportCommand.RunAsync(rest, new SupportCommandContext(
+                    new SupportEnvironment(
+                        settingsPath,
+                        Environment.MachineName,
+                        SettingsPaths.DataDirectory,
+                        TimeProvider.System,
+                        new SupportSystem(new MiCimQuery(), new WindowsRegistryReader(), new WindowsEventLogSource(), new WindowsAclReader(names), new WindowsHostInfo()),
+                        hyperV,
+                        names,
+                        new RestrictedPoolFolderCreator(),
+                        new WindowsRestrictedFileCreator(),
+                        new Win32DiskSpaceProbe()),
+                    () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
+                    log,
+                    stdout,
+                    stderr,
+                    TimeZoneInfo.Local,
+                    WindowsIdentity.GetCurrent().Name), cancel.Token);
+            }
+            finally
+            {
+                Console.CancelKeyPress -= onCancel;
+            }
         }
 
         case RunCommand { Name: LogsCommand.Name, Rest: [var verb, .. var rest] } when string.Equals(verb, LogLevelCommand.Verb, StringComparison.OrdinalIgnoreCase):

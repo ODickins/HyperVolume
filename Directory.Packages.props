@@ -8,6 +8,8 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Management.Infrastructure" Version="3.0.0" />
+    <!-- EventLogReader (support snapshot's eventlog collector); was only transitive through Microsoft.Extensions.Hosting.WindowsServices. -->
+    <PackageVersion Include="System.Diagnostics.EventLog" Version="11.0.0" />
   </ItemGroup>
 
   <ItemGroup Label="gRPC (CSI driver)">

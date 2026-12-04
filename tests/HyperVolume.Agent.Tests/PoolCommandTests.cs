@@ -376,6 +376,17 @@ public sealed class PoolCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task List_NeverShowsTheSupportFolder()
+    {
+        Directory.CreateDirectory(Path.Combine(Root, Volumes.VolumeFiles.SupportFolder, "HV01_20261204T104102345Z"));
+
+        var list = await Pool("list");
+
+        Assert.Equal(PoolCommand.ExitSuccess, list.ExitCode);
+        Assert.DoesNotContain(Volumes.VolumeFiles.SupportFolder, list.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task List_ANewPool_SaysItsKeyIsCreatedOnFirstUse()
     {
         Assert.Equal(PoolCommand.ExitSuccess, (await Pool("add", "team")).ExitCode);

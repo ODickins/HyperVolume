@@ -4,6 +4,7 @@ using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.Logs;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
+using HyperVolume.Agent.Support;
 using HyperVolume.Agent.Volumes;
 
 namespace HyperVolume.Agent.Cli;
@@ -50,6 +51,7 @@ public static class AgentCommandLine
         PoolCommand.Name,
         VolumeCommand.Name,
         LogsCommand.Name,
+        SupportCommand.Name,
     ];
 
     /// <param name="args">The process's arguments.</param>
@@ -136,6 +138,8 @@ public static class AgentCommandLine
         Entry(writer, $"{LogsCommand.Name} {LogFilters.Tail}", $"Follow every log live.{NoElevation}");
         Entry(writer, $"{LogsCommand.Name} {LogFilters.List}", $"Show the log folder and its files.{NoElevation}");
         Entry(writer, $"{LogsCommand.Name} {LogLevelCommand.Verb}", "Show or set the service log level, cluster-wide or per host, applied live.");
+        Entry(writer, $"{SupportCommand.Name} {SupportCommand.Snapshot}", "Collect this host's environment, settings (secrets masked) and logs for a support request.");
+        Entry(writer, $"{SupportCommand.Name} {string.Join(" | ", SupportCommand.List, SupportCommand.Pack, SupportCommand.Clean)}", "List the snapshots, pack every host's newest into one zip to send, or delete old ones.");
         writer.WriteLine();
         Entry(writer, RunVerb, "Run the agent in this console instead of as the service (for debugging).");
         Continue(writer, $"Stop the service first ('Stop-Service {service}'): only one agent can run on a host.");
