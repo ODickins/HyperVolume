@@ -5,6 +5,7 @@ using HyperVolume.Agent.Cli;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.HyperV;
+using HyperVolume.Agent.Logs;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Volumes;
@@ -30,7 +31,7 @@ console.ResetOnCancel(Console.Out, Console.Error);
 try
 {
     // An unexpected exception goes through the escaping stderr too (a raw .NET crash report wouldn't be escaped).
-    return await CommandLine.RunGuardedAsync(() => RunCommandAsync(invocation, stdout, stderr), stderr);
+    return await CommandLine.RunGuardedAsync(() => RunCommandAsync(invocation, stdout, stderr, console), stderr);
 }
 finally
 {
@@ -39,7 +40,7 @@ finally
     console.Restore();
 }
 
-static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter stdout, TextWriter stderr)
+static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter stdout, TextWriter stderr, ConsoleColourSupport console)
 {
     switch (invocation)
     {
@@ -122,6 +123,43 @@ static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter st
                 hyperV,
                 stdout,
                 stderr));
+        }
+
+        case RunCommand { Name: LogsCommand.Name, Rest: var rest }:
+        {
+            // Read-only: no elevation, not audited. Ctrl+C ends 'logs tail' (and a long read) cleanly, exit 0; a second
+            // Ctrl+C, or Ctrl+Break, ends the process. The pagers read Ctrl+C as a key.
+            using var cancel = new CancellationTokenSource();
+            ConsoleCancelEventHandler onCancel = (_, e) =>
+            {
+                // Ctrl+Break always ends the process (the pager's own handler restores the screen first).
+                if (e.SpecialKey == ConsoleSpecialKey.ControlC && !cancel.IsCancellationRequested)
+                {
+                    e.Cancel = true;
+                    cancel.Cancel();
+                }
+            };
+            Console.CancelKeyPress += onCancel;
+            try
+            {
+                // The pager needs VT on stdout (not colour: NO_COLOR turns off colour, not the pager) and a keyboard.
+                var interactive = !Console.IsOutputRedirected && !Console.IsInputRedirected;
+                var mode = !interactive ? LogsPagerMode.None : console.Out.Vt ? LogsPagerMode.Full : LogsPagerMode.More;
+                var terminal = new ConsoleLogsTerminal(mode, console.Out.Colour, progressToStderr: !Console.IsErrorRedirected);
+                return await LogsCommand.RunAsync(rest, new LogsCommandContext(
+                    SettingsPaths.SettingsFile,
+                    TimeProvider.System,
+                    TimeZoneInfo.Local,
+                    stdout,
+                    stderr,
+                    terminal,
+                    path => new FileSystemLogDirectory(path),
+                    cancel.Token));
+            }
+            finally
+            {
+                Console.CancelKeyPress -= onCancel;
+            }
         }
 
         default:

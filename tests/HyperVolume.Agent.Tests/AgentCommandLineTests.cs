@@ -2,6 +2,7 @@ using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Cli;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Hosting;
+using HyperVolume.Agent.Logs;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Volumes;
@@ -71,7 +72,7 @@ public sealed class AgentCommandLineTests
     public static TheoryData<string, string> Verbs()
     {
         var data = new TheoryData<string, string>();
-        foreach (var name in new[] { ConfigureCommand.Name, ConfigValidateCommand.Name, StorageCommand.Name, AuthCommand.Name, PoolCommand.Name, VolumeCommand.Name })
+        foreach (var name in new[] { ConfigureCommand.Name, ConfigValidateCommand.Name, StorageCommand.Name, AuthCommand.Name, PoolCommand.Name, VolumeCommand.Name, LogsCommand.Name })
         {
             data.Add(name, name);
             data.Add(name.ToUpperInvariant(), name);
@@ -148,6 +149,9 @@ public sealed class AgentCommandLineTests
         $"{PoolCommand.Name} {PoolCommand.List}",
         $"{PoolCommand.Name} {PoolCommand.Resolve}",
         $"{VolumeCommand.Name} {VolumeCommand.Show}",
+        LogsCommand.Name,
+        $"{LogsCommand.Name} {LogFilters.Tail}",
+        $"{LogsCommand.Name} {LogFilters.List}",
         AgentCommandLine.RunVerb,
         "help",
     ];
@@ -243,6 +247,18 @@ public sealed class CommandHelpTests : IDisposable
     {
         var context = new VolumeCommandContext(SettingsPath, "hv01", TimeProvider.System, () => false, new FakeHyperVHost(), _out, _err);
         AssertUsageOnStdout(await VolumeCommand.RunAsync([form], context), $"volume {VolumeCommand.Show}");
+    }
+
+    [Theory]
+    [InlineData("--help")]
+    [InlineData("-h")]
+    [InlineData("/?")]
+    [InlineData("help")]
+    public async Task Logs(string form)
+    {
+        var context = new LogsCommandContext(SettingsPath, TimeProvider.System, TimeZoneInfo.Utc, _out, _err, null,
+            path => new FileSystemLogDirectory(path), CancellationToken.None);
+        AssertUsageOnStdout(await LogsCommand.RunAsync([form], context), $"logs {LogFilters.Tail}");
     }
 
     [Theory]

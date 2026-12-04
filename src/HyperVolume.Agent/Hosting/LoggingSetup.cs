@@ -11,7 +11,11 @@ namespace HyperVolume.Agent.Hosting;
 
 public static class LoggingSetup
 {
-    private const string FileTemplate =
+    /// <summary>
+    /// The file sinks' line template. The <c>logs</c> command parses it back (<c>Logs/LogLineParser</c>); a test renders
+    /// an event through a real file sink with it and parses the result, so changing it breaks that test, not the command.
+    /// </summary>
+    internal const string FileTemplate =
         "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}";
 
     private const string ConsoleTemplate = "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}";

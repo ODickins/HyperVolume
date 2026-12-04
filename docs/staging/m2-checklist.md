@@ -157,6 +157,29 @@ agent log show, and that the data written before the fault is intact afterwards.
 - [ ] `& $agent run` in a console: Serilog's coloured log as before; with `$env:NO_COLOR=1` (or `& $agent --no-colour
   run`, or `& $agent run > run.log`) the console log has no colour.
 
+## 5c. Agent `logs` command (plan 03; PowerShell on a host, `$agent` as in M1)
+- [ ] With the service running, `& $agent logs` opens at the newest lines, `g` goes to the oldest, `/lease` finds and
+  highlights (inverse), `n` moves to the next match, `q` restores the console exactly, on classic conhost (Server 2022 and
+  2025) and in Windows Terminal. Resize the window, then press a key: the view re-wraps.
+- [ ] `& $agent logs tail` while the agent works: new lines appear within ~0.5 s; run `& $agent pool list` in another
+  window: its audit lines appear interleaved with `audit-…:` prefixes.
+- [ ] A size roll during `logs tail` (`FileSizeLimitMB` 1 on a test host, restart the service): the `_001` file is picked
+  up, no lines lost or doubled.
+- [ ] Reading never blocks the service's writes: no `agent-…_001.log` appears because of us; the sink keeps writing while
+  `logs` holds the file open in the pager (and while `logs tail` polls).
+- [ ] As a non-admin user: `logs` works if Users can read the folder; otherwise a clear "run elevated" per file (or for
+  the folder, exit 1).
+- [ ] `& $agent logs --since 1h > out.txt`: no escape characters in `out.txt` (`Format-Hex out.txt | Select-String 1B`
+  finds nothing), every line starts with its file's name.
+- [ ] Ctrl+C in the pager (quits) and in `logs tail` (exit 0): console mode, colours and cursor restored. `logs` with
+  stdin redirected (`'' | & $agent logs`) streams instead of paging. `$env:NO_COLOR=1; & $agent logs`: the pager still
+  opens, without colour.
+- [ ] `& $agent logs list`: the folder, both kinds with sizes and first/last times, and the level/retention/roll line.
+- [ ] Ctrl+Break in the pager: the alternate screen is left, the cursor shown, the prompt usable. Ctrl+C during a long
+  `logs` read (before the pager opens): the progress line is cleared, exit 0, no stack trace.
+- [ ] While the service writes, `logs list` sizes and `logs tail` keep up although `Get-ChildItem` shows a stale size
+  for the open `agent-*.log` (NTFS updates the listed size lazily): the command uses the open handle's length.
+
 ## 6. Results
 Record per item: date, Kubernetes version, kernel, host build, image digest, pass/fail, notes. Failures become issues
 or plan items before Stage 11.

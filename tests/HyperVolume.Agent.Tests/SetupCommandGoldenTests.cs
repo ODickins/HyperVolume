@@ -297,6 +297,10 @@ public sealed class SetupCommandGoldenTests : IDisposable
               volume show        Show a volume's size, lease, attachments and how to free it (read-only).
 
             Troubleshooting
+              logs               Page through every log in the agent's log folder, merged by time. (no elevation needed)
+              logs tail          Follow every log live. (no elevation needed)
+              logs list          Show the log folder and its files. (no elevation needed)
+
               run                Run the agent in this console instead of as the service (for debugging).
                                  Stop the service first ('Stop-Service HyperVolumeAgent'): only one agent can run on a host.
 

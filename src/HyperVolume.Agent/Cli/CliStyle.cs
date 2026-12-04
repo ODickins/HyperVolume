@@ -59,6 +59,18 @@ public readonly record struct CliStyle(string Sgr)
     /// </summary>
     public static CliStyle Setting { get; } = new("95");
 
+    /// <summary>
+    /// A log entry's component (its <c>SourceContext</c>) in a log view (green; not bright, so it doesn't compete with
+    /// the level).
+    /// </summary>
+    public static CliStyle LogComponent { get; } = new("32");
+
+    /// <summary>
+    /// Text matching a log view's <c>--grep</c> or the pager's search (inverse video: not a colour, so it shows on any
+    /// theme).
+    /// </summary>
+    public static CliStyle LogMatch { get; } = new("7");
+
     /// <summary>Colours a log kind can get (<see cref="LogKind"/>): none that a level or another style uses.</summary>
     private static readonly ImmutableArray<string> LogKindPalette = ["95", "35", "36", "97"];
 

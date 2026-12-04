@@ -148,7 +148,7 @@ The driver log (JSON lines) should show, in order: `starting in Node mode`, `Sta
 | `Startup self-check` Error: kubelet dir not shared / no `pods/` | wrong kubelet root directory, or no Bidirectional propagation | chart: `kubeletDir`; plain YAML: deploy README, "Other kubelet root directories" |
 | `Can't connect to the agent at vsock:2:54810` | agent not running on this VM's host, or vsock blocked from the pod network namespace | `Get-Service HyperVolumeAgent` on the host; then the `hostNetwork` note in the deploy README (chart: `node.hostNetwork=true`) |
 | `invalidKey` / `missingKey` | Secret missing, wrong or from another pool | redo step 2 (`--pool` must match the VMs' pool) |
-| `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `pool resolve --vm <name>` on the host says why; `cluster.json` (`pool` commands); the agent log names the VM and reason |
+| `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `pool resolve --vm <name>` on the host says why; `cluster.json` (`pool` commands); the agent log names the VM and reason (`& $agent logs --level wrn --grep <vm>`) |
 | provisioner container restarting, log `Failed to get node info` | agent not ready within 60 s of start (e.g. a brand-new VM the agent hasn't inventoried yet) | wait; it settles once the agent's inventory includes the VM |
 | `checkpointsEnabled` / `hasCheckpoints` warnings (and a `CheckpointWarning` Node event) | node VM can take checkpoints | `Set-VM -CheckpointType Disabled`; remove existing checkpoints (README "Backups and checkpoints") |
 | node pod 3/4 Ready: the driver container isn't Ready | `/readyz` failing: agent not ready, self-check failed, or storage ID changed | read the reasons (`readyz` above, or the driver log); §8 |
@@ -238,7 +238,8 @@ rm -f ./authKey
 
 No restart: kubelet refreshes the mounted Secret (up to its sync period, about a minute) and the driver re-reads the
 file per request. (The `auth` and `pool` commands themselves are recorded in `audit-*.log` in the same folder.) In the
-agent log (`C:\ProgramData\HyperVolume\logs\agent-*.log`) watch for
+agent log (`C:\ProgramData\HyperVolume\logs\agent-*.log`; `& $agent logs --grep "previous key"` searches every log
+file, `& $agent logs tail --grep "previous key"` follows them live) watch for
 `VM <name> (<id>) in pool <pool> authenticated with the pool's previous key`: once no VM logs it, every node has the
 new key. A second rotation is refused while the previous key is still in its grace period.
 
@@ -378,7 +379,7 @@ kubectl get events -n default --field-selector involvedObject.kind=Node,source=c
 | `OrphanedVolume` | a volume is attached to the node but nothing uses it (one event per volume) | §3 |
 | `StorageIdChanged` | the node's storage ID changed since the driver started | §6 |
 | `CheckpointWarning` | the node VM can take, or has, checkpoints | §1 step 4 table |
-| `AgentWarning` | the agent reports another host with a different `cluster.json` or storage ID | the agent log; `config validate` / `storage show` on each host |
+| `AgentWarning` | the agent reports another host with a different `cluster.json` or storage ID | the agent log (`& $agent logs --level wrn` on the host); `config validate` / `storage show` on each host |
 | `SelfCheckFailed` | the startup self-check failed (kubelet dir, propagation, host `/dev`) | §1 step 4 table; deploy README |
 | `NoFreeScsiSlots` | the node VM has no free SCSI location: new volumes can't attach | add a SCSI controller to the VM |
 

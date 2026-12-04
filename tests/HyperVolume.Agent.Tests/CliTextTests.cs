@@ -24,6 +24,8 @@ public sealed class CliTextTests
         { nameof(CliStyle.Heading), CliStyle.Heading },
         { nameof(CliStyle.Dim), CliStyle.Dim },
         { nameof(CliStyle.Setting), CliStyle.Setting },
+        { nameof(CliStyle.LogComponent), CliStyle.LogComponent },
+        { nameof(CliStyle.LogMatch), CliStyle.LogMatch },
     };
 
     private static string Write(TextWriter writer, StringWriter inner, Action<TextWriter> write)
@@ -68,7 +70,9 @@ public sealed class CliTextTests
     [Fact]
     public void Palette_IsSixteenColoursOnly_WithTheOneFatalBackground()
     {
-        foreach (var style in NamedStyles().Select(row => (CliStyle)row[1]))
+        // LogMatch is inverse video (7): not a colour, the one exception.
+        Assert.Equal("7", CliStyle.LogMatch.Sgr);
+        foreach (var style in NamedStyles().Select(row => (CliStyle)row[1]).Where(s => s != CliStyle.LogMatch))
         {
             foreach (var code in style.Sgr.Split(';').Select(int.Parse))
             {
