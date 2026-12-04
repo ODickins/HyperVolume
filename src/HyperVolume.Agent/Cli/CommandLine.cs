@@ -18,6 +18,15 @@ public static class CommandLine
         argument is not null && HelpForms.Any(form => string.Equals(form, argument, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
+    /// A command with verbs asks for its usage: a help form as its first argument (<c>pool --help</c>, <c>pool help</c>),
+    /// or <c>--help</c>, <c>-h</c> or <c>/?</c> straight after the verb (<c>pool add --help</c>). Only that position, and
+    /// not the bare word <c>help</c> there, which can be a value (a pool named <c>help</c>); anywhere later it stays a
+    /// literal value (<c>pool set --description --help</c>).
+    /// </summary>
+    public static bool AsksForHelp(IReadOnlyList<string> args) =>
+        args.Count > 0 && (IsHelp(args[0]) || (args.Count > 1 && !string.Equals(args[1], "help", StringComparison.OrdinalIgnoreCase) && IsHelp(args[1])));
+
+    /// <summary>
     /// Runs a command; an unexpected exception is written in full (<c>ex.ToString()</c>, red) to
     /// <paramref name="error"/>, which <c>Program.cs</c> makes the escaping stderr <see cref="CliWriter"/>, so not even
     /// an exception message can drive the console. Exit 1 then.

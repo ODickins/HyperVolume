@@ -56,7 +56,8 @@ public static class ConfigureCommand
     /// <param name="args">Arguments after <c>configure</c>.</param>
     /// <param name="settingsPath">agent.json path.</param>
     /// <param name="secureSettingsDirectory">Restrict the settings folder ACL (production location only).</param>
-    public static int Run(IReadOnlyList<string> args, string settingsPath, TextWriter output, TextWriter error, bool secureSettingsDirectory)
+    /// <param name="isElevated">True when running as an Administrator; refused otherwise (exit 1), after usage errors. Null: not checked (tests).</param>
+    public static int Run(IReadOnlyList<string> args, string settingsPath, TextWriter output, TextWriter error, bool secureSettingsDirectory, Func<bool>? isElevated = null)
     {
         var updates = new List<(Option Option, JsonNode? Value)>();
         var createVhdRoot = false;
@@ -93,6 +94,13 @@ public static class ConfigureCommand
             }
 
             updates.Add((option, parsed.Value));
+        }
+
+        // agent.json lives in %ProgramData%\HyperVolume, which only SYSTEM and Administrators can write.
+        if (isElevated is not null && !isElevated())
+        {
+            error.ErrorLine("configure must run elevated (as an Administrator): agent.json is writable by Administrators only.");
+            return ExitFailure;
         }
 
         return Apply(updates, createVhdRoot, settingsPath, output, error, secureSettingsDirectory);

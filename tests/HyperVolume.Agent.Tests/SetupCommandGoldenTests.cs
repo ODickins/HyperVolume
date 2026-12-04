@@ -278,7 +278,7 @@ public sealed class SetupCommandGoldenTests : IDisposable
             Setup
               configure          Create or change this host's agent.json (VHDX root, port, polling, logging).
               config validate    Check an agent.json or cluster.json file with the agent's own rules. (no elevation needed)
-              storage show       Show the VHDX root's storage ID.
+              storage show       Show the VHDX root's storage ID. (no elevation needed)
               storage regenerate-id
                                  Give a copied VHDX root a new storage ID (needs --confirm).
 

@@ -28,6 +28,7 @@ Running `HyperVolume.Agent.exe` with no arguments prints a summary of every comm
 |---|---|
 | `help`, `--help`, `-h` or `/?` | The summary of every command. |
 | `<command> --help` | That command's usage, for example `pool --help` or `logs level --help`. |
+| `<command> <verb> --help` | The same, straight after a verb, for example `pool add --help` or `volume show -h`. |
 
 ### Common to every command
 
@@ -44,7 +45,7 @@ Running `HyperVolume.Agent.exe` with no arguments prints a summary of every comm
 |---|---|
 | `configure` | Creates or changes this host's `agent.json`. |
 | `config validate <path>` | Checks an `agent.json` or `cluster.json` file with the agent's own rules. No elevation needed. |
-| `storage show` | Shows the VHDX root's storage ID, when it was created and by which host. |
+| `storage show` | Shows the VHDX root's storage ID, when it was created and by which host. No elevation needed. |
 | `storage regenerate-id --confirm` | Gives a copied VHDX root a new storage ID. Audited. |
 
 ### configure

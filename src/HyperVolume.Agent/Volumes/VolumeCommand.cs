@@ -78,7 +78,7 @@ public static partial class VolumeCommand
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(context);
         var (output, error) = (context.Output, context.Error);
-        if (args.Count > 0 && CommandLine.IsHelp(args[0]))
+        if (CommandLine.AsksForHelp(args))
         {
             WriteUsage(output);
             return ExitSuccess;
