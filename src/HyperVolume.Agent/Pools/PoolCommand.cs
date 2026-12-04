@@ -868,7 +868,7 @@ public static class PoolCommand
         output.WriteLine($"  limits:      {DescribeLimits(pool)}");
         output.WriteLine($"  used:        {usage}");
         output.WriteLine($"  patterns:    {(patterns is null ? (pool.IsDefault ? "(the default pool has none)" : "(none: implicit pool)") : patterns.Count == 0 ? "(none: joined only by the Notes tag)" : string.Join(", ", patterns.Select((p, i) => $"{i + 1}. {p}")))}");
-        output.WriteLine($"  key:         {(Directory.Exists(poolPath) || File.Exists(PoolKeyFiles.PathFor(poolPath)) ? AuthCommand.DescribeKey(poolPath, now, context.Acl) : "no key yet (created on first use, or run 'auth init')")}");
+        output.WriteLine($"  key:         {AuthCommand.DescribeKey(poolPath, now, context.Acl)}");
         if (!string.IsNullOrEmpty(description))
         {
             output.WriteLine($"  description: {description}");

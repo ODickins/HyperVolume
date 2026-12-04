@@ -114,6 +114,37 @@ public sealed class NodeExpanderTests : IAsyncLifetime
         Assert.Contains("FileSystemResizePending", status.Message, StringComparison.Ordinal);
         Assert.Empty(_h.Grower.Calls);
         Assert.Equal(GiB, _h.Model.Volume(PoolName, "pvc-a")!.SizeBytes);
+
+        // The PVC hears why (an event, queued): same message as the RPC, named by PV and agent code.
+        var refusal = Assert.Single(_h.Refusals.Calls);
+        Assert.Equal((Id, "pvc-a", "quotaExceeded", 2 * GiB), (refusal.VolumeId, refusal.PersistentVolume, refusal.Code, refusal.Target));
+        Assert.Equal(status.Message, refusal.Message);
+    }
+
+    [LinuxFact]
+    public async Task SuspendedPool_IsUnavailable_AndReportedToThePvc()
+    {
+        await Staged();
+        _h.Agent.Server.Faults.FailNextWith(ResizeVolumeRequest.TypeName, ErrorCode.PoolSuspended);
+
+        var status = Failed(await Expand(2 * GiB));
+
+        Assert.Equal(StatusCode.Unavailable, status.Code);
+        var refusal = Assert.Single(_h.Refusals.Calls);
+        Assert.Equal("poolSuspended", refusal.Code);
+        Assert.Equal(status.Message, refusal.Message);
+    }
+
+    [LinuxFact]
+    public async Task OtherResizeFailures_AreNotReportedToThePvc()
+    {
+        await Staged();
+        _h.Agent.Server.Faults.FailNextWith(ResizeVolumeRequest.TypeName, ErrorCode.NotReady);
+
+        var status = Failed(await Expand(2 * GiB));
+
+        Assert.Equal(StatusCode.Unavailable, status.Code);
+        Assert.Empty(_h.Refusals.Calls);
     }
 
     [LinuxFact]

@@ -46,7 +46,20 @@ public sealed class StagingHarness : IAsyncDisposable
             Agent.Client, Guest, Inspector, Mounter, Teardown, Operations, Time, _loggers.CreateLogger<NodeUnstager>(),
             new DeviceWaitOptions(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(20)));
         Expander = new NodeExpander(
-            Agent.Client, Guest, Mounter, Grower, Operations, FastExpandTimings, Time, _loggers.CreateLogger<NodeExpander>());
+            Agent.Client, Guest, Mounter, Grower, Operations, FastExpandTimings, Time, _loggers.CreateLogger<NodeExpander>(), Refusals);
+    }
+
+    /// <summary>What the expander reported as refused expansions (the PVC events).</summary>
+    public RecordingRefusals Refusals { get; } = new();
+
+    public sealed class RecordingRefusals : IExpansionRefusals
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<(string VolumeId, string PersistentVolume, string Code, long Target, string Message)> _calls = new();
+
+        public IReadOnlyList<(string VolumeId, string PersistentVolume, string Code, long Target, string Message)> Calls => [.. _calls];
+
+        public void Refused(string volumeId, string persistentVolume, string agentCode, long targetBytes, string message) =>
+            _calls.Enqueue((volumeId, persistentVolume, agentCode, targetBytes, message));
     }
 
     public static readonly ExpandTimings FastExpandTimings = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(20));

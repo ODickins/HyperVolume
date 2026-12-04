@@ -76,10 +76,10 @@ public static class ClusterSettingsLoader
             // Includes an empty or truncated file (an editor mid-save): rejected, and retried on the next poll.
             return new ClusterSettingsInvalid(path, hash, [$"The file is not valid JSON: {ex.Message}"]);
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            // JsonObject builds its dictionary lazily and throws on a repeated property name.
-            return new ClusterSettingsInvalid(path, hash, [$"The file repeats a property name (each key may appear once per object): {ex.Message}"]);
+            // JsonObject builds its dictionary lazily and throws on a repeated property name, without saying which.
+            return new ClusterSettingsInvalid(path, hash, [RepeatedJsonKeys.Describe(json.Span)]);
         }
 
         var errors = new List<string>();

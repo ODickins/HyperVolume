@@ -157,6 +157,20 @@ public sealed class ConfigureCommandTests : IDisposable
     }
 
     [Fact]
+    public void RepeatedKey_FailsNamingIt_AndLeavesTheFileUntouched()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        const string repeated = """{ "Agent": { "Port": 1, "Port": 2 } }""";
+        File.WriteAllText(SettingsPath, repeated);
+
+        Assert.Equal(1, Run("--port", "5000"));
+
+        Assert.Equal(repeated, File.ReadAllText(SettingsPath));
+        Assert.Contains("repeats the property 'Agent.Port' (each key may appear once per object)", _err.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Parameter", _err.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ResultThatWouldBeInvalid_IsRejectedWithoutWriting()
     {
         Assert.Equal(1, Run("--root-poll-interval", "0"));

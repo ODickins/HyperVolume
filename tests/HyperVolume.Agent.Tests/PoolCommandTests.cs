@@ -359,6 +359,34 @@ public sealed class PoolCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task List_AfterDeleteKey_SaysAuthInitIsNeeded_NotCreatedOnFirstUse()
+    {
+        Directory.CreateDirectory(Path.Combine(Root, "prod"));
+        TestKeys.Write(Path.Combine(Root, "prod"));
+        Assert.Equal(PoolCommand.ExitSuccess, (await Pool("remove", "prod", "--delete-key")).ExitCode);
+
+        var list = await Pool("list");
+
+        // 'prod' is now an implicit folder whose key's .lock stays: the agent won't create a key for it on its own.
+        var prodKeyLine = list.Output.Split('\n').SkipWhile(l => !l.StartsWith("prod", StringComparison.Ordinal)).First(l => l.TrimStart().StartsWith("key:", StringComparison.Ordinal));
+        Assert.Contains("the agent won't create one", prodKeyLine, StringComparison.Ordinal);
+        Assert.Contains("prod.lock", prodKeyLine, StringComparison.Ordinal);
+        Assert.Contains("auth init --pool prod", prodKeyLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("created on first use", prodKeyLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task List_ANewPool_SaysItsKeyIsCreatedOnFirstUse()
+    {
+        Assert.Equal(PoolCommand.ExitSuccess, (await Pool("add", "team")).ExitCode);
+
+        var list = await Pool("list");
+
+        var teamKeyLine = list.Output.Split('\n').SkipWhile(l => !l.StartsWith("team", StringComparison.Ordinal)).First(l => l.TrimStart().StartsWith("key:", StringComparison.Ordinal));
+        Assert.Contains("no key yet (created on first use, or run 'auth init')", teamKeyLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Remove_WithDeleteKey_KeepsTheKey_WhenTheSaveFails()
     {
         Directory.CreateDirectory(Path.Combine(Root, "prod"));
@@ -857,9 +885,9 @@ public sealed class PoolCommandTests : IDisposable
         var resolve = await Pool("resolve", "--vm", "x", "--notes", "");
 
         Assert.Equal(PoolCommand.ExitFailure, add.ExitCode);
-        Assert.Contains("repeats a property name", add.Error, StringComparison.Ordinal);
+        Assert.Contains("repeats the property 'Capacity'", add.Error, StringComparison.Ordinal);
         Assert.Equal(PoolCommand.ExitFailure, list.ExitCode);
-        Assert.Contains("repeats a property name", list.Error, StringComparison.Ordinal);
+        Assert.Contains("repeats the property 'Capacity'", list.Error, StringComparison.Ordinal);
         Assert.Equal(PoolCommand.ExitFailure, resolve.ExitCode);
     }
 
@@ -979,7 +1007,7 @@ public sealed class PoolLimitOptionsTests
         var result = ClusterSettingsLoader.FromJson("cluster.json", System.Text.Encoding.UTF8.GetBytes("""{ "schemaVersion": 1, "Pools": { "AllowImplicit": true, "AllowImplicit": false } }"""));
 
         var invalid = Assert.IsType<ClusterSettingsInvalid>(result.Value);
-        Assert.Contains(invalid.Errors, e => e.Contains("repeats a property name", StringComparison.Ordinal));
+        Assert.Contains(invalid.Errors, e => e == "The file repeats the property 'Pools.AllowImplicit' (each key may appear once per object).");
     }
 
     [Fact]
@@ -1052,6 +1080,6 @@ public sealed class AgentJsonByteOrderMarkAndRepeatedKeyTests : IDisposable
         var code = ConfigValidateCommand.Run(["validate", path], output, error);
 
         Assert.NotEqual(0, code);
-        Assert.Contains("repeats a property name", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("repeats the property 'schemaVersion' (each key may appear once per object)", error.ToString(), StringComparison.Ordinal);
     }
 }

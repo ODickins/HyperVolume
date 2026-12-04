@@ -7,6 +7,8 @@
 #   kept      persistentvolumes get/list/watch/create/patch/delete, persistentvolumeclaims get/list/watch/update,
 #             storageclasses get/list/watch, events list/watch/create/update/patch: the provisioner's core loop.
 #   kept      csinodes and nodes get/list/watch (the driver reads its own Node: orphan check, Node events).
+#   shared    the driver also uses persistentvolumes get and events create (an ExpansionRefused event on the PVC of a
+#             refused NodeExpand, found through the PV's claimRef): already held for the provisioner, nothing added.
 #   omitted   volumesnapshots / volumesnapshotcontents (no snapshots; --snapshot-orphan-sweep-interval=0),
 #             volumeattachments (attachRequired: false), the external-provisioner-cfg Role (no leader election in
 #             --node-deployment mode; capacity tracking comes with Stage 13).

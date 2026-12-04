@@ -111,7 +111,7 @@ public static class ConfigureCommand
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
         {
-            // ArgumentException: a repeated key in the file.
+            // A repeated key is caught in ParseExisting (InvalidDataException naming it); ArgumentException stays as a backstop.
             error.WriteLine($"Cannot read '{settingsPath}': {ex.Message}");
             error.WriteLine("The file was not changed. Fix or delete it, then run configure again.");
             return ExitFailure;
@@ -203,11 +203,16 @@ public static class ConfigureCommand
 
     private static JsonObject ParseExisting(string path)
     {
-        var text = File.ReadAllText(path);
-        var root = JsonNode.Parse(text, documentOptions: ReadOptions) as JsonObject
+        var bytes = ClusterSettingsLoader.WithoutBom(File.ReadAllBytes(path));
+        // JsonObject builds each object's dictionary lazily, so a repeated key anywhere would throw only when that object
+        // is first touched (mid-edit); find it now, by name, before anything is changed.
+        if (RepeatedJsonKeys.FindFirst(bytes.Span) is not null)
+        {
+            throw new InvalidDataException(RepeatedJsonKeys.Describe(bytes.Span));
+        }
+
+        return JsonNode.Parse(bytes.Span, documentOptions: ReadOptions) as JsonObject
             ?? throw new InvalidDataException("The root of the file must be a JSON object.");
-        _ = root.Count; // materialise: a repeated key throws here, before anything is changed
-        return root;
     }
 
     internal static JsonObject DefaultDocument()

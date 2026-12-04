@@ -12,6 +12,8 @@
 #   omitted   volumeattachments: only watched when the driver has PUBLISH_UNPUBLISH_VOLUME (attachRequired: false).
 #   omitted   the external-provisioner-cfg Role: leases (no --leader-election: one provisioner per node),
 #             csistoragecapacities, pods get, replicasets get (capacity tracking, Stage 13).
+#   shared    the driver also uses persistentvolumes get and events create (an ExpansionRefused event on the PVC of a
+#             refused NodeExpand, found through the PV's claimRef): already held for the provisioner, nothing added.
 #   never     nodes patch (no driver-side topology relabelling; see the storage-ID runbook), secrets.
 apiVersion: v1
 kind: ServiceAccount

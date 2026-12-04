@@ -387,7 +387,7 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, Pools.IPoolFolderCreat
     /// pool's own <c>.lock</c> or <c>.json.*.tmp</c> in <c>_keys</c>, which only a key's create or rotate leaves (R4-007).
     /// A folder whose files can't be listed counts as used (don't create a key blind).
     /// </summary>
-    private static string? InUse(string poolPath)
+    internal static string? InUse(string poolPath)
     {
         try
         {

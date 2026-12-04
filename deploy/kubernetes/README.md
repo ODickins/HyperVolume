@@ -93,6 +93,8 @@ on k3s `sudo k3s ctr images import -`).
 - **Node events**: the driver emits Warning events on its own Node (namespace `default`; reasons `OrphanedVolume`,
   `StorageIdChanged`, `CheckpointWarning`, `AgentWarning`, `SelfCheckFailed`, `NoFreeScsiSlots`), at most one per
   condition per 30 minutes: `kubectl get events -n default --field-selector involvedObject.kind=Node,source=csi.hypervolume.io`.
+  A refused expansion (pool quota, per-volume cap, volume count, CSV space, suspended pool) is an `ExpansionRefused`
+  Warning on the PVC instead (`kubectl describe pvc`).
 - Resources (requests / memory limit): driver 20m, 96Mi / 512Mi (mkfs runs in its cgroup); provisioner 10m, 32Mi /
   256Mi (it caches PVs and PVCs: raise it on large clusters); registrar and livenessprobe 10m, 16Mi / 64Mi. No CPU
   limits.

@@ -322,11 +322,14 @@ its agent to grow the VHDX (`resizeVolume`, with the volume's storage ID), resca
 guest sees the new size (≤ 30 s), and grows the filesystem (`xfs_growfs <staging mount>` / `resize2fs <device>`).
 A volume that isn't staged anywhere grows when a pod next uses it (kubelet calls NodeExpandVolume after NodeStage).
 
+kubelet doesn't turn a refused NodeExpandVolume into an event, so the driver does: a Warning `ExpansionRefused` on the
+PVC (`kubectl describe pvc <pvc>`; at most one per volume and cause per 30 min) carries the agent's reason below.
+
 | Pod event / PVC condition | Cause | Fix |
 |---|---|---|
 | `OutOfRange`: `agent: quotaExceeded: …` or `insufficientSpace` — *"the PVC stays FileSystemResizePending and kubelet retries"* | the pool's quota or per-volume cap (`MaxVolumeGB`; the message says which), or the CSV's free space (beyond the reserve), doesn't allow the increase | raise the limit (`pool set <name> --quota <GB>` / `--max-volume <GB>`, see `pool list`) or free space on the CSV; kubelet retries by itself. The PV already shows the new size (trivial mode) and a PVC can't be lowered, so fix the space |
-| `FailedPrecondition`: `agent: poolSuspended` | an administrator suspended the pool (`pool list` shows SUSPENDED) | `pool set <name> --resume` (omit the name for the default pool) when the maintenance is over; kubelet retries |
-| `FailedPrecondition`: `agent: inCheckpointChain` | a checkpoint chains the disk | merge or delete the checkpoint (README "Backups and checkpoints") |
+| `Unavailable`: `agent: poolSuspended` | an administrator suspended the pool (`pool list` shows SUSPENDED) | `pool set <name> --resume` (omit the name for the default pool) when the maintenance is over; kubelet retries |
+| `Unavailable`: `agent: inCheckpointChain` | a checkpoint chains the disk | merge or delete the checkpoint (README "Backups and checkpoints") |
 | `Aborted`: *"… still shows N bytes … after a capacity rescan"* | the guest didn't see the grown disk yet | retried automatically; if it persists, `echo 1 > /sys/class/block/sdX/device/rescan` on the node and check `dmesg` |
 | `FailedPrecondition`: *"every mount of the volume is read-only"* | the filesystem was remounted read-only after errors | check the node's kernel log; the volume needs repair (its health shows `FilesystemReadOnly`) |
 | `Internal`: *"growing the xfs/ext4 filesystem … failed"* | `xfs_growfs`/`resize2fs` failed | the driver log has the tool's output |
@@ -378,6 +381,10 @@ kubectl get events -n default --field-selector involvedObject.kind=Node,source=c
 | `AgentWarning` | the agent reports another host with a different `cluster.json` or storage ID | the agent log; `config validate` / `storage show` on each host |
 | `SelfCheckFailed` | the startup self-check failed (kubelet dir, propagation, host `/dev`) | §1 step 4 table; deploy README |
 | `NoFreeScsiSlots` | the node VM has no free SCSI location: new volumes can't attach | add a SCSI controller to the VM |
+
+One more reason goes on the **PVC**, not the Node (`kubectl describe pvc <pvc>`, in the PVC's namespace): `ExpansionRefused`, a
+NodeExpand the agent refused for the pool's quota, per-volume cap or volume count, the CSV's free space, or a suspended
+pool (§7). If the PV can't be read, it goes on the PV in `default` instead.
 
 **Volume health.** `NodeGetVolumeHealth` (CSI v1.14, alpha) reports per volume: `Inaccessible` `DeviceMissing` or
 `FilesystemIoError`, `Degraded` `FilesystemReadOnly`, `StorageIdChanged` or `InCheckpointChain` (from local facts and

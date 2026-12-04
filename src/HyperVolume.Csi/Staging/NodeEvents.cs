@@ -18,10 +18,16 @@ public static class NodeEventReasons
     public const string AgentWarning = "AgentWarning";
     public const string SelfCheckFailed = "SelfCheckFailed";
     public const string NoFreeScsiSlots = "NoFreeScsiSlots";
+
+    /// <summary>NodeExpand refused by the pool's limits or a suspension: on the volume's PVC, not the Node.</summary>
+    public const string ExpansionRefused = "ExpansionRefused";
 }
 
-/// <summary>One Warning event on this node's Node object.</summary>
-public sealed record NodeEvent(string Reason, string Message);
+/// <summary>
+/// One Warning event: on this node's Node object, or, with <see cref="PersistentVolume"/>, on the PVC bound to that PV
+/// (the PV itself when its claim can't be read).
+/// </summary>
+public sealed record NodeEvent(string Reason, string Message, string? PersistentVolume = null);
 
 public sealed record NodeEventSent;
 
@@ -66,7 +72,8 @@ public sealed class NodeEvents(INodeEventSink sink, CsiMetrics metrics, NodeEven
 
     /// <summary>Queues an event unless the same reason + <paramref name="key"/> was reported within the throttle window. True when queued.</summary>
     /// <param name="key">What makes this condition distinct within its reason (a volume ID, a warning code), or "".</param>
-    public bool Report(string reason, string key, string message)
+    /// <param name="persistentVolume">The PV whose PVC the event is about, or null for an event on the Node.</param>
+    public bool Report(string reason, string key, string message, string? persistentVolume = null)
     {
         var now = time.GetUtcNow();
         var id = (reason, key);
@@ -88,7 +95,7 @@ public sealed class NodeEvents(INodeEventSink sink, CsiMetrics metrics, NodeEven
         }
 
         metrics.RecordNodeEvent(reason);
-        _queue.Writer.TryWrite(new NodeEvent(reason, message));
+        _queue.Writer.TryWrite(new NodeEvent(reason, message, persistentVolume));
         return true;
     }
 
@@ -129,8 +136,11 @@ public sealed class NodeEvents(INodeEventSink sink, CsiMetrics metrics, NodeEven
 /// <summary>
 /// <see cref="INodeEventSink"/> through the driver's own in-cluster client (<see cref="KubernetesApi"/>): a core/v1
 /// Warning <c>Event</c> in <c>default</c> (where Node events live, as kubelet's do), involving the Node (its UID read once
-/// with <c>nodes get</c>), source/reporting component <c>csi.hypervolume.io</c>. RBAC: <c>nodes get</c>, <c>events
-/// create</c> (node ServiceAccount).
+/// with <c>nodes get</c>), source/reporting component <c>csi.hypervolume.io</c>. An event with a
+/// <see cref="NodeEvent.PersistentVolume"/> goes to the PVC in that PV's <c>spec.claimRef</c> (in the PVC's namespace,
+/// so <c>kubectl describe pvc</c> shows it), or to the PV (in <c>default</c>) when the PV can't be read or has no claim.
+/// RBAC: <c>nodes get</c>, <c>persistentvolumes get</c>, <c>events create</c> (node ServiceAccount; all already held
+/// for the external-provisioner).
 /// </summary>
 public sealed class KubernetesNodeEvents(string? nodeName, KubernetesApi api) : INodeEventSink
 {
@@ -152,6 +162,12 @@ public sealed class KubernetesNodeEvents(string? nodeName, KubernetesApi api) : 
             return new NodeEventsDisabled(notInCluster);
         }
 
+        if (nodeEvent.PersistentVolume is { } pv)
+        {
+            var (eventNamespace, involved) = await VolumeTargetAsync(pv, cancellationToken).ConfigureAwait(false);
+            return await CreateAsync(Build(nodeName, eventNamespace, involved, nodeEvent, now), cancellationToken).ConfigureAwait(false);
+        }
+
         if (_nodeUid is null)
         {
             switch ((await api.GetNodeAsync(nodeName, cancellationToken).ConfigureAwait(false)).Value)
@@ -164,20 +180,44 @@ public sealed class KubernetesNodeEvents(string? nodeName, KubernetesApi api) : 
             }
         }
 
-        return (await api.CreateEventAsync(Build(nodeName, _nodeUid, nodeEvent, now), cancellationToken).ConfigureAwait(false)).Value switch
+        return await CreateAsync(Build(nodeName, _nodeUid, nodeEvent, now), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The PVC bound to <paramref name="persistentVolume"/> (its namespace and reference), or the PV itself in
+    /// <c>default</c> when the PV can't be read or isn't claimed: the event still lands somewhere a human looks.
+    /// </summary>
+    public async Task<(string Namespace, KubernetesObjectReference Involved)> VolumeTargetAsync(string persistentVolume, CancellationToken cancellationToken)
+    {
+        switch ((await api.GetPersistentVolumeAsync(persistentVolume, cancellationToken).ConfigureAwait(false)).Value)
+        {
+            case KubernetesPersistentVolume { Spec.ClaimRef: { Namespace: { Length: > 0 } ns, Name: { Length: > 0 } claim } claimRef }:
+                return (ns, new KubernetesObjectReference("v1", "PersistentVolumeClaim", claim, claimRef.Uid, ns));
+            case KubernetesPersistentVolume read:
+                return (EventNamespace, new KubernetesObjectReference("v1", "PersistentVolume", persistentVolume, read.Metadata?.Uid));
+            default:
+                return (EventNamespace, new KubernetesObjectReference("v1", "PersistentVolume", persistentVolume, null));
+        }
+    }
+
+    private async Task<NodeEventResult> CreateAsync(KubernetesEvent kubernetesEvent, CancellationToken cancellationToken) =>
+        (await api.CreateEventAsync(kubernetesEvent, cancellationToken).ConfigureAwait(false)).Value switch
         {
             KubernetesApiFailure failure => new NodeEventFailed(failure.Reason),
             _ => new NodeEventSent(),
         };
-    }
 
-    /// <summary>The Event object (pure; tested).</summary>
-    public static KubernetesEvent Build(string nodeName, string? nodeUid, NodeEvent nodeEvent, DateTimeOffset now)
+    /// <summary>The Event object on the Node (pure; tested).</summary>
+    public static KubernetesEvent Build(string nodeName, string? nodeUid, NodeEvent nodeEvent, DateTimeOffset now) =>
+        Build(nodeName, EventNamespace, new KubernetesObjectReference("v1", "Node", nodeName, nodeUid), nodeEvent, now);
+
+    /// <summary>The Event object on any object, in <paramref name="eventNamespace"/> (pure; tested).</summary>
+    public static KubernetesEvent Build(string nodeName, string eventNamespace, KubernetesObjectReference involved, NodeEvent nodeEvent, DateTimeOffset now)
     {
         var timestamp = now.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         return new KubernetesEvent(
-            Metadata: new KubernetesEventMeta($"{nodeName}.hypervolume.", EventNamespace),
-            InvolvedObject: new KubernetesObjectReference("v1", "Node", nodeName, nodeUid),
+            Metadata: new KubernetesEventMeta($"{involved.Name}.hypervolume.", eventNamespace),
+            InvolvedObject: involved,
             Reason: nodeEvent.Reason,
             Message: nodeEvent.Message.Length > MaxMessageLength ? nodeEvent.Message[..(MaxMessageLength - 3)] + "..." : nodeEvent.Message,
             Type: "Warning",

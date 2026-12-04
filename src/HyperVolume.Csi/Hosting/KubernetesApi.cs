@@ -15,6 +15,14 @@ public sealed record KubernetesObjectMeta(string? Name, string? Uid);
 
 public sealed record KubernetesNodeStatus(IReadOnlyList<string>? VolumesInUse);
 
+/// <summary>The fields of a core/v1 <c>PersistentVolume</c> the driver reads: who claims it.</summary>
+public sealed record KubernetesPersistentVolume(KubernetesObjectMeta? Metadata, KubernetesPersistentVolumeSpec? Spec);
+
+public sealed record KubernetesPersistentVolumeSpec(KubernetesClaimReference? ClaimRef);
+
+/// <summary>A PV's <c>spec.claimRef</c>: the PVC bound to it.</summary>
+public sealed record KubernetesClaimReference([property: JsonPropertyName("namespace")] string? Namespace, string? Name, string? Uid);
+
 /// <summary>A core/v1 <c>Event</c> as the driver writes it (only the fields it sets; nulls are omitted).</summary>
 public sealed record KubernetesEvent(
     KubernetesEventMeta Metadata,
@@ -36,7 +44,9 @@ public sealed record KubernetesEvent(
 
 public sealed record KubernetesEventMeta(string GenerateName, [property: JsonPropertyName("namespace")] string Namespace);
 
-public sealed record KubernetesObjectReference(string ApiVersion, string Kind, string Name, string? Uid);
+/// <param name="Namespace">Set for a namespaced object (a PVC): <c>kubectl describe</c> matches events on it, and an event
+/// without it never shows there. Null (omitted) for cluster-scoped objects (Node, PV).</param>
+public sealed record KubernetesObjectReference(string ApiVersion, string Kind, string Name, string? Uid, string? Namespace = null);
 
 public sealed record KubernetesEventSource(string Component, string Host);
 
@@ -50,20 +60,24 @@ public sealed record KubernetesEventCreated;
 
 public union KubernetesNodeRead(KubernetesNode, KubernetesApiFailure);
 
+public union KubernetesPersistentVolumeRead(KubernetesPersistentVolume, KubernetesApiFailure);
+
 public union KubernetesEventCreate(KubernetesEventCreated, KubernetesApiFailure);
 
 [JsonSourceGenerationOptions(
     JsonSerializerDefaults.Web,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(KubernetesNode))]
+[JsonSerializable(typeof(KubernetesPersistentVolume))]
 [JsonSerializable(typeof(KubernetesEvent))]
 [JsonSerializable(typeof(KubernetesStatus))]
 public sealed partial class KubernetesJsonContext : JsonSerializerContext;
 
 /// <summary>
 /// The driver's own minimal Kubernetes API client (the official KubernetesClient isn't Native AOT compatible): the
-/// in-cluster config only, and only the two calls the driver makes, <c>GET /api/v1/nodes/{name}</c> (orphan check,
-/// Node events' UID) and <c>POST /api/v1/namespaces/{ns}/events</c> (Node events). The server certificate is validated
+/// in-cluster config only, and only the calls the driver makes: <c>GET /api/v1/nodes/{name}</c> (orphan check, Node
+/// events' UID), <c>GET /api/v1/persistentvolumes/{name}</c> (the PVC a refused expansion's event goes to) and
+/// <c>POST /api/v1/namespaces/{ns}/events</c>. The server certificate is validated
 /// against the service account's CA alone (never the system store). The bearer token is re-read from its file when the
 /// cached copy is older than <see cref="TokenMaxAge"/> and once after a 401 (bound service account tokens rotate).
 /// <b>The token is never logged</b>, nor put in any failure reason; this class logs nothing at all.
@@ -218,6 +232,28 @@ public sealed class KubernetesApi : IDisposable
         {
             return JsonSerializer.Deserialize(response.Body, KubernetesJsonContext.Default.KubernetesNode) is { } node
                 ? node
+                : new KubernetesApiFailure($"GET /{path}: empty response");
+        }
+        catch (JsonException e)
+        {
+            return new KubernetesApiFailure($"GET /{path}: unreadable response: {e.Message}");
+        }
+    }
+
+    /// <summary><c>GET /api/v1/persistentvolumes/{name}</c>.</summary>
+    public async Task<KubernetesPersistentVolumeRead> GetPersistentVolumeAsync(string name, CancellationToken cancellationToken)
+    {
+        var path = "api/v1/persistentvolumes/" + Uri.EscapeDataString(name);
+        var response = await SendAsync(HttpMethod.Get, path, null, cancellationToken).ConfigureAwait(false);
+        if (response.Failure is { } failure)
+        {
+            return failure;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize(response.Body, KubernetesJsonContext.Default.KubernetesPersistentVolume) is { } pv
+                ? pv
                 : new KubernetesApiFailure($"GET /{path}: empty response");
         }
         catch (JsonException e)

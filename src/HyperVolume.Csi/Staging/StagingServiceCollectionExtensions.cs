@@ -56,7 +56,9 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<VolumeOperations>(),
             sp.GetRequiredService<ExpandTimings>(),
             sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<ILogger<NodeExpander>>()));
+            sp.GetRequiredService<ILogger<NodeExpander>>(),
+            sp.GetRequiredService<IExpansionRefusals>()));
+        services.TryAddSingleton<IExpansionRefusals>(sp => new ExpansionRefusalEvents(sp.GetRequiredService<NodeEvents>()));
 
         services.AddSingleton(sp => new VolumeStatsProvider(
             sp.GetRequiredService<IMounter>(),

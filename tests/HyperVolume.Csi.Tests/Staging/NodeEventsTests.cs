@@ -95,6 +95,96 @@ public sealed class NodeEventsTests : IAsyncLifetime
     }
 
     [LinuxFact]
+    public async Task ExpansionRefused_IsThrottledPerVolumeAndAgentCode_AndCarriesThePv()
+    {
+        var refusals = new ExpansionRefusalEvents(_events);
+
+        refusals.Refused("s/pvc-a", "pvc-a", "quotaExceeded", 2L << 30, "agent: quotaExceeded: over");
+        refusals.Refused("s/pvc-a", "pvc-a", "quotaExceeded", 2L << 30, "agent: quotaExceeded: kubelet retried"); // throttled
+        refusals.Refused("s/pvc-a", "pvc-a", "poolSuspended", 2L << 30, "agent: poolSuspended: another cause");   // new cause
+        refusals.Refused("s/pvc-b", "pvc-b", "quotaExceeded", 2L << 30, "agent: quotaExceeded: another volume");
+
+        await Sent(3);
+        Assert.All(_sink.Events, e => Assert.Equal(NodeEventReasons.ExpansionRefused, e.Reason));
+        Assert.Equal(["pvc-a", "pvc-a", "pvc-b"], _sink.Events.Select(e => e.PersistentVolume));
+        Assert.StartsWith("HyperVolume: growing this volume to 2147483648 bytes was refused", _sink.Events.First().Message, StringComparison.Ordinal);
+    }
+
+    private static readonly string[] PvcJson =
+    [
+        """{"kind":"PersistentVolume","metadata":{"name":"pvc-a","uid":"pv-uid"},"spec":{"claimRef":{"kind":"PersistentVolumeClaim","namespace":"team","name":"data","uid":"pvc-uid"}}}""",
+        """{"kind":"PersistentVolume","metadata":{"name":"pvc-a","uid":"pv-uid"},"spec":{}}""",
+    ];
+
+    private (KubernetesApi Api, FakeKubernetesHandler Handler, TempFolder Folder) VolumeApi(Func<string, HttpResponseMessage> pv)
+    {
+        var folder = new TempFolder();
+        var token = folder.File("token");
+        File.WriteAllText(token, "test-token");
+        var handler = new FakeKubernetesHandler
+        {
+            Answer = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath.StartsWith("/api/v1/persistentvolumes/", StringComparison.Ordinal)
+                ? pv(request.RequestUri.AbsolutePath)
+                : FakeKubernetesHandler.Json(System.Net.HttpStatusCode.Created, "{}")),
+        };
+        return (new KubernetesApi(new Uri("https://10.43.0.1:443/"), token, handler, _clock), handler, folder);
+    }
+
+    private static System.Text.Json.JsonElement PostedEvent(FakeKubernetesHandler handler) =>
+        System.Text.Json.JsonDocument.Parse(handler.Requests.Single(r => r.Method == "POST").Body!).RootElement;
+
+    [LinuxFact]
+    public async Task KubernetesSink_VolumeEvent_GoesToTheBoundPvc_InItsNamespace()
+    {
+        var (api, handler, folder) = VolumeApi(_ => FakeKubernetesHandler.Json(System.Net.HttpStatusCode.OK, PvcJson[0]));
+        using var _ = folder;
+        using var __ = api;
+
+        var result = await new KubernetesNodeEvents("node-1", api).SendAsync(new NodeEvent(NodeEventReasons.ExpansionRefused, "m", "pvc-a"), _clock.GetUtcNow(), CancellationToken.None);
+
+        Assert.IsType<NodeEventSent>(result.Value);
+        Assert.Contains(handler.Requests, r => r is { Method: "GET", Path: "/api/v1/persistentvolumes/pvc-a" });
+        var post = handler.Requests.Single(r => r.Method == "POST");
+        Assert.Equal("/api/v1/namespaces/team/events", post.Path);
+        var involved = PostedEvent(handler).GetProperty("involvedObject");
+        Assert.Equal(("PersistentVolumeClaim", "data", "pvc-uid"), (involved.GetProperty("kind").GetString(), involved.GetProperty("name").GetString(), involved.GetProperty("uid").GetString()));
+
+        // kubectl describe pvc filters events on involvedObject.namespace too: without it the event never shows (found on k3s).
+        Assert.Equal("team", involved.GetProperty("namespace").GetString());
+        Assert.Equal("ExpansionRefused", PostedEvent(handler).GetProperty("reason").GetString());
+        Assert.DoesNotContain(handler.Requests, r => r.Path.StartsWith("/api/v1/nodes/", StringComparison.Ordinal)); // no Node lookup for a volume event
+    }
+
+    [LinuxTheory]
+    [InlineData(false)] // the PV has no claim
+    [InlineData(true)]  // the PV can't be read (403, gone)
+    public async Task KubernetesSink_VolumeEvent_FallsBackToThePv_InDefault(bool forbidden)
+    {
+        var (api, handler, folder) = VolumeApi(_ => forbidden
+            ? FakeKubernetesHandler.Json(System.Net.HttpStatusCode.Forbidden, """{"kind":"Status","message":"forbidden"}""")
+            : FakeKubernetesHandler.Json(System.Net.HttpStatusCode.OK, PvcJson[1]));
+        using var _ = folder;
+        using var __ = api;
+
+        var result = await new KubernetesNodeEvents("node-1", api).SendAsync(new NodeEvent(NodeEventReasons.ExpansionRefused, "m", "pvc-a"), _clock.GetUtcNow(), CancellationToken.None);
+
+        Assert.IsType<NodeEventSent>(result.Value);
+        Assert.Equal("/api/v1/namespaces/default/events", handler.Requests.Single(r => r.Method == "POST").Path);
+        var involved = PostedEvent(handler).GetProperty("involvedObject");
+        Assert.Equal(("PersistentVolume", "pvc-a"), (involved.GetProperty("kind").GetString(), involved.GetProperty("name").GetString()));
+        Assert.Equal(forbidden ? null : "pv-uid", involved.TryGetProperty("uid", out var uid) ? uid.GetString() : null);
+    }
+
+    [LinuxFact]
+    public void Build_NodeEvent_IsUnchanged()
+    {
+        var built = KubernetesNodeEvents.Build("node-1", "node-uid", new NodeEvent("R", "m"), _clock.GetUtcNow());
+
+        Assert.Equal(("node-1.hypervolume.", "default"), (built.Metadata.GenerateName, built.Metadata.Namespace));
+        Assert.Equal(new KubernetesObjectReference("v1", "Node", "node-1", "node-uid"), built.InvolvedObject);
+    }
+
+    [LinuxFact]
     public async Task KubernetesSink_OutsideACluster_IsDisabled()
     {
         using var api = KubernetesApi.InCluster(null, null, "/nonexistent/token", "/nonexistent/ca.crt", TimeProvider.System);

@@ -35,7 +35,7 @@ public sealed class CsiMetrics : IDisposable
             "hypervolume.csi.agent.request.duration", "s", "Agent requests, by request type and result (ok, the agent's error code, or a client-side failure)");
         OrphansReported = _meter.CreateCounter<long>("hypervolume.csi.orphan_volumes.reported", description: "Orphaned volumes reported (one per volume per check)");
         _meter.CreateObservableGauge("hypervolume.csi.orphan_volumes", () => Interlocked.Read(ref _orphans), description: "Orphaned volumes found by the last check");
-        _nodeEvents = _meter.CreateCounter<long>("hypervolume.csi.node_events", description: "Kubernetes events the driver emitted on its Node, by reason");
+        _nodeEvents = _meter.CreateCounter<long>("hypervolume.csi.node_events", description: "Kubernetes events the driver emitted (on its Node, or on a volume's PVC), by reason");
     }
 
     public Counter<long> OrphansReported { get; }

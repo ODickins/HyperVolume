@@ -44,7 +44,8 @@ public sealed class NodeExpander(
     VolumeOperations operations,
     ExpandTimings timings,
     TimeProvider time,
-    ILogger<NodeExpander> logger)
+    ILogger<NodeExpander> logger,
+    IExpansionRefusals? refusals = null)
 {
     public const string Operation = "NodeExpand";
 
@@ -188,7 +189,18 @@ public sealed class NodeExpander(
             if (!ErrorMapping.TryGetReply(resized, out var reply, out var resizeFailure))
             {
                 var mapped = ErrorMapping.Map(CsiRpc.NodeExpand, resizeFailure);
-                return mapped.Code == StatusCode.OutOfRange ? mapped with { Message = NodeExpandRules.QuotaHint(mapped.Message, wanted) } : mapped;
+                if (mapped.Code == StatusCode.OutOfRange)
+                {
+                    mapped = mapped with { Message = NodeExpandRules.QuotaHint(mapped.Message, wanted) };
+                }
+
+                // kubelet keeps such a refusal in its own log only: tell the PVC why it stays at its size (best effort, queued).
+                if (resizeFailure.Value is AgentError { Code: var code } && ErrorMapping.Classify(code) is FailureClass.QuotaOrSpace or FailureClass.PoolSuspended)
+                {
+                    refusals?.Refused(volume.VolumeId, volume.Name, ErrorMapping.WireName(code), wanted, mapped.Message);
+                }
+
+                return mapped;
             }
 
             logger.LogInformation(
@@ -283,4 +295,25 @@ public sealed class NodeExpander(
     }
 
     private static CsiStatus Status(StatusCode code, string message) => new(code, message);
+}
+
+/// <summary>Told when the agent refuses to grow a volume for a reason a human must clear (a pool limit or suspension).</summary>
+public interface IExpansionRefusals
+{
+    /// <param name="volumeId">The CSI volume ID (dedup key with <paramref name="agentCode"/>).</param>
+    /// <param name="persistentVolume">The PV's name (the volume ID's name part); the event goes to its PVC.</param>
+    void Refused(string volumeId, string persistentVolume, string agentCode, long targetBytes, string message);
+}
+
+/// <summary>
+/// <see cref="IExpansionRefusals"/> as a Warning <c>ExpansionRefused</c> event on the volume's PVC (design §12): queued
+/// through <see cref="NodeEvents"/>, so the RPC never waits for the API server, and throttled per volume and agent code
+/// (kubelet retries a refused expansion with back-off; one event per <see cref="NodeEventOptions.Throttle"/>).
+/// </summary>
+public sealed class ExpansionRefusalEvents(NodeEvents events) : IExpansionRefusals
+{
+    public void Refused(string volumeId, string persistentVolume, string agentCode, long targetBytes, string message) =>
+        events.Report(NodeEventReasons.ExpansionRefused, $"{volumeId}|{agentCode}",
+            $"HyperVolume: growing this volume to {targetBytes} bytes was refused; it keeps its current size and kubelet retries. {message}",
+            persistentVolume);
 }

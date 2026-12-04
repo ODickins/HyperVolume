@@ -340,14 +340,18 @@ public static class AuthCommand
 
     /// <summary>
     /// A pool's key for <c>auth list</c> and <c>pool list</c>: creation time, previous key's grace and the key file's ACL
-    /// verdict. Never the key, any part of it, or its hash.
+    /// verdict. Never the key, any part of it, or its hash. A missing key is "created on first use" only when the agent
+    /// would do that (<see cref="PoolKeyStore.InUse"/> finds no evidence of use); otherwise only <c>auth init</c> creates
+    /// it, e.g. after <c>pool remove --delete-key</c>, which leaves the key's <c>.lock</c>.
     /// </summary>
     internal static string DescribeKey(string poolPath, DateTimeOffset now, IPoolKeyAclVerifier acl) => PoolKeyFiles.Read(poolPath).Value switch
     {
         PoolKeyFound { Key: var key } => $"key created {Format(key.AuthKeyCreatedUtc)}; "
             + (key.PreviousInGrace(now) ? $"previous key in grace until {Format(key.PreviousAuthKeyExpiresUtc!.Value)}" : "no previous key in grace")
             + "; " + DescribeAcl(PoolKeyFiles.PathFor(poolPath), acl),
-        PoolKeyMissing => "no key (created on first use, or run 'auth init')",
+        PoolKeyMissing => PoolKeyStore.InUse(poolPath) is { } evidence
+            ? $"no key, and the agent won't create one ({evidence}: the pool is in use or has had a key): run 'HyperVolume.Agent.exe auth init{PoolArgument(PoolKeyFiles.PoolFolderOf(poolPath))}'"
+            : "no key yet (created on first use, or run 'auth init')",
         PoolKeyUnreadable unreadable => $"UNREADABLE: {unreadable.Reason}",
         PoolKeyBusy busy => $"busy: {busy.Reason}",
         PoolKeyWriteFailed writeFailed => $"write failed: {writeFailed.Reason}",
