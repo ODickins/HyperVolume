@@ -131,6 +131,32 @@ agent log show, and that the data written before the fault is intact afterwards.
   view), and that an elevated console's `run` reports "already running", not the squatting message, both ways round
   (service first, console first).
 
+## 5b. Agent command-line colour (plan 02; elevated PowerShell on a host, `$agent` as in M1)
+- [ ] Server 2022/2025 classic conhost (`powershell.exe` from Start, not Windows Terminal): `& $agent auth show-key`
+  shows the key in bold green, `Pool:`/`Key:`/`Created:` dim, the kubectl/PowerShell steps cyan; with an untrusted key
+  file (or a pool with no key) the `Refused:`/error text is red. After the command exits the console works normally:
+  typed text and later output in the default colour, the console mode restored (no lingering colour, no stray escape
+  characters from other programs).
+- [ ] Windows Terminal (PowerShell 7 and 5.1 profiles, a dark and a light theme): the same.
+- [ ] `& $agent auth show-key > k.txt`: `k.txt` has no escape characters (`Format-Hex k.txt | Select-String 1B` finds
+  nothing), and any warning on stderr is still coloured on the console.
+- [ ] `Enter-PSSession` to the host, `& $agent auth list`: plain, readable (no escape codes).
+- [ ] `$env:NO_COLOR=1; & $agent pool list`: plain. `Remove-Item env:NO_COLOR; & $agent --no-colour pool list` and
+  `& $agent --no-color pool list`: plain. `& $agent pool list --no-colour` is a usage error (the flag only goes before
+  the command). `& $agent help` lists `--no-colour, --no-color` under Options.
+- [ ] `& $agent pool list`: in the `limits:` lines the open-state words (`unlimited`, `no cap`, `no limit`,
+  `not suspended`, also `enabled`/`true`/`no key yet`) read clearly in magenta on Windows Terminal (dark and light
+  themes) and on the classic blue PowerShell 5.1 console; set values are bold; `SUSPENDED`/`DISABLED` yellow. If
+  magenta is hard to read on the blue background, the plan's fallback is `Setting` → bright cyan (96) and
+  `Command` → plain bold (1), in `Cli/CliStyle.cs` (record the choice in plan 02; not underline).
+- [ ] Classic blue PowerShell 5.1 console background: dim (`Pool:` labels, timestamps in `auth list`) and bright blue
+  (`Note:` lines, "nothing changed") are readable; if dim isn't, map `Dim`/`Label` to plain in `Cli/CliStyle.cs`.
+- [ ] Ctrl+C during a slow `& $agent pool list` (many volumes, or Hyper-V slow): the prompt comes back in the default
+  colour, no raw `←[…m` text appears, and the console still interprets later output normally (VT processing is
+  deliberately left on after Ctrl+C).
+- [ ] `& $agent run` in a console: Serilog's coloured log as before; with `$env:NO_COLOR=1` (or `& $agent --no-colour
+  run`, or `& $agent run > run.log`) the console log has no colour.
+
 ## 6. Results
 Record per item: date, Kubernetes version, kernel, host build, image digest, pass/fail, notes. Failures become issues
 or plan items before Stage 11.

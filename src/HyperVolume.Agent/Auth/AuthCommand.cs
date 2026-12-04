@@ -97,14 +97,14 @@ public static class AuthCommand
 
         if (options.Verb == RotateKey && !options.Confirm)
         {
-            error.WriteLine($"Refused: rotate-key needs {ConfirmFlag}.");
-            error.WriteLine("A new key must be put into the pool's Kubernetes Secret before the grace period ends, or that cluster's CSI pods are refused.");
+            error.ErrorLine("Refused:", $"rotate-key needs {ConfirmFlag}.");
+            error.InfoLine("A new key must be put into the pool's Kubernetes Secret before the grace period ends, or that cluster's CSI pods are refused.");
             return ExitUsage;
         }
 
         if (!context.IsElevated())
         {
-            error.WriteLine("The auth commands must run elevated (as an Administrator).");
+            error.ErrorLine("The auth commands must run elevated (as an Administrator).");
             return ExitFailure;
         }
 
@@ -140,11 +140,11 @@ public static class AuthCommand
             {
                 context.FolderCreator.Create(poolPath);
                 context.Log.Information("Created pool folder {PoolFolder} for pool {Pool} ('auth init' on {Host})", poolPath, pool, context.HostName);
-                context.Output.WriteLine($"Created pool folder {poolPath}.");
+                context.Output.SuccessLine($"Created pool folder {poolPath}.");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                context.Error.WriteLine($"Cannot create the pool folder '{poolPath}': {ex.Message}");
+                context.Error.ErrorLine($"Cannot create the pool folder '{poolPath}': {ex.Message}");
                 return ExitFailure;
             }
         }
@@ -152,7 +152,7 @@ public static class AuthCommand
         switch (PoolKeyFiles.EnsureKeysFolder(root, context.FolderCreator).Value)
         {
             case PoolFolderUnavailable unavailable:
-                context.Error.WriteLine($"Cannot create the key folder: {unavailable.Reason}");
+                context.Error.ErrorLine($"Cannot create the key folder: {unavailable.Reason}");
                 return ExitFailure;
             case PoolFolderReady { Created: true, Path: var keysFolder }:
                 context.Log.Information("Created the key folder {KeysFolder} ('auth init' on {Host})", keysFolder, context.HostName);
@@ -164,25 +164,25 @@ public static class AuthCommand
             case PoolKeyFound { Created: true, Key: var key }:
                 var path = PoolKeyFiles.PathFor(poolPath);
                 context.Log.Information("Created the key file {Path} for pool {Pool} ('auth init' on {Host})", path, pool, context.HostName);
-                context.Output.WriteLine($"Pool {pool}: key created {Format(key.AuthKeyCreatedUtc)}.");
+                context.Output.Line(CliSpan.Plain("Pool "), CliSpan.Value(pool), CliSpan.Plain(": "), CliSpan.Success("key created"), CliSpan.Plain(" "), CliSpan.Value(Format(key.AuthKeyCreatedUtc)), CliSpan.Plain("."));
                 CheckAcl(path, pool, context);
-                context.Output.WriteLine($"Run 'HyperVolume.Agent.exe auth show-key{PoolArgument(pool)}' to put it into the cluster's Secret.");
+                context.Output.Line(CliSpan.Info("Run '"), CliSpan.Command($"HyperVolume.Agent.exe auth show-key{PoolArgument(pool)}"), CliSpan.Info("' to put it into the cluster's Secret."));
                 return ExitSuccess;
             case PoolKeyFound { Key: var key }:
-                context.Output.WriteLine($"Pool {pool} already has a key (created {Format(key.AuthKeyCreatedUtc)}); nothing changed.");
+                context.Output.Line(CliSpan.Plain("Pool "), CliSpan.Value(pool), CliSpan.Info($" already has a key (created {Format(key.AuthKeyCreatedUtc)}); nothing changed."));
                 return ExitSuccess;
             case PoolKeyUnreadable unreadable:
-                context.Error.WriteLine($"Pool {pool}: the existing key file is unreadable ({unreadable.Reason}). Nothing changed: it is never replaced automatically.");
+                context.Error.ErrorLine($"Pool {pool}: the existing key file is unreadable ({unreadable.Reason}). Nothing changed: it is never replaced automatically.");
                 WriteUnreadableAdvice(context.Error);
                 return ExitFailure;
             case PoolKeyBusy busy:
-                context.Error.WriteLine($"Pool {pool}: {busy.Reason}. Nothing changed; try again.");
+                context.Error.ErrorLine($"Pool {pool}: {busy.Reason}. Nothing changed; try again.");
                 return ExitFailure;
             case PoolKeyWriteFailed writeFailed:
-                context.Error.WriteLine($"Pool {pool}: the key file could not be written ({writeFailed.Reason}). Nothing changed. Fix the cause (free space, the key folder's permissions) and try again.");
+                context.Error.ErrorLine($"Pool {pool}: the key file could not be written ({writeFailed.Reason}). Nothing changed. Fix the cause (free space, the key folder's permissions) and try again.");
                 return ExitFailure;
             default:
-                context.Error.WriteLine($"Pool {pool}: the key folder '{PoolKeyFiles.KeysFolderFor(poolPath)}' is missing.");
+                context.Error.ErrorLine($"Pool {pool}: the key folder '{PoolKeyFiles.KeysFolderFor(poolPath)}' is missing.");
                 return ExitFailure;
         }
     }
@@ -202,9 +202,9 @@ public static class AuthCommand
                 } ?? UntrustedKeysFolder(poolPath, context);
                 if (untrusted is not null && !force)
                 {
-                    context.Error.WriteLine($"Refused: pool {pool}'s key file {untrusted}. The agent doesn't trust this key (someone could have planted it) and refuses the pool's requests, so putting it into the Secret wouldn't help.");
+                    context.Error.ErrorLine("Refused:", $"pool {pool}'s key file {untrusted}. The agent doesn't trust this key (someone could have planted it) and refuses the pool's requests, so putting it into the Secret wouldn't help.");
                     context.Error.WriteLine(UntrustedKeyAdvice(pool));
-                    context.Error.WriteLine($"To print it anyway, add {ForceFlag}.");
+                    context.Error.InfoLine($"To print it anyway, add {ForceFlag}.");
                     return ExitUsage;
                 }
 
@@ -213,7 +213,7 @@ public static class AuthCommand
                 {
                     context.Log.Warning("Key of pool {Pool} shown by 'auth show-key {Force}' on {Host} by {User}, although its key file {Reason} and the agent doesn't trust it",
                         pool, ForceFlag, context.HostName, context.User, untrusted);
-                    context.Error.WriteLine($"WARNING: pool {pool}'s key file {untrusted}. The agent does NOT trust this key and refuses the pool's requests; it may be known to someone else. Don't put it into the Secret: {UntrustedKeyAdvice(pool)}");
+                    context.Error.WarningLine($"pool {pool}'s key file {untrusted}. The agent does NOT trust this key and refuses the pool's requests; it may be known to someone else. Don't put it into the Secret: {UntrustedKeyAdvice(pool)}");
                 }
                 else
                 {
@@ -221,24 +221,24 @@ public static class AuthCommand
                     if (acl?.Value is PoolKeyAclTooOpen open)
                     {
                         // Used by the agent, but readable by others: it may be known already.
-                        context.Error.WriteLine($"WARNING: pool {pool}'s key file is readable by {string.Join(", ", open.Principals)}, so this key may be known to someone else. {UntrustedKeyAdvice(pool)}");
+                        context.Error.WarningLine($"pool {pool}'s key file is readable by {string.Join(", ", open.Principals)}, so this key may be known to someone else. {UntrustedKeyAdvice(pool)}");
                     }
                 }
 
                 var output = context.Output;
-                output.WriteLine($"Pool:     {pool}");
-                output.WriteLine($"Key:      {key.AuthKey}");
-                output.WriteLine($"Created:  {Format(key.AuthKeyCreatedUtc)}");
+                output.KeyValue("Pool:", pool, pad: KeyValuePad);
+                output.KeyValue("Key:", key.AuthKey, CliStyle.Secret, KeyValuePad);
+                output.KeyValue("Created:", Format(key.AuthKeyCreatedUtc), pad: KeyValuePad);
                 WriteSecretExample(output);
                 return ExitSuccess;
             case PoolKeyMissing:
-                context.Error.WriteLine($"Pool {pool} has no key yet. Run 'HyperVolume.Agent.exe auth init{PoolArgument(pool)}'.");
+                context.Error.Line(CliSpan.ErrorText($"Pool {pool} has no key yet."), CliSpan.Info(" Run '"), CliSpan.Command($"HyperVolume.Agent.exe auth init{PoolArgument(pool)}"), CliSpan.Info("'."));
                 return ExitFailure;
             case PoolKeyUnreadable unreadable:
-                context.Error.WriteLine($"Pool {pool}: the key file is unreadable ({unreadable.Reason}).");
+                context.Error.ErrorLine($"Pool {pool}: the key file is unreadable ({unreadable.Reason}).");
                 return ExitFailure;
             case PoolKeyBusy busy:
-                context.Error.WriteLine($"Pool {pool}: {busy.Reason}. Try again.");
+                context.Error.ErrorLine($"Pool {pool}: {busy.Reason}. Try again.");
                 return ExitFailure;
             default:
                 return ExitFailure;
@@ -252,8 +252,8 @@ public static class AuthCommand
         {
             // R3-002: a grace period keeps the current key valid as the previous one. If others could have planted or
             // read it, that would keep a possibly known key working for the whole grace period.
-            context.Error.WriteLine($"Refused: pool {pool}'s key file {untrusted}, so its current key may be known to someone else.");
-            context.Error.WriteLine($"Rotating with a grace period would keep that key valid for {grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} more minutes as the previous key.");
+            context.Error.ErrorLine("Refused:", $"pool {pool}'s key file {untrusted}, so its current key may be known to someone else.");
+            context.Error.ErrorLine($"Rotating with a grace period would keep that key valid for {grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} more minutes as the previous key.");
             context.Error.WriteLine(UntrustedKeyAdvice(pool));
             return ExitUsage;
         }
@@ -265,8 +265,8 @@ public static class AuthCommand
         switch (PoolKeyFiles.Rotate(poolPath, now, grace, force).Value)
         {
             case PoolKeyPreviousInGrace inGrace:
-                context.Error.WriteLine($"Refused: pool {pool}'s previous key is still accepted until {Format(inGrace.PreviousExpiresUtc)} (grace period of the last rotation).");
-                context.Error.WriteLine($"Rotating again now would drop it at once, and nodes whose Secret still has it would be refused. Wait until then, or add {ForceFlag}.");
+                context.Error.ErrorLine("Refused:", $"pool {pool}'s previous key is still accepted until {Format(inGrace.PreviousExpiresUtc)} (grace period of the last rotation).");
+                context.Error.InfoLine($"Rotating again now would drop it at once, and nodes whose Secret still has it would be refused. Wait until then, or add {ForceFlag}.");
                 return ExitUsage;
             case PoolKeyFound { Key: var key }:
                 context.Log.Warning(
@@ -278,31 +278,31 @@ public static class AuthCommand
                     context.Log.Warning(
                         "Rotation of pool {Pool} used {Force}: the key before the previous one, accepted until {Expires:u}, is no longer accepted",
                         pool, ForceFlag, cutShort);
-                    output.WriteLine($"{ForceFlag}: the older key that was in its grace period until {Format(cutShort)} is no longer accepted.");
+                    output.Line(CliSpan.Warning($"{ForceFlag}:"), CliSpan.Plain(" "), CliSpan.WarningText($"the older key that was in its grace period until {Format(cutShort)} is no longer accepted."));
                 }
 
-                output.WriteLine($"Pool {pool}: new key created {Format(key.AuthKeyCreatedUtc)}.");
-                output.WriteLine(grace > TimeSpan.Zero
+                output.Line(CliSpan.Plain("Pool "), CliSpan.Value(pool), CliSpan.Plain(": "), CliSpan.Success("new key created"), CliSpan.Plain(" "), CliSpan.Value(Format(key.AuthKeyCreatedUtc)), CliSpan.Plain("."));
+                output.InfoLine(grace > TimeSpan.Zero
                     ? $"The previous key is accepted until {Format(now + grace)} ({grace.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes); update the cluster's Secret before then."
                     : "The previous key is no longer accepted; update the cluster's Secret now.");
-                output.WriteLine($"Key:      {key.AuthKey}");
+                output.KeyValue("Key:", key.AuthKey, CliStyle.Secret, KeyValuePad);
                 WriteSecretExample(output, replace: true);
                 CheckAcl(PoolKeyFiles.PathFor(poolPath), pool, context);
                 return ExitSuccess;
             case PoolKeyMissing:
-                context.Error.WriteLine($"Pool {pool} has no key to rotate. Run 'HyperVolume.Agent.exe auth init{PoolArgument(pool)}'.");
+                context.Error.Line(CliSpan.ErrorText($"Pool {pool} has no key to rotate."), CliSpan.Info(" Run '"), CliSpan.Command($"HyperVolume.Agent.exe auth init{PoolArgument(pool)}"), CliSpan.Info("'."));
                 return ExitFailure;
             case PoolKeyUnreadable unreadable:
-                context.Error.WriteLine($"Pool {pool}: the existing key file is unreadable ({unreadable.Reason}). Nothing changed.");
+                context.Error.ErrorLine($"Pool {pool}: the existing key file is unreadable ({unreadable.Reason}). Nothing changed.");
                 WriteUnreadableAdvice(context.Error);
                 return ExitFailure;
             case PoolKeyBusy busy:
-                context.Error.WriteLine($"Pool {pool}: {busy.Reason}.");
-                context.Error.WriteLine("The key was NOT rotated: the current key file is intact and the current key still works. Try again.");
+                context.Error.ErrorLine($"Pool {pool}: {busy.Reason}.");
+                context.Error.ErrorLine("The key was NOT rotated: the current key file is intact and the current key still works. Try again.");
                 return ExitFailure;
             case PoolKeyWriteFailed writeFailed:
-                context.Error.WriteLine($"Pool {pool}: the new key could not be written ({writeFailed.Reason}).");
-                context.Error.WriteLine("The key was NOT rotated: the current key file is intact and the current key still works. Fix the cause (free space, the key folder's permissions) and try again.");
+                context.Error.ErrorLine($"Pool {pool}: the new key could not be written ({writeFailed.Reason}).");
+                context.Error.ErrorLine("The key was NOT rotated: the current key file is intact and the current key still works. Fix the cause (free space, the key folder's permissions) and try again.");
                 return ExitFailure;
             default:
                 return ExitFailure;
@@ -319,7 +319,7 @@ public static class AuthCommand
             .ToList();
         if (pools.Count == 0)
         {
-            context.Output.WriteLine("No pool folders yet.");
+            context.Output.InfoLine("No pool folders yet.");
             return ExitSuccess;
         }
 
@@ -328,10 +328,10 @@ public static class AuthCommand
         {
             var poolPath = VolumeFiles.PoolPath(root, pool);
             var status = DescribeKey(poolPath, now, context.Acl);
-            var legacy = File.Exists(Path.Combine(poolPath, VolumeFiles.LegacyPoolKeyFileName))
-                ? $"; old {VolumeFiles.LegacyPoolKeyFileName} in the pool folder is not used (delete it)"
-                : "";
-            context.Output.WriteLine($"{pool,-24} {status}; {keysFolder}{legacy}");
+            CliSpan[] legacy = File.Exists(Path.Combine(poolPath, VolumeFiles.LegacyPoolKeyFileName))
+                ? [CliSpan.Plain("; "), CliSpan.WarningText($"old {VolumeFiles.LegacyPoolKeyFileName} in the pool folder is not used (delete it)")]
+                : [];
+            context.Output.Line([CliSpan.Value(pool), CliSpan.Plain(new string(' ', Math.Max(0, 24 - pool.Length) + 1)), .. status, CliSpan.Plain("; "), keysFolder, .. legacy]);
         }
 
         return ExitSuccess;
@@ -342,7 +342,7 @@ public static class AuthCommand
     /// key, and every node of that cluster refused until its Secret is updated.
     /// </summary>
     private static void WriteUnreadableAdvice(TextWriter error) =>
-        error.WriteLine("Check the agent log, then repair the file or restore it from a backup. Don't delete it: the pool's nodes would be refused until a new key is created and the cluster's Secret updated.");
+        error.InfoLine("Check the agent log, then repair the file or restore it from a backup. Don't delete it: the pool's nodes would be refused until a new key is created and the cluster's Secret updated.");
 
     /// <summary>
     /// A pool's key for <c>auth list</c> and <c>pool list</c>: creation time, previous key's grace and the key file's ACL
@@ -350,38 +350,47 @@ public static class AuthCommand
     /// would do that (<see cref="PoolKeyStore.InUse"/> finds no evidence of use); otherwise only <c>auth init</c> creates
     /// it, e.g. after <c>pool remove --delete-key</c>, which leaves the key's <c>.lock</c>.
     /// </summary>
-    internal static string DescribeKey(string poolPath, DateTimeOffset now, IPoolKeyAclVerifier acl) => PoolKeyFiles.Read(poolPath).Value switch
+    internal static IReadOnlyList<CliSpan> DescribeKey(string poolPath, DateTimeOffset now, IPoolKeyAclVerifier acl) => PoolKeyFiles.Read(poolPath).Value switch
     {
-        PoolKeyFound { Key: var key } => $"key created {Format(key.AuthKeyCreatedUtc)}; "
-            + (key.PreviousInGrace(now) ? $"previous key in grace until {Format(key.PreviousAuthKeyExpiresUtc!.Value)}" : "no previous key in grace")
-            + "; " + DescribeAcl(PoolKeyFiles.PathFor(poolPath), acl),
+        PoolKeyFound { Key: var key } =>
+        [
+            CliSpan.Plain("key created "), CliSpan.Dim(Format(key.AuthKeyCreatedUtc)), CliSpan.Plain("; "),
+            .. key.PreviousInGrace(now)
+                ? (CliSpan[])[CliSpan.Plain("previous key in grace until "), CliSpan.Dim(Format(key.PreviousAuthKeyExpiresUtc!.Value))]
+                : [CliSpan.Plain("no previous key in grace")],
+            CliSpan.Plain("; "), DescribeAcl(PoolKeyFiles.PathFor(poolPath), acl),
+        ],
         PoolKeyMissing => PoolKeyStore.InUse(poolPath) is { } evidence
-            ? $"no key, and the agent won't create one ({evidence}: the pool is in use or has had a key): run 'HyperVolume.Agent.exe auth init{PoolArgument(PoolKeyFiles.PoolFolderOf(poolPath))}'"
-            : "no key yet (created on first use, or run 'auth init')",
-        PoolKeyUnreadable unreadable => $"UNREADABLE: {unreadable.Reason}",
-        PoolKeyBusy busy => $"busy: {busy.Reason}",
-        PoolKeyWriteFailed writeFailed => $"write failed: {writeFailed.Reason}",
-        _ => "unknown",
+            ?
+            [
+                CliSpan.WarningText($"no key, and the agent won't create one ({evidence}: the pool is in use or has had a key)"), CliSpan.Plain(": run '"),
+                CliSpan.Command($"HyperVolume.Agent.exe auth init{PoolArgument(PoolKeyFiles.PoolFolderOf(poolPath))}"), CliSpan.Plain("'"),
+            ]
+            : [CliSpan.Setting("no key yet"), CliSpan.Plain(" "), CliSpan.Dim("(created on first use, or run 'auth init')")],
+        PoolKeyUnreadable unreadable => [CliSpan.ErrorText($"UNREADABLE: {unreadable.Reason}")],
+        PoolKeyBusy busy => [CliSpan.WarningText($"busy: {busy.Reason}")],
+        PoolKeyWriteFailed writeFailed => [CliSpan.ErrorText($"write failed: {writeFailed.Reason}")],
+        _ => [CliSpan.Plain("unknown")],
     };
 
-    private static string DescribeAcl(string path, IPoolKeyAclVerifier acl) => acl.Verify(path).Value switch
+    private static CliSpan DescribeAcl(string path, IPoolKeyAclVerifier acl) => acl.Verify(path).Value switch
     {
-        PoolKeyAclRestricted => "ACL ok",
-        PoolKeyAclUnsafe @unsafe => $"ACL UNSAFE, key not trusted (requests refused): {string.Join(", ", @unsafe.Principals)}",
-        PoolKeyAclTooOpen open => $"ACL TOO OPEN: {string.Join(", ", open.Principals)}",
-        PoolKeyAclUnknown unknown => $"ACL unknown, key not trusted (requests refused): {unknown.Reason}",
-        _ => "ACL unknown",
+        PoolKeyAclRestricted => CliSpan.Success("ACL ok"),
+        PoolKeyAclUnsafe @unsafe => CliSpan.Untrusted($"ACL UNSAFE, key not trusted (requests refused): {string.Join(", ", @unsafe.Principals)}", CliStyle.ErrorText),
+        PoolKeyAclTooOpen open => CliSpan.Untrusted($"ACL TOO OPEN: {string.Join(", ", open.Principals)}", CliStyle.WarningText),
+        PoolKeyAclUnknown unknown => CliSpan.ErrorText($"ACL unknown, key not trusted (requests refused): {unknown.Reason}"),
+        _ => CliSpan.ErrorText("ACL unknown"),
     };
 
     /// <summary>The <c>_keys</c> folder's verdict for <c>auth list</c> (the same check as the agent's).</summary>
-    internal static string DescribeKeysFolderAcl(string keysFolder, IPoolKeyAclVerifier acl) =>
-        !Directory.Exists(keysFolder) ? "no key folder yet" : acl.VerifyKeysFolder(keysFolder).Value switch
+    internal static CliSpan DescribeKeysFolderAcl(string keysFolder, IPoolKeyAclVerifier acl) =>
+        !Directory.Exists(keysFolder) ? CliSpan.Setting("no key folder yet") : acl.VerifyKeysFolder(keysFolder).Value switch
         {
-            PoolKeyAclRestricted => "key folder ACL ok",
-            PoolKeyAclUnsafe @unsafe => $"KEY FOLDER ACL UNSAFE, keys not trusted (requests refused): {string.Join(", ", @unsafe.Principals)}",
-            PoolKeyAclTooOpen open => $"KEY FOLDER ACL TOO OPEN: {string.Join(", ", open.Principals)}",
-            PoolKeyAclUnknown unknown => $"key folder ACL unknown, keys not trusted (requests refused): {unknown.Reason}",
-            _ => "key folder ACL unknown",
+            PoolKeyAclRestricted => CliSpan.Success("key folder ACL ok"),
+            PoolKeyAclUnsafe @unsafe => CliSpan.Untrusted($"KEY FOLDER ACL UNSAFE, keys not trusted (requests refused): {string.Join(", ", @unsafe.Principals)}", CliStyle.ErrorText),
+            PoolKeyAclTooOpen open => CliSpan.Untrusted($"KEY FOLDER ACL TOO OPEN: {string.Join(", ", open.Principals)}", CliStyle.WarningText),
+            PoolKeyAclUnknown unknown => CliSpan.ErrorText($"key folder ACL unknown, keys not trusted (requests refused): {unknown.Reason}"),
+            _ => CliSpan.ErrorText("key folder ACL unknown"),
         };
 
     /// <summary>Why the agent wouldn't trust any key in <c>_keys</c> (owned by or writable for others, or its ACL can't be read), or null.</summary>
@@ -410,15 +419,15 @@ public static class AuthCommand
             case PoolKeyAclUnsafe @unsafe:
                 context.Log.Error("The key folder {KeysFolder} can be modified or is owned by {Principals}; the agent won't trust any key in it.",
                     keysFolder, string.Join(", ", @unsafe.Principals));
-                context.Error.WriteLine($"ERROR: {keysFolder} can be modified or is owned by {string.Join(", ", @unsafe.Principals)}; the agent refuses every pool's requests until it is fixed. {UntrustedKeysFolderAdvice(keysFolder)}");
+                context.Error.ErrorLine("ERROR:", $"{keysFolder} can be modified or is owned by {string.Join(", ", @unsafe.Principals)}; the agent refuses every pool's requests until it is fixed. {UntrustedKeysFolderAdvice(keysFolder)}");
                 break;
             case PoolKeyAclTooOpen open:
                 context.Log.Error("The key folder {KeysFolder} is accessible by {Principals}; only SYSTEM and Administrators should have access to it.",
                     keysFolder, string.Join(", ", open.Principals));
-                context.Error.WriteLine($"WARNING: {keysFolder} is accessible by {string.Join(", ", open.Principals)}. {UntrustedKeysFolderAdvice(keysFolder)}");
+                context.Error.WarningLine($"{keysFolder} is accessible by {string.Join(", ", open.Principals)}. {UntrustedKeysFolderAdvice(keysFolder)}");
                 break;
             case PoolKeyAclUnknown unknown:
-                context.Error.WriteLine($"Could not check the ACL of {keysFolder}: {unknown.Reason}. The agent refuses every pool's requests until it can. {UntrustedKeysFolderAdvice(keysFolder)}");
+                context.Error.ErrorLine($"Could not check the ACL of {keysFolder}: {unknown.Reason}. The agent refuses every pool's requests until it can. {UntrustedKeysFolderAdvice(keysFolder)}");
                 break;
         }
 
@@ -427,15 +436,15 @@ public static class AuthCommand
             case PoolKeyAclUnsafe @unsafe:
                 context.Log.Error("The key file {Path} of pool {Pool} can be changed, replaced, re-permissioned or is owned by {Principals}; the agent won't trust it.",
                     path, pool, string.Join(", ", @unsafe.Principals));
-                context.Error.WriteLine($"ERROR: {path} can be modified or is owned by {string.Join(", ", @unsafe.Principals)}; the agent refuses this pool's requests until it is fixed. {UntrustedKeyAdvice(pool)}");
+                context.Error.ErrorLine("ERROR:", $"{path} can be modified or is owned by {string.Join(", ", @unsafe.Principals)}; the agent refuses this pool's requests until it is fixed. {UntrustedKeyAdvice(pool)}");
                 break;
             case PoolKeyAclTooOpen open:
                 context.Log.Error("The key file {Path} of pool {Pool} is accessible by {Principals}; only SYSTEM and Administrators should be able to read, change or own it.",
                     path, pool, string.Join(", ", open.Principals));
-                context.Error.WriteLine($"WARNING: {path} is accessible by {string.Join(", ", open.Principals)}. {UntrustedKeyAdvice(pool)}");
+                context.Error.WarningLine($"{path} is accessible by {string.Join(", ", open.Principals)}. {UntrustedKeyAdvice(pool)}");
                 break;
             case PoolKeyAclUnknown unknown:
-                context.Error.WriteLine($"Could not check the ACL of {path}: {unknown.Reason}. The agent refuses this pool's requests until it can. {UntrustedKeyAdvice(pool)}");
+                context.Error.ErrorLine($"Could not check the ACL of {path}: {unknown.Reason}. The agent refuses this pool's requests until it can. {UntrustedKeyAdvice(pool)}");
                 break;
         }
     }
@@ -500,13 +509,17 @@ public static class AuthCommand
         output.WriteLine(replace
             ? "Update the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods). Never put the key on a command line:"
             : "Create the Secret in the pool's Kubernetes cluster (namespace of the HyperVolume CSI pods). Never put the key on a command line:");
-        output.WriteLine("  1. Save the key above to a file only you can read (paste it at the prompt; nothing is echoed):");
-        output.WriteLine("       bash:       (umask 077; read -rs -p 'authKey: ' k; printf %s \"$k\" > authKey; unset k)");
-        output.WriteLine("       PowerShell: $k = Read-Host 'authKey' -MaskInput; New-Item authKey -ItemType File -Force | Out-Null; icacls authKey /inheritance:r /grant:r \"${env:USERNAME}:F\" | Out-Null; Set-Content authKey $k -NoNewline; Remove-Variable k");
+        output.Line(CliSpan.Plain("  "), CliSpan.Heading("1."), CliSpan.Plain(" Save the key above to a file only you can read (paste it at the prompt; nothing is echoed):"));
+        output.Line(CliSpan.Plain("       "), CliSpan.Label("bash:"), CliSpan.Plain("       "), CliSpan.Command("(umask 077; read -rs -p 'authKey: ' k; printf %s \"$k\" > authKey; unset k)"));
+        output.Line(CliSpan.Plain("       "), CliSpan.Label("PowerShell:"), CliSpan.Plain(" "),
+            CliSpan.Command("$k = Read-Host 'authKey' -MaskInput; New-Item authKey -ItemType File -Force | Out-Null; icacls authKey /inheritance:r /grant:r \"${env:USERNAME}:F\" | Out-Null; Set-Content authKey $k -NoNewline; Remove-Variable k"));
         var create = $"kubectl create secret generic {RequestAuthoriser.SecretName} -n <namespace> --from-file=authKey=./authKey";
-        output.WriteLine($"  2. {(replace ? $"{create} --dry-run=client -o yaml | kubectl apply -f -" : create)}");
-        output.WriteLine("  3. Delete the file: rm authKey (PowerShell: Remove-Item authKey)");
+        output.Line(CliSpan.Plain("  "), CliSpan.Heading("2."), CliSpan.Plain(" "), CliSpan.Command(replace ? $"{create} --dry-run=client -o yaml | kubectl apply -f -" : create));
+        output.Line(CliSpan.Plain("  "), CliSpan.Heading("3."), CliSpan.Plain(" Delete the file: "), CliSpan.Command("rm authKey"), CliSpan.Plain(" (PowerShell: "), CliSpan.Command("Remove-Item authKey"), CliSpan.Plain(")"));
     }
+
+    /// <summary>Where the values of <c>show-key</c>'s <c>Pool:</c>, <c>Key:</c>, <c>Created:</c> lines start.</summary>
+    private const int KeyValuePad = 10;
 
     private static string PoolArgument(string pool) => pool == PoolNames.DefaultFolder ? "" : $" {PoolFlag} {pool}";
 
@@ -514,15 +527,15 @@ public static class AuthCommand
 
     private static void WriteUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage (--pool is optional; omit it for the default pool, never '--pool _default'):");
-        writer.WriteLine("  HyperVolume.Agent.exe auth init [--pool <name>]                 Create the pool folder and its key (in _keys) if missing.");
-        writer.WriteLine($"  HyperVolume.Agent.exe auth show-key [--pool <name>] [{ForceFlag}]   Print the pool's key and a kubectl example.");
-        writer.WriteLine($"                                                                  Refused if the agent wouldn't trust the key (its ACL), unless {ForceFlag}.");
-        writer.WriteLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}] [{ForceFlag}]");
-        writer.WriteLine("                                                                  New key; the old one is accepted for the grace period.");
-        writer.WriteLine($"                                                                  Refused while a previous key is still in grace, unless {ForceFlag}.");
-        writer.WriteLine($"                                                                  Refused with a grace period while the key file's ACL isn't");
-        writer.WriteLine($"                                                                  restricted: fix it, then use {GraceFlag} 0.");
-        writer.WriteLine("  HyperVolume.Agent.exe auth list                                 Pools, key creation, grace periods, ACL check (never keys).");
+        writer.UsageLine("Usage (--pool is optional; omit it for the default pool, never '--pool _default'):");
+        writer.UsageLine("  HyperVolume.Agent.exe auth init [--pool <name>]                 Create the pool folder and its key (in _keys) if missing.");
+        writer.UsageLine($"  HyperVolume.Agent.exe auth show-key [--pool <name>] [{ForceFlag}]   Print the pool's key and a kubectl example.");
+        writer.UsageLine($"                                                                  Refused if the agent wouldn't trust the key (its ACL), unless {ForceFlag}.");
+        writer.UsageLine($"  HyperVolume.Agent.exe auth rotate-key [--pool <name>] {ConfirmFlag} [{GraceFlag} {DefaultGraceMinutes}] [{ForceFlag}]");
+        writer.UsageLine("                                                                  New key; the old one is accepted for the grace period.");
+        writer.UsageLine($"                                                                  Refused while a previous key is still in grace, unless {ForceFlag}.");
+        writer.UsageLine($"                                                                  Refused with a grace period while the key file's ACL isn't");
+        writer.UsageLine($"                                                                  restricted: fix it, then use {GraceFlag} 0.");
+        writer.UsageLine("  HyperVolume.Agent.exe auth list                                 Pools, key creation, grace periods, ACL check (never keys).");
     }
 }

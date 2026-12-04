@@ -113,8 +113,8 @@ public static class ConfigureCommand
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
         {
             // A repeated key is caught in ParseExisting (InvalidDataException naming it); ArgumentException stays as a backstop.
-            error.WriteLine($"Cannot read '{settingsPath}': {ex.Message}");
-            error.WriteLine("The file was not changed. Fix or delete it, then run configure again.");
+            error.ErrorLine($"Cannot read '{settingsPath}': {ex.Message}");
+            error.InfoLine("The file was not changed. Fix or delete it, then run configure again.");
             return ExitFailure;
         }
 
@@ -125,7 +125,7 @@ public static class ConfigureCommand
             {
                 if (root[option.Section] is not null)
                 {
-                    error.WriteLine($"'{option.Section}' in '{settingsPath}' is not a JSON object. The file was not changed.");
+                    error.ErrorLine($"'{option.Section}' in '{settingsPath}' is not a JSON object. The file was not changed.");
                     return ExitFailure;
                 }
 
@@ -143,10 +143,10 @@ public static class ConfigureCommand
         var json = root.ToJsonString(WriteOptions);
         if (SettingsLoader.FromJson(settingsPath, Encoding.UTF8.GetBytes(json)) is { Value: SettingsInvalid invalid })
         {
-            error.WriteLine($"The resulting settings would be invalid; '{settingsPath}' was not changed:");
+            error.ErrorLine($"The resulting settings would be invalid; '{settingsPath}' was not changed:");
             foreach (var message in invalid.Errors)
             {
-                error.WriteLine($"  {message}");
+                error.Line(CliSpan.Plain("  "), CliSpan.ErrorText(message));
             }
 
             return ExitFailure;
@@ -159,22 +159,22 @@ public static class ConfigureCommand
             {
                 Directory.CreateDirectory(directory);
                 WriteAtomically(settingsPath, json + Environment.NewLine);
-                output.WriteLine(fileExists ? $"Updated {settingsPath}" : $"Created {settingsPath}");
+                output.SuccessLine(fileExists ? $"Updated {settingsPath}" : $"Created {settingsPath}");
             }
             else
             {
-                output.WriteLine($"No changes to {settingsPath}");
+                output.InfoLine($"No changes to {settingsPath}");
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            error.WriteLine($"Cannot write '{settingsPath}': {ex.Message}");
+            error.ErrorLine($"Cannot write '{settingsPath}': {ex.Message}");
             return ExitFailure;
         }
 
         if (secureSettingsDirectory && SettingsDirectorySecurity.TryRestrict(directory, settingsPath) is { } aclProblem)
         {
-            error.WriteLine($"Warning: could not restrict permissions on '{directory}': {aclProblem}");
+            error.Line(CliSpan.Warning("Warning:"), CliSpan.WarningText($" could not restrict permissions on '{directory}': {aclProblem}"));
         }
 
         var vhdRoot = root[AgentOptions.SectionName]?[nameof(AgentOptions.VhdRoot)]?.GetValue<string>();
@@ -185,16 +185,16 @@ public static class ConfigureCommand
                 case MarkerWritten written:
                     if (written.CreatedFolder)
                     {
-                        output.WriteLine($"Created VHDX root folder {vhdRoot}");
+                        output.SuccessLine($"Created VHDX root folder {vhdRoot}");
                     }
 
-                    output.WriteLine($"Wrote VHDX root marker {written.MarkerPath}");
+                    output.SuccessLine($"Wrote VHDX root marker {written.MarkerPath}");
                     break;
                 case MarkerAlreadyPresent:
                     break;
                 case MarkerNotWritten notWritten:
-                    error.WriteLine($"Warning: VHDX root marker not written. {notWritten.Reason}");
-                    error.WriteLine("The agent will report the VHDX root as unavailable until the marker exists.");
+                    error.Line(CliSpan.Warning("Warning:"), CliSpan.WarningText($" VHDX root marker not written. {notWritten.Reason}"));
+                    error.InfoLine("The agent will report the VHDX root as unavailable until the marker exists.");
                     break;
             }
         }
@@ -273,14 +273,14 @@ public static class ConfigureCommand
 
     private static int UsageError(TextWriter error, string message)
     {
-        error.WriteLine(message);
+        error.ErrorLine(message);
         WriteUsage(error);
         return ExitUsage;
     }
 
     private static void WriteUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: HyperVolume.Agent.exe configure [options]");
+        writer.UsageLine("Usage: HyperVolume.Agent.exe configure [options]");
         writer.WriteLine();
         writer.WriteLine($"Creates {SettingsPaths.DefaultSettingsFile} with defaults if it is missing,");
         writer.WriteLine("otherwise changes only the settings passed. Writes the VHDX root marker if the folder exists.");

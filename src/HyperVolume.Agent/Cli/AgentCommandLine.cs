@@ -90,26 +90,26 @@ public static class AgentCommandLine
     {
         ArgumentNullException.ThrowIfNull(writer);
         var service = AgentInfo.ServiceName;
-        writer.WriteLine($"HyperVolume Agent {AgentInfo.Version}");
+        writer.WriteLine(CliStyle.Heading, $"HyperVolume Agent {AgentInfo.Version}");
         writer.WriteLine();
         writer.WriteLine($"This program runs as the Windows service '{service}' ({AgentInfo.DisplayName}), installed by the MSI.");
         writer.WriteLine("The service starts automatically; you don't need to run it yourself.");
-        writer.WriteLine($"Check it with: Get-Service {service}");
+        writer.Line(CliSpan.Plain("Check it with: "), CliSpan.Command($"Get-Service {service}"));
         writer.WriteLine();
         writer.WriteLine("The commands below manage the agent and its storage; they work alongside the running service.");
         writer.WriteLine($"Most need an elevated (administrator) prompt; those marked{NoElevation} don't.");
         writer.WriteLine();
-        writer.WriteLine("Usage: HyperVolume.Agent.exe <command> [options]");
+        writer.Line(CliSpan.Heading("Usage:"), CliSpan.Plain(" "), CliSpan.Command("HyperVolume.Agent.exe <command> [options]"));
         writer.WriteLine();
 
-        writer.WriteLine("Setup");
+        writer.WriteLine(CliStyle.Heading, "Setup");
         Entry(writer, ConfigureCommand.Name, "Create or change this host's agent.json (VHDX root, port, polling, logging).");
         Entry(writer, $"{ConfigValidateCommand.Name} {ConfigValidateCommand.Validate}", $"Check an agent.json or cluster.json file with the agent's own rules.{NoElevation}");
         Entry(writer, $"{StorageCommand.Name} {StorageCommand.Show}", "Show the VHDX root's storage ID.");
         Entry(writer, $"{StorageCommand.Name} {StorageCommand.RegenerateId}", $"Give a copied VHDX root a new storage ID (needs {StorageCommand.ConfirmFlag}).");
         writer.WriteLine();
 
-        writer.WriteLine("Pools");
+        writer.WriteLine(CliStyle.Heading, "Pools");
         Entry(writer, $"{PoolCommand.Name} {PoolCommand.List}", "List pools with their limits, usage, VM patterns and key state.");
         Entry(
             writer,
@@ -118,37 +118,44 @@ public static class AgentCommandLine
         Entry(writer, $"{PoolCommand.Name} {PoolCommand.Resolve}", "Show which pool a VM would be assigned to.");
         writer.WriteLine();
 
-        writer.WriteLine("Keys");
+        writer.WriteLine(CliStyle.Heading, "Keys");
         Entry(writer, $"{AuthCommand.Name} {AuthCommand.Init}", "Create a pool's key if it is missing.");
         Entry(writer, $"{AuthCommand.Name} {AuthCommand.ShowKey}", $"Print a pool's key and how to put it in the {RequestAuthoriser.SecretName} Secret.");
         Entry(writer, $"{AuthCommand.Name} {AuthCommand.RotateKey}", $"Replace a pool's key (needs {AuthCommand.ConfirmFlag}), keeping the old one for a grace period.");
         Entry(writer, $"{AuthCommand.Name} {AuthCommand.List}", "List every pool's key state and key file permissions.");
         writer.WriteLine();
 
-        writer.WriteLine("Volumes");
+        writer.WriteLine(CliStyle.Heading, "Volumes");
         Entry(writer, $"{VolumeCommand.Name} {VolumeCommand.Show}", "Show a volume's size, lease, attachments and how to free it (read-only).");
         writer.WriteLine();
 
-        writer.WriteLine("Troubleshooting");
+        writer.WriteLine(CliStyle.Heading, "Troubleshooting");
         Entry(writer, RunVerb, "Run the agent in this console instead of as the service (for debugging).");
         Continue(writer, $"Stop the service first ('Stop-Service {service}'): only one agent can run on a host.");
         writer.WriteLine();
         Entry(writer, CommandLine.HelpForms[0], $"Show this summary.{NoElevation}");
         writer.WriteLine();
-        writer.WriteLine("For a command's options: HyperVolume.Agent.exe <command> --help");
+
+        writer.WriteLine(CliStyle.Heading, "Options");
+        Entry(writer, $"{GlobalOptions.NoColourFlag}, {GlobalOptions.NoColorFlag}", "Plain output, no colour (as when NO_COLOR is set). Before the command.");
+        writer.WriteLine();
+        writer.Line(CliSpan.Plain("For a command's options: "), CliSpan.Command("HyperVolume.Agent.exe <command> --help"));
     }
 
-    /// <summary>A command and its description; a command too long for the column gets the description on the next line.</summary>
+    /// <summary>
+    /// A command (styled as one) and its description (plain: dim is hard to read on the classic blue PowerShell console);
+    /// a command too long for the column gets the description on the next line.
+    /// </summary>
     private static void Entry(TextWriter writer, string command, string description)
     {
         var label = "  " + command;
         if (label.Length < DescriptionColumn - 1)
         {
-            writer.WriteLine(label.PadRight(DescriptionColumn) + description);
+            writer.Line(CliSpan.Plain("  "), CliSpan.Command(command), CliSpan.Plain(new string(' ', DescriptionColumn - label.Length) + description));
             return;
         }
 
-        writer.WriteLine(label);
+        writer.Line(CliSpan.Plain("  "), CliSpan.Command(command));
         Continue(writer, description);
     }
 

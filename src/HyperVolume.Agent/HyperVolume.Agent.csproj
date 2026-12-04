@@ -4,6 +4,8 @@
     <TargetFramework>net11.0-windows</TargetFramework>
     <OutputType>Exe</OutputType>
     <AssemblyName>HyperVolume.Agent</AssemblyName>
+    <!-- LibraryImport (Cli/ConsoleColourSupport: console modes): the generated marshalling code is unsafe. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <!-- The HyperVolume icon (docs/brand) on the exe: Explorer, Task Manager, the service's image. Windows builds only:

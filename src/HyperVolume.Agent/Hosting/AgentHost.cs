@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Principal;
 using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Checkpoints;
+using HyperVolume.Agent.Cli;
 using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Handlers;
@@ -26,15 +27,17 @@ public static class AgentHost
     /// reported through <see cref="LoggingSetup.CreateStartupLogger"/> (console when interactive + Event Log, never the
     /// log file, which the running agent holds). Exit 0 after a normal stop, 1 when it can't start or fails.
     /// </summary>
-    public static async Task<int> RunAsync()
+    /// <param name="noColour">The global <c>--no-color</c> was given: the console log is plain (as with <c>NO_COLOR</c> or a redirected stdout).</param>
+    public static async Task<int> RunAsync(bool noColour = false)
     {
         var interactive = !WindowsServiceHelpers.IsWindowsService();
+        var plain = ConsoleColourSupport.PlainLogConsole(noColour, Environment.GetEnvironmentVariable, Console.IsOutputRedirected);
 
         if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
         {
             // The agent needs admin for Hyper-V WMI and AF_HYPERV anyway; and the instance lock's DACL admits only
             // SYSTEM and Administrators, so an unelevated start couldn't tell a running agent from a blocked name.
-            using var refusal = LoggingSetup.CreateStartupLogger(interactive);
+            using var refusal = LoggingSetup.CreateStartupLogger(interactive, plain);
             refusal.Fatal(
                 "HyperVolume Agent cannot start: it must run elevated (as an Administrator). Start it from an elevated prompt, or start the service: 'Start-Service {ServiceName}'.",
                 AgentInfo.ServiceName);
@@ -49,7 +52,7 @@ public static class AgentHost
         catch (Exception ex)
         {
             // Unexpected (e.g. a Win32 error creating the mutex): never start unguarded, and say why in the Event Log.
-            using var failure = LoggingSetup.CreateStartupLogger(interactive);
+            using var failure = LoggingSetup.CreateStartupLogger(interactive, plain);
             failure.Fatal(ex, "HyperVolume Agent cannot start: the instance lock {LockName} could not be taken.", AgentInstanceLock.MutexName);
             return 1;
         }
@@ -59,11 +62,11 @@ public static class AgentHost
             case InstanceLockAcquired acquired:
                 using (acquired.Lock)
                 {
-                    return await RunWithLockAsync(interactive, acquired.WasAbandoned).ConfigureAwait(false);
+                    return await RunWithLockAsync(interactive, plain, acquired.WasAbandoned).ConfigureAwait(false);
                 }
 
             case InstanceLockHeld:
-                using (var refusal = LoggingSetup.CreateStartupLogger(interactive))
+                using (var refusal = LoggingSetup.CreateStartupLogger(interactive, plain))
                 {
                     refusal.Fatal(
                         "HyperVolume Agent cannot start: another agent instance is already running on this host (the {ServiceName} service, or a console started with 'run'). Stop it first, e.g. 'Stop-Service {ServiceName}'.",
@@ -74,7 +77,7 @@ public static class AgentHost
                 return 1;
 
             case InstanceLockUntrusted untrusted:
-                using (var refusal = LoggingSetup.CreateStartupLogger(interactive))
+                using (var refusal = LoggingSetup.CreateStartupLogger(interactive, plain))
                 {
                     refusal.Fatal("HyperVolume Agent cannot start: {Reason} Find and stop that program, then start the agent.", untrusted.Reason);
                 }
@@ -86,17 +89,17 @@ public static class AgentHost
         }
     }
 
-    private static async Task<int> RunWithLockAsync(bool interactive, bool lockWasAbandoned)
+    private static async Task<int> RunWithLockAsync(bool interactive, bool plain, bool lockWasAbandoned)
     {
         switch (SettingsLoader.Load(SettingsPaths.SettingsFile))
         {
             case SettingsLoaded loaded:
-                return await RunHostAsync(loaded, interactive, lockWasAbandoned).ConfigureAwait(false);
+                return await RunHostAsync(loaded, interactive, plain, lockWasAbandoned).ConfigureAwait(false);
 
             case SettingsInvalid invalid:
                 // The only reason the agent refuses to start: running on settings it cannot read would be guessing.
                 // The instance lock is held, so no other agent has the log file open.
-                using (var bootstrap = LoggingSetup.CreateLogger(new LoggingOptions(), interactive))
+                using (var bootstrap = LoggingSetup.CreateLogger(new LoggingOptions(), interactive, plain))
                 {
                     bootstrap.Fatal(
                         "HyperVolume Agent cannot start: settings file {SettingsPath} is invalid. {Errors} Fix the file or run 'HyperVolume.Agent.exe configure'.",
@@ -111,9 +114,9 @@ public static class AgentHost
         }
     }
 
-    private static async Task<int> RunHostAsync(SettingsLoaded loaded, bool interactive, bool lockWasAbandoned)
+    private static async Task<int> RunHostAsync(SettingsLoaded loaded, bool interactive, bool plain, bool lockWasAbandoned)
     {
-        await using var logger = LoggingSetup.CreateLogger(loaded.Settings.Logging, interactive);
+        await using var logger = LoggingSetup.CreateLogger(loaded.Settings.Logging, interactive, plain);
         try
         {
             if (lockWasAbandoned)

@@ -76,7 +76,7 @@ public static class VolumeCommand
 
         if (VolumeNames.Validate(name).Value is InvalidVolumeName invalid)
         {
-            error.WriteLine($"'{name}' is not a valid volume name: {invalid.Reason}.");
+            error.ErrorLine($"'{name}' is not a valid volume name: {invalid.Reason}.");
             return ExitUsage;
         }
 
@@ -87,7 +87,7 @@ public static class VolumeCommand
 
         if (!context.IsElevated())
         {
-            error.WriteLine("The volume commands must run elevated (as an Administrator).");
+            error.ErrorLine("The volume commands must run elevated (as an Administrator).");
             return ExitFailure;
         }
 
@@ -102,10 +102,10 @@ public static class VolumeCommand
         switch (VolumeFiles.Stat(diskPath).Value)
         {
             case VolumeFileNotFound:
-                error.WriteLine($"Volume {key} doesn't exist ('{diskPath}' not found).");
+                error.ErrorLine($"Volume {key} doesn't exist ('{diskPath}' not found).");
                 return ExitFailure;
             case VolumeFileStatFailed failed:
-                error.WriteLine($"Can't tell whether volume {key} exists: {failed.Reason}");
+                error.ErrorLine($"Can't tell whether volume {key} exists: {failed.Reason}");
                 return ExitFailure;
             default:
                 try
@@ -114,7 +114,7 @@ public static class VolumeCommand
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    error.WriteLine($"Can't read '{diskPath}': {ex.Message}");
+                    error.ErrorLine($"Can't read '{diskPath}': {ex.Message}");
                     return ExitFailure;
                 }
 
@@ -128,9 +128,9 @@ public static class VolumeCommand
 
         var virtualSize = (await hyperV.GetVirtualDiskSizeAsync(diskPath, cancellationToken).ConfigureAwait(false)).Value switch
         {
-            VirtualDiskSize size => $"{size.VirtualSizeBytes} bytes ({GiB(size.VirtualSizeBytes)})",
-            HyperVError e => $"(unreadable: {e.Message})",
-            _ => "(unknown)",
+            VirtualDiskSize size => CliSpan.Value($"{size.VirtualSizeBytes} bytes ({GiB(size.VirtualSizeBytes)})"),
+            HyperVError e => CliSpan.WarningText($"(unreadable: {e.Message})"),
+            _ => CliSpan.WarningText("(unknown)"),
         };
 
         var lease = LeaseStore.Inspect(VolumeFiles.LeasePath(root, key), key, leases.Ttl);
@@ -166,46 +166,53 @@ public static class VolumeCommand
             .ToList();
 
         var now = context.TimeProvider.GetUtcNow();
-        output.WriteLine($"Volume:        {key}");
-        output.WriteLine($"Path:          {diskPath}");
-        output.WriteLine($"Virtual size:  {virtualSize}");
-        output.WriteLine($"File size:     {fileSize} bytes ({GiB(fileSize)})");
-        output.WriteLine($"Lease:         {DescribeLease(lease, now)}");
+        output.KeyValue("Volume:", key.ToString(), pad: LabelPad);
+        output.KeyValue("Path:", diskPath, CliStyle.Path, LabelPad);
+        Field(output, "Virtual size:", virtualSize);
+        output.KeyValue("File size:", $"{fileSize} bytes ({GiB(fileSize)})", pad: LabelPad);
+        Field(output, "Lease:", DescribeLease(lease, now));
         if (lease.Value is LeaseContended)
         {
             failures++;
         }
 
+        var onHost = CliSpan.Label($"On {context.HostName}:");
         if (local is null)
         {
-            output.WriteLine($"On {context.HostName}:  can't list the VMs on this host: {listingProblem}");
+            output.Line(onHost, CliSpan.Plain("  "), CliSpan.ErrorText($"can't list the VMs on this host: {listingProblem}"));
         }
         else if (local.Count == 0)
         {
-            output.WriteLine($"On {context.HostName}:  not attached to any VM on this host");
+            output.Line(onHost, CliSpan.Plain("  not attached to any VM on this host"));
         }
         else
         {
             foreach (var attachment in local)
             {
-                output.WriteLine($"On {context.HostName}:  attached to VM {attachment.Vm.Name} ({attachment.Vm.Id}, {attachment.Vm.State}) at SCSI {attachment.Disk.ControllerNumber}:{attachment.Disk.ControllerLocation}"
-                    + (attachment.ThroughChain ? $" through a checkpoint chain: {string.Join(" -> ", attachment.Chain!)}" : ""));
+                // A VM that isn't off holds the disk: that's what stops the volume being freed.
+                var style = attachment.ThroughChain || !attachment.Vm.IsOff ? CliStyle.WarningText : (CliStyle?)null;
+                output.Line(
+                [
+                    onHost, CliSpan.Plain("  "), new CliSpan(style, "attached to VM "), CliSpan.Untrusted(attachment.Vm.Name, style ?? CliStyle.Value),
+                    new CliSpan(style, $" ({attachment.Vm.Id}, {attachment.Vm.State}) at SCSI {attachment.Disk.ControllerNumber}:{attachment.Disk.ControllerLocation}"),
+                    .. attachment.ThroughChain ? (CliSpan[])[CliSpan.Untrusted($" through a checkpoint chain: {string.Join(" -> ", attachment.Chain!)}", CliStyle.WarningText)] : [],
+                ]);
             }
         }
 
-        output.WriteLine(children.Count == 0 && local?.Any(a => a.ThroughChain) != true
-            ? "Checkpoints:   not in a checkpoint chain"
-            : $"Checkpoints:   IN A CHECKPOINT CHAIN ({children.Count} checkpoint file(s) beside it{(children.Count > 0 ? ": " + string.Join(", ", children.Select(Path.GetFileName)) : "")})");
+        Field(output, "Checkpoints:", children.Count == 0 && local?.Any(a => a.ThroughChain) != true
+            ? CliSpan.Plain("not in a checkpoint chain")
+            : CliSpan.WarningText($"IN A CHECKPOINT CHAIN ({children.Count} checkpoint file(s) beside it{(children.Count > 0 ? ": " + string.Join(", ", children.Select(Path.GetFileName)) : "")})"));
         if (settingsNote is not null)
         {
-            output.WriteLine($"Settings:      {settingsNote}");
+            Field(output, "Settings:", CliSpan.WarningText(settingsNote));
         }
 
         output.WriteLine();
-        output.WriteLine("Suggested fix:");
+        output.WriteLine(CliStyle.Heading, "Suggested fix:");
         foreach (var line in Advise(new VolumeFindings(context.HostName, now, lease, local, children, reconciler.IntervalSeconds)))
         {
-            output.WriteLine($"  {line}");
+            output.Line([CliSpan.Plain("  "), .. line]);
         }
 
         return failures == 0 ? ExitSuccess : ExitFailure;
@@ -214,33 +221,42 @@ public static class VolumeCommand
     /// <summary>
     /// What to do about the volume, from what <c>volume show</c> found: the checkpoint chain first (it needs a human),
     /// then a VM on this host that has it, then a live lease from another host (or this one), then a corrupt lease.
+    /// One entry per line, as spans: the commands to run styled as commands, VM and host names as values.
     /// </summary>
-    public static IReadOnlyList<string> Advise(VolumeFindings findings)
+    public static IReadOnlyList<IReadOnlyList<CliSpan>> Advise(VolumeFindings findings)
     {
         ArgumentNullException.ThrowIfNull(findings);
-        var lines = new List<string>();
+        var lines = new List<IReadOnlyList<CliSpan>>();
         var interval = findings.ReconcileIntervalSeconds;
         var local = findings.LocalAttachments ?? [];
 
         foreach (var chained in local.Where(a => a.ThroughChain))
         {
-            lines.Add($"VM {chained.Vm.Name} on host {findings.HostName} has the volume through a checkpoint chain: merge or delete its checkpoints "
-                + $"(Get-VMSnapshot -VMName '{chained.Vm.Name}'; Remove-VMSnapshot -VMName '{chained.Vm.Name}' -Name <name>). Never remove or delete the .avhdx by hand: that loses data.");
+            lines.Add(
+            [
+                CliSpan.Plain("VM "), CliSpan.Untrusted(chained.Vm.Name, CliStyle.Value), CliSpan.Plain($" on host {findings.HostName} has the volume through a checkpoint chain: merge or delete its checkpoints ("),
+                CliSpan.Untrusted($"Get-VMSnapshot -VMName '{chained.Vm.Name}'", CliStyle.Command), CliSpan.Plain("; "),
+                CliSpan.Untrusted($"Remove-VMSnapshot -VMName '{chained.Vm.Name}' -Name <name>", CliStyle.Command), CliSpan.Plain("). "),
+                CliSpan.WarningText("Never remove or delete the .avhdx by hand: that loses data."),
+            ]);
         }
 
         if (findings.CheckpointChildren.Count > 0 && !local.Any(a => a.ThroughChain))
         {
-            lines.Add("Checkpoint files descend from the volume, but no VM on this host has them: find the VM (another host, or a stopped backup) and merge or delete its checkpoints; "
-                + "an orphaned .avhdx is merged by hand with Merge-VHD once nothing has either file open.");
+            lines.Add([CliSpan.Plain("Checkpoint files descend from the volume, but no VM on this host has them: find the VM (another host, or a stopped backup) and merge or delete its checkpoints; "
+                + "an orphaned .avhdx is merged by hand with Merge-VHD once nothing has either file open.")]);
         }
 
         foreach (var direct in local.Where(a => !a.ThroughChain))
         {
             lines.Add(direct.Vm.IsOff
-                ? $"VM {direct.Vm.Name} on host {findings.HostName} is off: the agent detaches the disk within {interval} s."
-                : $"Power off VM {direct.Vm.Name} on host {findings.HostName}, or detach on host {findings.HostName} with "
-                    + $"Remove-VMHardDiskDrive -VMName '{direct.Vm.Name}' -ControllerType SCSI -ControllerNumber {direct.Disk.ControllerNumber} -ControllerLocation {direct.Disk.ControllerLocation}; "
-                    + $"the lease is released within {interval} s.");
+                ? [CliSpan.Plain("VM "), CliSpan.Untrusted(direct.Vm.Name, CliStyle.Value), CliSpan.Plain($" on host {findings.HostName} is off: the agent detaches the disk within {interval} s.")]
+                :
+                [
+                    CliSpan.Plain("Power off VM "), CliSpan.Untrusted(direct.Vm.Name, CliStyle.Value), CliSpan.Plain($" on host {findings.HostName}, or detach on host {findings.HostName} with "),
+                    CliSpan.Untrusted($"Remove-VMHardDiskDrive -VMName '{direct.Vm.Name}' -ControllerType SCSI -ControllerNumber {direct.Disk.ControllerNumber} -ControllerLocation {direct.Disk.ControllerLocation}", CliStyle.Command),
+                    CliSpan.Plain($"; the lease is released within {interval} s."),
+                ]);
         }
 
         if (local.Count > 0)
@@ -255,28 +271,41 @@ public static class VolumeCommand
                 if (string.Equals(lease.HostName, findings.HostName, StringComparison.OrdinalIgnoreCase))
                 {
                     lines.Add(findings.LocalAttachments is null
-                        ? $"The lease is held by VM {lease.OwnerVmName} on this host; check that VM (Get-VMHardDiskDrive -VMName '{lease.OwnerVmName}'). The lease expires at {expires} unless renewed."
-                        : $"VM {lease.OwnerVmName} on this host no longer has the disk: the agent releases the lease within {interval} s (it expires at {expires} at the latest); wait.");
+                        ?
+                        [
+                            CliSpan.Plain("The lease is held by VM "), CliSpan.Untrusted(lease.OwnerVmName, CliStyle.Value), CliSpan.Plain(" on this host; check that VM ("),
+                            CliSpan.Untrusted($"Get-VMHardDiskDrive -VMName '{lease.OwnerVmName}'", CliStyle.Command), CliSpan.Plain($"). The lease expires at {expires} unless renewed."),
+                        ]
+                        :
+                        [
+                            CliSpan.Plain("VM "), CliSpan.Untrusted(lease.OwnerVmName, CliStyle.Value),
+                            CliSpan.Plain($" on this host no longer has the disk: the agent releases the lease within {interval} s (it expires at {expires} at the latest); wait."),
+                        ]);
                 }
                 else
                 {
-                    lines.Add($"Power off VM {lease.OwnerVmName} on host {lease.HostName}, or detach on host {lease.HostName} with Remove-VMHardDiskDrive; the lease is released within {interval} s.");
-                    lines.Add($"If host {lease.HostName} or its agent is down, the lease expires at {expires}; wait.");
+                    var host = CliSpan.Untrusted(lease.HostName, CliStyle.Value);
+                    lines.Add(
+                    [
+                        CliSpan.Plain("Power off VM "), CliSpan.Untrusted(lease.OwnerVmName, CliStyle.Value), CliSpan.Plain(" on host "), host, CliSpan.Plain(", or detach on host "), host,
+                        CliSpan.Plain(" with "), CliSpan.Command("Remove-VMHardDiskDrive"), CliSpan.Plain($"; the lease is released within {interval} s."),
+                    ]);
+                    lines.Add([CliSpan.Plain("If host "), host, CliSpan.Plain($" or its agent is down, the lease expires at {expires}; wait.")]);
                 }
 
                 break;
             case LeaseCorrupt corrupt when !corrupt.IsExpired(findings.Now):
-                lines.Add($"The lease file is unreadable and counts as held until {Utc(corrupt.HeldUntilUtc)}; wait (an agent then replaces it). Don't delete it by hand while a VM may have the disk.");
+                lines.Add([CliSpan.Plain($"The lease file is unreadable and counts as held until {Utc(corrupt.HeldUntilUtc)}; wait (an agent then replaces it). Don't delete it by hand while a VM may have the disk.")]);
                 break;
             case LeaseContended:
-                lines.Add("The lease file is locked right now (an agent is writing it); run the command again.");
+                lines.Add([CliSpan.Plain("The lease file is locked right now (an agent is writing it); run the command again.")]);
                 break;
             default:
                 if (findings.CheckpointChildren.Count == 0)
                 {
                     lines.Add(findings.LocalAttachments is null
-                        ? "No live lease. The VMs on this host couldn't be listed, so check them by hand (Get-VMHardDiskDrive)."
-                        : "Nothing holds the volume: no live lease, and no VM on this host has it attached.");
+                        ? [CliSpan.Plain("No live lease. The VMs on this host couldn't be listed, so check them by hand ("), CliSpan.Command("Get-VMHardDiskDrive"), CliSpan.Plain(").")]
+                        : [CliSpan.Plain("Nothing holds the volume: no live lease, and no VM on this host has it attached.")]);
                 }
 
                 break;
@@ -285,16 +314,30 @@ public static class VolumeCommand
         return lines;
     }
 
-    private static string DescribeLease(LeaseReadResult lease, DateTimeOffset now) => lease.Value switch
+    /// <summary>The lease: a live one's holder and expiry as values, an expired one dim, a corrupt or locked one as a warning, none as an unset state.</summary>
+    private static IReadOnlyList<CliSpan> DescribeLease(LeaseReadResult lease, DateTimeOffset now) => lease.Value switch
     {
-        LeaseFound { Lease: var l } => $"VM {l.OwnerVmName} ({l.OwnerVmId}) on host {l.HostName}, "
-            + (l.IsExpired(now) ? $"EXPIRED at {Utc(l.ExpiresUtc)} (no longer holds the volume)" : $"live, expires {Utc(l.ExpiresUtc)} unless renewed")
-            + $" (renewed {Utc(l.RenewedUtc)}, generation {l.Generation})",
-        LeaseCorrupt corrupt => $"UNREADABLE ({corrupt.Reason}); counts as held until {Utc(corrupt.HeldUntilUtc)}"
-            + (corrupt.IsExpired(now) ? " (passed: an agent may replace it)" : ""),
-        LeaseContended contended => $"can't be read right now: {contended.Reason}",
-        _ => "none",
+        LeaseFound { Lease: var l } =>
+        [
+            CliSpan.Plain("VM "), CliSpan.Untrusted(l.OwnerVmName, CliStyle.Value), CliSpan.Plain($" ({l.OwnerVmId}) on host "), CliSpan.Untrusted(l.HostName, CliStyle.Value), CliSpan.Plain(", "),
+            l.IsExpired(now) ? CliSpan.Dim($"EXPIRED at {Utc(l.ExpiresUtc)} (no longer holds the volume)") : CliSpan.Value($"live, expires {Utc(l.ExpiresUtc)} unless renewed"),
+            CliSpan.Plain(" "), CliSpan.Dim($"(renewed {Utc(l.RenewedUtc)}, generation {l.Generation})"),
+        ],
+        LeaseCorrupt corrupt =>
+        [
+            CliSpan.WarningText($"UNREADABLE ({corrupt.Reason}); counts as held until {Utc(corrupt.HeldUntilUtc)}"
+                + (corrupt.IsExpired(now) ? " (passed: an agent may replace it)" : "")),
+        ],
+        LeaseContended contended => [CliSpan.WarningText($"can't be read right now: {contended.Reason}")],
+        _ => [CliSpan.Setting("none")],
     };
+
+    /// <summary>Where the values of <c>volume show</c>'s <c>Label:</c> lines start.</summary>
+    private const int LabelPad = 15;
+
+    /// <summary>A <c>volume show</c> line: <paramref name="label"/> (dim) padded to <see cref="LabelPad"/>, then the value spans.</summary>
+    private static void Field(TextWriter output, string label, params IReadOnlyList<CliSpan> value) =>
+        output.Line([CliSpan.Label(label), CliSpan.Plain(new string(' ', Math.Max(1, LabelPad - label.Length))), .. value]);
 
     /// <summary>TTL and reconcile interval from the shared cluster.json; the defaults (with a note) when it can't be read.</summary>
     private static (LeasesOptions Leases, ReconcilerOptions Reconciler, string? Note) ClusterTimings(string root)
@@ -343,9 +386,9 @@ public static class VolumeCommand
 
     private static void WriteUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage:");
-        writer.WriteLine($"  HyperVolume.Agent.exe volume show [{PoolFlag} <pool>] {NameFlag} <volume>");
-        writer.WriteLine("      Read-only: the volume's size, lease, attachment to VMs on this host, checkpoint chain and what to do to free it.");
-        writer.WriteLine($"      Omit {PoolFlag} for the default pool.");
+        writer.UsageLine("Usage:");
+        writer.UsageLine($"  HyperVolume.Agent.exe volume show [{PoolFlag} <pool>] {NameFlag} <volume>");
+        writer.UsageLine("      Read-only: the volume's size, lease, attachment to VMs on this host, checkpoint chain and what to do to free it.");
+        writer.UsageLine($"      Omit {PoolFlag} for the default pool.");
     }
 }

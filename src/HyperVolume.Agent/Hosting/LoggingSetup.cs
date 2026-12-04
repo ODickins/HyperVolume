@@ -5,6 +5,7 @@ using Serilog;
 using Serilog.Core;
 using Serilog.Events;
 using Serilog.Filters;
+using Serilog.Sinks.SystemConsole.Themes;
 
 namespace HyperVolume.Agent.Hosting;
 
@@ -19,7 +20,8 @@ public static class LoggingSetup
     /// Rolling file log (by interval and by size, capped file count), console when interactive, and the
     /// Windows Event Log for start/stop (<see cref="AgentLifecycle"/>) and Fatal events only.
     /// </summary>
-    public static Logger CreateLogger(LoggingOptions options, bool writeToConsole)
+    /// <param name="plainConsole">The console sink without colours (<c>NO_COLOR</c>, <c>--no-color</c>, stdout redirected).</param>
+    public static Logger CreateLogger(LoggingOptions options, bool writeToConsole, bool plainConsole)
     {
         var configuration = CoreConfiguration(options)
             .WriteTo.File(
@@ -30,7 +32,7 @@ public static class LoggingSetup
                 rollOnFileSizeLimit: true,
                 retainedFileCountLimit: options.RetainedFileCount);
 
-        var eventLogProblem = AddConsoleAndEventLog(configuration, writeToConsole);
+        var eventLogProblem = AddConsoleAndEventLog(configuration, writeToConsole, plainConsole);
         var logger = configuration.CreateLogger();
         if (eventLogProblem is not null)
         {
@@ -46,19 +48,30 @@ public static class LoggingSetup
     /// instance lock): console when interactive, and the Windows Event Log for Fatal. No file sink: the running agent
     /// holds <c>agent-YYYYMMDD.log</c> open, so a file sink here would roll to a stray <c>agent-YYYYMMDD_001.log</c>.
     /// </summary>
-    public static Logger CreateStartupLogger(bool writeToConsole)
+    /// <param name="plainConsole">The console sink without colours (as for <see cref="CreateLogger"/>).</param>
+    public static Logger CreateStartupLogger(bool writeToConsole, bool plainConsole)
     {
         var configuration = CoreConfiguration(new LoggingOptions());
-        AddConsoleAndEventLog(configuration, writeToConsole);
+        AddConsoleAndEventLog(configuration, writeToConsole, plainConsole);
         return configuration.CreateLogger();
     }
 
-    /// <summary>Console (when asked) and the Event Log sink for start/stop and Fatal. Returns null or why the Event Log is unavailable.</summary>
-    private static string? AddConsoleAndEventLog(LoggerConfiguration configuration, bool writeToConsole)
+    /// <summary>
+    /// Console (when asked; Serilog's own colours by level, or none when <paramref name="plainConsole"/>) and the Event
+    /// Log sink for start/stop and Fatal. Returns null or why the Event Log is unavailable.
+    /// </summary>
+    private static string? AddConsoleAndEventLog(LoggerConfiguration configuration, bool writeToConsole, bool plainConsole)
     {
         if (writeToConsole)
         {
-            configuration.WriteTo.Console(outputTemplate: ConsoleTemplate);
+            if (plainConsole)
+            {
+                configuration.WriteTo.Console(outputTemplate: ConsoleTemplate, theme: ConsoleTheme.None);
+            }
+            else
+            {
+                configuration.WriteTo.Console(outputTemplate: ConsoleTemplate);
+            }
         }
 
         var eventLogProblem = TryEnsureEventLogSource();

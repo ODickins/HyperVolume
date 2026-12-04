@@ -124,13 +124,15 @@ public static class PoolCommand
         bool? Enable = null);
 
     /// <summary>
-    /// What an edit did to the document. <see cref="AfterSave"/> runs only once the new file is written (still under the
-    /// locks): work that must not happen if the save fails, such as deleting a removed pool's key. It returns the exit code.
+    /// What an edit did to the document: <see cref="Summary"/> styled for the console, its text (<see cref="CliSpan.TextOf"/>)
+    /// for the audit log, so the two can't drift and the audit file never holds SGR codes. <see cref="AfterSave"/> runs
+    /// only once the new file is written (still under the locks): work that must not happen if the save fails, such as
+    /// deleting a removed pool's key. It returns the exit code.
     /// </summary>
-    private sealed record Edited(string Summary, Func<int>? AfterSave = null);
+    private sealed record Edited(IReadOnlyList<CliSpan> Summary, Func<int>? AfterSave = null);
 
     /// <summary>Nothing to write; <see cref="After"/> (if any) still runs, under the locks, and gives the exit code.</summary>
-    private sealed record Unchanged(string Message, Func<int>? After = null);
+    private sealed record Unchanged(IReadOnlyList<CliSpan> Message, Func<int>? After = null);
 
     private sealed record Refused(int ExitCode);
 
@@ -153,7 +155,7 @@ public static class PoolCommand
         {
             if (problem is not null)
             {
-                error.WriteLine(problem);
+                error.ErrorLine(problem);
             }
 
             WriteUsage(error);
@@ -172,7 +174,7 @@ public static class PoolCommand
 
         if (!context.IsElevated())
         {
-            error.WriteLine("The pool commands must run elevated (as an Administrator).");
+            error.ErrorLine("The pool commands must run elevated (as an Administrator).");
             return ExitFailure;
         }
 
@@ -211,10 +213,10 @@ public static class PoolCommand
                 configLock = held.Handle;
                 break;
             case ClusterConfigLockBusy busy:
-                error.WriteLine($"cluster.json is busy: {busy.Reason}");
+                error.ErrorLine($"cluster.json is busy: {busy.Reason}");
                 return ExitFailure;
             case ClusterConfigLockFailed failed:
-                error.WriteLine($"Failed: the cluster.json edit lock can't be taken: {failed.Reason}");
+                error.ErrorLine("Failed:", $"the cluster.json edit lock can't be taken: {failed.Reason}");
                 return ExitFailure;
             default:
                 return ExitFailure;
@@ -228,7 +230,7 @@ public static class PoolCommand
                 document = editable;
                 break;
             case ClusterConfigNotEditable notEditable:
-                error.WriteLine($"Refused: {notEditable.Reason}");
+                error.ErrorLine("Refused:", notEditable.Reason);
                 return ExitFailure;
             default:
                 return ExitFailure;
@@ -240,7 +242,7 @@ public static class PoolCommand
             switch ((await edit(document, holds).ConfigureAwait(false)).Value)
             {
                 case Unchanged unchanged:
-                    output.WriteLine(unchanged.Message);
+                    output.Line([.. unchanged.Message]);
                     return unchanged.After?.Invoke() ?? ExitSuccess;
                 case Refused refused:
                     return refused.ExitCode;
@@ -249,20 +251,20 @@ public static class PoolCommand
                     {
                         case ClusterConfigSaved:
                             context.Log.Information("Pool command '{Verb}' changed {Path} on {Host} (user {User}): {Change}",
-                                options.Verb, document.Path, context.HostName, context.User, edited.Summary);
-                            output.WriteLine($"{edited.Summary}");
+                                options.Verb, document.Path, context.HostName, context.User, CliSpan.TextOf(edited.Summary));
+                            output.Line([.. edited.Summary]);
                             output.WriteLine($"Saved {document.Path}. Creates and resizes use the new limits at once; every agent applies the rest within Agent:ClusterConfigPollSeconds.");
                             return edited.AfterSave?.Invoke() ?? ExitSuccess;
                         case ClusterConfigSaveRefused invalid:
-                            error.WriteLine("Refused: the change would make cluster.json invalid; nothing was written:");
+                            error.ErrorLine("Refused:", "the change would make cluster.json invalid; nothing was written:");
                             foreach (var message in invalid.Errors)
                             {
-                                error.WriteLine($"  {message}");
+                                error.Line(CliSpan.Plain("  "), CliSpan.ErrorText(message));
                             }
 
                             return ExitFailure;
                         case ClusterConfigSaveFailed failed:
-                            error.WriteLine($"Failed: {failed.Reason}");
+                            error.ErrorLine("Failed:", failed.Reason);
                             return ExitFailure;
                     }
 
@@ -290,7 +292,7 @@ public static class PoolCommand
 
         if (FindOverride(overrides, pool) is not null)
         {
-            error.WriteLine($"Refused: pool '{pool}' is already configured. Change it with 'pool {Set} {pool} …' or 'pool {AddPattern} {pool} <pattern>'.");
+            error.ErrorLine("Refused:", $"pool '{pool}' is already configured. Change it with 'pool {Set} {pool} …' or 'pool {AddPattern} {pool} <pattern>'.");
             return new Refused(ExitFailure);
         }
 
@@ -340,10 +342,15 @@ public static class PoolCommand
         overrides.Add(entry);
         if (patterns.Count == 0)
         {
-            context.Output.WriteLine($"Note: pool '{pool}' has no VM name patterns: VMs join it only with the Notes tag '{PoolTags.Key}{pool}' (add patterns with 'pool {AddPattern}').");
+            context.Output.InfoLine($"Note: pool '{pool}' has no VM name patterns: VMs join it only with the Notes tag '{PoolTags.Key}{pool}' (add patterns with 'pool {AddPattern}').");
         }
 
-        return new Edited($"Added pool '{pool}' ({DescribeLimits(after)}{(patterns.Count > 0 ? $"; patterns {string.Join(", ", patterns)}" : "")}).");
+        return new Edited(
+        [
+            CliSpan.Success("Added pool"), CliSpan.Plain(" '"), CliSpan.Value(pool), CliSpan.Plain("' ("), .. LimitSpans(after),
+            .. patterns.Count > 0 ? (CliSpan[])[CliSpan.Plain("; patterns "), CliSpan.Value(string.Join(", ", patterns))] : [],
+            CliSpan.Plain(")."),
+        ]);
     }
 
     private static async Task<EditOutcome> RemovePoolAsync(string root, ClusterConfigEditable document, string pool, bool deleteKey, PoolCommandContext context, List<IDisposable> holds, CancellationToken cancellationToken)
@@ -364,10 +371,10 @@ public static class PoolCommand
                 }
 
                 await WarnAboutTaggedVmsAsync(pool, context, cancellationToken).ConfigureAwait(false);
-                return new Unchanged($"Pool '{pool}' isn't in Pools:Overrides (already removed); deleting its key file.", () => DeleteKey(poolPath, pool, keyPath, context));
+                return new Unchanged([CliSpan.Info($"Pool '{pool}' isn't in Pools:Overrides (already removed); deleting its key file.")], () => DeleteKey(poolPath, pool, keyPath, context));
             }
 
-            error.WriteLine($"Refused: '{pool}' is not a configured pool (it isn't in Pools:Overrides), so there is nothing to remove.");
+            error.ErrorLine("Refused:", $"'{pool}' is not a configured pool (it isn't in Pools:Overrides), so there is nothing to remove.");
             return new Refused(ExitFailure);
         }
 
@@ -377,7 +384,7 @@ public static class PoolCommand
         }
 
         overrides.RemoveAt(index);
-        var summary = $"Removed pool '{pool}' from Pools:Overrides.";
+        var summary = new List<CliSpan> { CliSpan.Success("Removed pool"), CliSpan.Plain(" '"), CliSpan.Value(pool), CliSpan.Plain("' from Pools:Overrides.") };
         Func<int>? afterSave = null;
         if (deleteKey)
         {
@@ -388,16 +395,16 @@ public static class PoolCommand
         }
         else if (File.Exists(keyPath))
         {
-            summary += $" Its folder and key file stay (delete the key with {DeleteKeyFlag}).";
+            summary.Add(CliSpan.Info($" Its folder and key file stay (delete the key with {DeleteKeyFlag})."));
         }
 
         if (document.Settings.Pools.AllowImplicit)
         {
-            context.Output.WriteLine($"Note: Pools:AllowImplicit is true, so a VM tagged '{PoolTags.Key}{pool}' still joins '{pool}' as an implicit pool (no limits).");
+            context.Output.InfoLine($"Note: Pools:AllowImplicit is true, so a VM tagged '{PoolTags.Key}{pool}' still joins '{pool}' as an implicit pool (no limits).");
         }
         else
         {
-            context.Output.WriteLine($"Note: a VM tagged '{PoolTags.Key}{pool}' is now refused (Pools:AllowImplicit is false); VMs matched only by its patterns fall through to later pools or the default pool.");
+            context.Output.InfoLine($"Note: a VM tagged '{PoolTags.Key}{pool}' is now refused (Pools:AllowImplicit is false); VMs matched only by its patterns fall through to later pools or the default pool.");
         }
 
         return new Edited(summary, afterSave);
@@ -431,9 +438,14 @@ public static class PoolCommand
             .ToList();
         if (tagged.Count > 0)
         {
-            context.Error.WriteLine($"WARNING: VM(s) on this host carry the tag '{PoolTags.Key}{pool}': {string.Join(", ", tagged)}. "
-                + $"While Pools:AllowImplicit is true they keep using '{pool}' as an implicit pool, and without its key they are refused until 'auth init --pool {pool}' and their cluster's Secret is updated. "
-                + "Retag them first if they belong elsewhere. (VMs on other hosts aren't checked.)");
+            context.Error.Line(
+                CliSpan.Warning("WARNING:"),
+                CliSpan.Plain(" "),
+                CliSpan.WarningText($"VM(s) on this host carry the tag '{PoolTags.Key}{pool}': "),
+                CliSpan.Untrusted(string.Join(", ", tagged), CliStyle.WarningText),
+                CliSpan.WarningText(". "
+                    + $"While Pools:AllowImplicit is true they keep using '{pool}' as an implicit pool, and without its key they are refused until 'auth init --pool {pool}' and their cluster's Secret is updated. "
+                    + "Retag them first if they belong elsewhere. (VMs on other hosts aren't checked.)"));
         }
     }
 
@@ -451,11 +463,11 @@ public static class PoolCommand
         switch (PoolCapacity.CountVolumes(poolPath))
         {
             case null:
-                context.Error.WriteLine($"Refused: the volumes in '{poolPath}' can't be counted right now; retry.");
+                context.Error.ErrorLine("Refused:", $"the volumes in '{poolPath}' can't be counted right now; retry.");
                 return false;
             case > 0 and var count:
-                context.Error.WriteLine($"Refused: pool '{pool}' still holds {count} volume(s) in '{poolPath}'.");
-                context.Error.WriteLine("Delete their PVCs (or move the workloads) first; a pool is removed only when it's empty. Its folder is never deleted by this command.");
+                context.Error.ErrorLine("Refused:", $"pool '{pool}' still holds {count} volume(s) in '{poolPath}'.");
+                context.Error.InfoLine("Delete their PVCs (or move the workloads) first; a pool is removed only when it's empty. Its folder is never deleted by this command.");
                 return false;
             default:
                 return true;
@@ -472,28 +484,40 @@ public static class PoolCommand
         {
             case PoolKeyDeleted { Existed: true } deleted:
                 context.Log.Warning("Deleted the key file of pool {Pool} ('pool remove --delete-key' on {Host}, user {User})", pool, context.HostName, context.User);
-                context.Output.WriteLine($"Deleted its key file '{keyPath}'{(deleted.TempsRemoved > 0 ? $" and {deleted.TempsRemoved} leftover temp file(s)" : "")}. If the pool is used again, run 'auth init{(pool == PoolNames.DefaultFolder ? "" : $" --pool {pool}")}' for a new key.");
+                context.Output.Line(
+                    CliSpan.Success($"Deleted its key file '{keyPath}'{(deleted.TempsRemoved > 0 ? $" and {deleted.TempsRemoved} leftover temp file(s)" : "")}."),
+                    CliSpan.Info(" If the pool is used again, run '"),
+                    CliSpan.Command($"auth init{(pool == PoolNames.DefaultFolder ? "" : $" --pool {pool}")}"),
+                    CliSpan.Info("' for a new key."));
                 return ExitSuccess;
             case PoolKeyDeleted:
-                context.Output.WriteLine($"It had no key file ('{keyPath}'), so there was no key to delete.");
+                context.Output.InfoLine($"It had no key file ('{keyPath}'), so there was no key to delete.");
                 return ExitSuccess;
             case PoolKeyBusy busy:
-                context.Error.WriteLine($"FAILED: the pool was removed from cluster.json, but its key file was NOT deleted: {busy.Reason}. Retry the same command ('pool {Remove} {pool} {DeleteKeyFlag}'); don't delete the file by hand.");
+                WriteDeleteKeyFailed(context.Error, pool, $"{busy.Reason}. Retry the same command ('");
                 return ExitFailure;
             case PoolKeyWriteFailed failed:
-                context.Error.WriteLine($"FAILED: the pool was removed from cluster.json, but its key file was NOT deleted: {failed.Reason}. Fix the cause, then retry the same command ('pool {Remove} {pool} {DeleteKeyFlag}'); don't delete the file by hand.");
+                WriteDeleteKeyFailed(context.Error, pool, $"{failed.Reason}. Fix the cause, then retry the same command ('");
                 return ExitFailure;
             default:
                 return ExitFailure;
         }
     }
 
+    /// <summary><c>FAILED: …</c> after a removal whose key file couldn't be deleted, with the command to retry.</summary>
+    private static void WriteDeleteKeyFailed(TextWriter error, string pool, string reasonAndAdvice) => error.Line(
+        CliSpan.Error("FAILED:"),
+        CliSpan.Plain(" "),
+        CliSpan.ErrorText($"the pool was removed from cluster.json, but its key file was NOT deleted: {reasonAndAdvice}"),
+        CliSpan.Command($"pool {Remove} {pool} {DeleteKeyFlag}"),
+        CliSpan.ErrorText("'); don't delete the file by hand."));
+
     private static EditOutcome AddPatternTo(ClusterConfigEditable document, string pool, string pattern, int? position, PoolCommandContext context)
     {
         var error = context.Error;
         if (Overrides(document, error, create: false) is not { } overrides || FindOverride(overrides, pool) is not { } index)
         {
-            error.WriteLine($"Refused: pool '{pool}' isn't configured; add it first with 'pool {Add} {pool} {PatternFlag} {pattern}'.");
+            error.ErrorLine("Refused:", $"pool '{pool}' isn't configured; add it first with 'pool {Add} {pool} {PatternFlag} {pattern}'.");
             return new Refused(ExitFailure);
         }
 
@@ -505,19 +529,23 @@ public static class PoolCommand
 
         if (patterns.Any(p => string.Equals(p?.GetValue<string>().Trim(), pattern, StringComparison.OrdinalIgnoreCase)))
         {
-            return new Unchanged($"Pool '{pool}' already has the pattern '{pattern}'; nothing changed.");
+            return new Unchanged([CliSpan.Info($"Pool '{pool}' already has the pattern '{pattern}'; nothing changed.")]);
         }
 
         if (position is { } at && at > patterns.Count + 1)
         {
-            error.WriteLine($"Refused: {PositionFlag} {at} is past the end; pool '{pool}' has {patterns.Count} pattern(s), so use 1 to {patterns.Count + 1}.");
+            error.ErrorLine("Refused:", $"{PositionFlag} {at} is past the end; pool '{pool}' has {patterns.Count} pattern(s), so use 1 to {patterns.Count + 1}.");
             return new Refused(ExitUsage);
         }
 
         var earlier = document.Settings.Pools.EffectiveOverrides.Take(index).ToList();
         WarnAboutPattern(pattern, pool, earlier, document.Settings.Reconciler, error);
         patterns.Insert(position is { } p1 ? p1 - 1 : patterns.Count, pattern);
-        return new Edited($"Added pattern '{pattern}' to pool '{pool}' (patterns now: {string.Join(", ", patterns.Select(p => p?.GetValue<string>()))}).");
+        return new Edited(
+        [
+            CliSpan.Success("Added pattern"), CliSpan.Plain(" '"), CliSpan.Value(pattern), CliSpan.Plain("' to pool '"), CliSpan.Value(pool),
+            CliSpan.Plain("' (patterns now: "), CliSpan.Untrusted(string.Join(", ", patterns.Select(p => p?.GetValue<string>())), CliStyle.Value), CliSpan.Plain(")."),
+        ]);
     }
 
     private static EditOutcome RemovePatternFrom(ClusterConfigEditable document, string pool, string pattern, PoolCommandContext context)
@@ -525,7 +553,7 @@ public static class PoolCommand
         var error = context.Error;
         if (Overrides(document, error, create: false) is not { } overrides || FindOverride(overrides, pool) is not { } index)
         {
-            error.WriteLine($"Refused: pool '{pool}' isn't configured.");
+            error.ErrorLine("Refused:", $"pool '{pool}' isn't configured.");
             return new Refused(ExitFailure);
         }
 
@@ -537,17 +565,17 @@ public static class PoolCommand
         var found = patterns.FirstOrDefault(p => string.Equals(p?.GetValue<string>().Trim(), pattern, StringComparison.OrdinalIgnoreCase));
         if (found is null)
         {
-            error.WriteLine($"Refused: pool '{pool}' has no pattern '{pattern}' (it has: {(patterns.Count == 0 ? "none" : string.Join(", ", patterns.Select(p => p?.GetValue<string>())))}).");
+            error.ErrorLine("Refused:", $"pool '{pool}' has no pattern '{pattern}' (it has: {(patterns.Count == 0 ? "none" : string.Join(", ", patterns.Select(p => p?.GetValue<string>())))}).");
             return new Refused(ExitFailure);
         }
 
         patterns.Remove(found);
         if (patterns.Count == 0)
         {
-            context.Output.WriteLine($"Note: pool '{pool}' has no patterns left: VMs join it only with the Notes tag '{PoolTags.Key}{pool}'.");
+            context.Output.InfoLine($"Note: pool '{pool}' has no patterns left: VMs join it only with the Notes tag '{PoolTags.Key}{pool}'.");
         }
 
-        return new Edited($"Removed pattern '{pattern}' from pool '{pool}'.");
+        return new Edited([CliSpan.Success("Removed pattern"), CliSpan.Plain(" '"), CliSpan.Value(pattern), CliSpan.Plain("' from pool '"), CliSpan.Value(pool), CliSpan.Plain("'.")]);
     }
 
     private static async Task<EditOutcome> SetLimitsAsync(string root, ClusterConfigEditable document, string pool, LimitChanges changes, bool force, PoolCommandContext context, List<IDisposable> holds, CancellationToken cancellationToken)
@@ -569,7 +597,7 @@ public static class PoolCommand
         {
             if (Overrides(document, error, create: false) is not { } overrides || FindOverride(overrides, pool) is not { } index)
             {
-                error.WriteLine($"Refused: pool '{pool}' isn't configured; add it with 'pool {Add} {pool} …' (omit the name to change the default pool).");
+                error.ErrorLine("Refused:", $"pool '{pool}' isn't configured; add it with 'pool {Add} {pool} …' (omit the name to change the default pool).");
                 return new Refused(ExitFailure);
             }
 
@@ -590,7 +618,7 @@ public static class PoolCommand
         var description = changes.Description is { } d ? d.Value : beforeDescription;
         if (after == before && description == beforeDescription)
         {
-            return new Unchanged($"Pool '{pool}' already has these settings ({DescribeLimits(before)}); nothing changed.");
+            return new Unchanged([CliSpan.Info("Pool '"), CliSpan.Value(pool), CliSpan.Info("' already has these settings ("), .. LimitSpans(before), CliSpan.Info("); nothing changed.")]);
         }
 
         if (!await FitsCurrentContentsAsync(root, before, after, force, context, holds, cancellationToken).ConfigureAwait(false))
@@ -625,10 +653,17 @@ public static class PoolCommand
 
         if (changes.Suspended is true && !before.Suspended)
         {
-            context.Output.WriteLine($"Pool '{pool}' is suspended: new volumes and expansions are refused (poolSuspended); attach, detach and delete still work. Resume with 'pool {Set}{NameArgument(pool)} {ResumeFlag}'.");
+            context.Output.Line(
+                CliSpan.WarningText($"Pool '{pool}' is suspended: new volumes and expansions are refused (poolSuspended); attach, detach and delete still work."),
+                CliSpan.Info(" Resume with '"),
+                CliSpan.Command($"pool {Set}{NameArgument(pool)} {ResumeFlag}"),
+                CliSpan.Info("'."));
         }
 
-        return new Edited($"Pool '{pool}': {DescribeLimits(before)} -> {DescribeLimits(after)}{(description != beforeDescription ? $"; description {(description is null ? "cleared" : $"'{description}'")}" : "")}.");
+        CliSpan[] describedDescription = description == beforeDescription ? []
+            : description is null ? [CliSpan.Plain("; description "), CliSpan.Setting("cleared")]
+            : [CliSpan.Plain("; description '"), CliSpan.Untrusted(description, CliStyle.Value), CliSpan.Plain("'")];
+        return new Edited([CliSpan.Plain("Pool '"), CliSpan.Value(pool), CliSpan.Plain("': "), .. LimitSpans(before), CliSpan.Plain(" -> "), .. LimitSpans(after), .. describedDescription, CliSpan.Plain(".")]);
     }
 
     private static EditOutcome SetDefaultEnabled(ClusterConfigEditable document, bool enabled, PoolCommandContext context)
@@ -640,16 +675,16 @@ public static class PoolCommand
 
         if (document.Settings.Pools.Default.Enabled == enabled)
         {
-            return new Unchanged($"The default pool is already {(enabled ? "enabled" : "disabled")}; nothing changed.");
+            return new Unchanged([CliSpan.Info("The default pool is already "), DefaultState(enabled), CliSpan.Info("; nothing changed.")]);
         }
 
         ClusterConfigEditor.Set(section, nameof(DefaultPoolOptions.Enabled), enabled);
         if (!enabled)
         {
-            context.Output.WriteLine("Note: VMs with no pool tag and no matching pattern are now refused (noPool), including any that use the default pool today: their disks stay attached, but new requests fail.");
+            context.Output.InfoLine("Note: VMs with no pool tag and no matching pattern are now refused (noPool), including any that use the default pool today: their disks stay attached, but new requests fail.");
         }
 
-        return new Edited($"Default pool {(enabled ? "enabled" : "disabled")}.");
+        return new Edited([CliSpan.Success("Default pool "), DefaultState(enabled), CliSpan.Success(".")]);
     }
 
     private static EditOutcome SetAllowImplicit(ClusterConfigEditable document, bool allow, PoolCommandContext context)
@@ -661,16 +696,16 @@ public static class PoolCommand
 
         if (document.Settings.Pools.AllowImplicit == allow)
         {
-            return new Unchanged($"Pools:AllowImplicit is already {Bool(allow)}; nothing changed.");
+            return new Unchanged([CliSpan.Info("Pools:AllowImplicit is already "), CliSpan.Setting(Bool(allow)), CliSpan.Info("; nothing changed.")]);
         }
 
         ClusterConfigEditor.Set(pools, nameof(PoolsOptions.AllowImplicit), allow);
         if (!allow)
         {
-            context.Output.WriteLine($"Note: a VM whose '{PoolTags.Key}<name>' tag names a pool not in Pools:Overrides is now refused (poolNotAllowed).");
+            context.Output.InfoLine($"Note: a VM whose '{PoolTags.Key}<name>' tag names a pool not in Pools:Overrides is now refused (poolNotAllowed).");
         }
 
-        return new Edited($"Pools:AllowImplicit set to {Bool(allow)}.");
+        return new Edited([CliSpan.Success("Pools:AllowImplicit set to "), CliSpan.Setting(Bool(allow)), CliSpan.Success(".")]);
     }
 
     /// <summary>
@@ -751,12 +786,19 @@ public static class PoolCommand
 
         foreach (var problem in problems)
         {
-            context.Error.WriteLine($"{(force ? "WARNING" : "Refused")}: {problem}.");
+            if (force)
+            {
+                context.Error.WarningLine($"{problem}.");
+            }
+            else
+            {
+                context.Error.ErrorLine("Refused:", $"{problem}.");
+            }
         }
 
         if (!force)
         {
-            context.Error.WriteLine($"Existing volumes are never shrunk or deleted. Free space in the pool first, or add {ForceFlag} to set the limit anyway: it then refuses only new creates and expansions.");
+            context.Error.InfoLine($"Existing volumes are never shrunk or deleted. Free space in the pool first, or add {ForceFlag} to set the limit anyway: it then refuses only new creates and expansions.");
             return false;
         }
 
@@ -785,7 +827,7 @@ public static class PoolCommand
                 holds.Add(held.Handle);
                 return true;
             case PoolQuotaLockBusy busy:
-                context.Error.WriteLine($"Refused: pool '{pool}' is busy ({busy.Reason}): an agent is creating or resizing a volume in it. Retry in a moment.");
+                context.Error.ErrorLine("Refused:", $"pool '{pool}' is busy ({busy.Reason}): an agent is creating or resizing a volume in it. Retry in a moment.");
                 return false;
             default:
                 return false;
@@ -805,14 +847,21 @@ public static class PoolCommand
 
         var pools = loaded.Settings.Pools;
         var now = context.TimeProvider.GetUtcNow();
-        output.WriteLine($"Settings:   {path}");
-        output.WriteLine($"Implicit:   Pools:AllowImplicit {Bool(pools.AllowImplicit)} ({(pools.AllowImplicit ? "a tag naming an unconfigured pool creates it, with no limits" : "only configured pools and the default pool")})");
-        output.WriteLine($"VM filter:  Reconciler:AllowedVmNamePatterns {string.Join(", ", loaded.Settings.Reconciler.EffectiveAllowedVmNamePatterns.DefaultIfEmpty("(none: no VM allowed)"))}");
-        output.WriteLine($"Key folder: {AuthCommand.DescribeKeysFolderAcl(VolumeFiles.KeysFolderPath(root), context.Acl)}");
+        var allowed = loaded.Settings.Reconciler.EffectiveAllowedVmNamePatterns;
+        output.KeyValue("Settings:", path, CliStyle.Path, ListHeaderPad);
+        output.Line(
+            CliSpan.Label("Implicit:"), CliSpan.Plain("   Pools:AllowImplicit "), CliSpan.Setting(Bool(pools.AllowImplicit)),
+            CliSpan.Plain($" ({(pools.AllowImplicit ? "a tag naming an unconfigured pool creates it, with no limits" : "only configured pools and the default pool")})"));
+        output.Line(
+            CliSpan.Label("VM filter:"), CliSpan.Plain("  Reconciler:AllowedVmNamePatterns "),
+            allowed.Count == 0 ? CliSpan.WarningText("(none: no VM allowed)") : CliSpan.Untrusted(string.Join(", ", allowed), CliStyle.Value));
+        output.Line(CliSpan.Label("Key folder:"), CliSpan.Plain(" "), AuthCommand.DescribeKeysFolderAcl(VolumeFiles.KeysFolderPath(root), context.Acl));
 
         var sizes = new VirtualDiskSizeCache(context.HyperV);
         output.WriteLine();
-        output.WriteLine($"{PoolNames.DefaultFolder}  (default pool: VMs with no tag and no matching pattern; {(pools.Default.Enabled ? "enabled" : "DISABLED: such VMs are refused")})");
+        output.Line(
+            CliSpan.Heading(PoolNames.DefaultFolder), CliSpan.Plain("  (default pool: VMs with no tag and no matching pattern; "),
+            pools.Default.Enabled ? CliSpan.Setting("enabled") : CliSpan.WarningText("DISABLED: such VMs are refused"), CliSpan.Plain(")"));
         await WritePoolAsync(root, PoolInfo.DefaultFrom(pools.Default), pools.Default.Description, null, sizes, now, context, cancellationToken).ConfigureAwait(false);
 
         var configured = new HashSet<string>(StringComparer.Ordinal) { PoolNames.DefaultFolder };
@@ -826,7 +875,7 @@ public static class PoolCommand
 
             configured.Add(valid.Name);
             output.WriteLine();
-            output.WriteLine($"{valid.Name}  (configured: Pools:Overrides[{i}])");
+            output.Line(CliSpan.Heading(valid.Name), CliSpan.Plain($"  (configured: Pools:Overrides[{i}])"));
             await WritePoolAsync(root, PoolInfo.Override(valid.Name, entry), entry.Description, entry.VmNamePatterns ?? [], sizes, now, context, cancellationToken).ConfigureAwait(false);
         }
 
@@ -838,7 +887,12 @@ public static class PoolCommand
         foreach (var folder in onDisk)
         {
             output.WriteLine();
-            output.WriteLine($"{folder}  (implicit: a folder on disk, not in cluster.json; no limits{(pools.AllowImplicit ? "" : "; Pools:AllowImplicit is false, so its VMs are refused")})");
+            output.Line(
+            [
+                CliSpan.Heading(folder), CliSpan.Plain("  (implicit: a folder on disk, not in cluster.json; "), CliSpan.Setting("no limits"),
+                .. pools.AllowImplicit ? (CliSpan[])[] : [CliSpan.Plain("; "), CliSpan.WarningText("Pools:AllowImplicit is false, so its VMs are refused")],
+                CliSpan.Plain(")"),
+            ]);
             await WritePoolAsync(root, new PoolInfo(folder, IsDefault: false, QuotaGB: null), null, null, sizes, now, context, cancellationToken).ConfigureAwait(false);
         }
 
@@ -849,31 +903,40 @@ public static class PoolCommand
     {
         var output = context.Output;
         var poolPath = VolumeFiles.PoolPath(root, pool.Name);
-        string usage;
+        CliSpan usage;
         if (!Directory.Exists(poolPath))
         {
-            usage = "no folder yet (no volumes)";
+            usage = CliSpan.Plain("no folder yet (no volumes)");
         }
         else
         {
             usage = (await PoolCapacity.MeasureUsageAsync(poolPath, sizes, cancellationToken).ConfigureAwait(false)).Value switch
             {
-                PoolUsageNow now2 => $"{GiB(now2.VirtualBytes)} of virtual size in {now2.VolumeCount} volume(s)"
-                    + (now2.VolumeCount > 0 ? $", largest {GiB(now2.LargestVirtualBytes)}; files {GiB(now2.FileBytes)} on disk" : ""),
-                PoolUsageUnknown unknown => $"unknown ({unknown.Reason})",
-                _ => "unknown",
+                PoolUsageNow now2 => CliSpan.Value($"{GiB(now2.VirtualBytes)} of virtual size in {now2.VolumeCount} volume(s)"
+                    + (now2.VolumeCount > 0 ? $", largest {GiB(now2.LargestVirtualBytes)}; files {GiB(now2.FileBytes)} on disk" : "")),
+                PoolUsageUnknown unknown => CliSpan.WarningText($"unknown ({unknown.Reason})"),
+                _ => CliSpan.WarningText("unknown"),
             };
         }
 
-        output.WriteLine($"  limits:      {DescribeLimits(pool)}");
-        output.WriteLine($"  used:        {usage}");
-        output.WriteLine($"  patterns:    {(patterns is null ? (pool.IsDefault ? "(the default pool has none)" : "(none: implicit pool)") : patterns.Count == 0 ? "(none: joined only by the Notes tag)" : string.Join(", ", patterns.Select((p, i) => $"{i + 1}. {p}")))}");
-        output.WriteLine($"  key:         {AuthCommand.DescribeKey(poolPath, now, context.Acl)}");
+        Field(output, "limits:", LimitSpans(pool));
+        Field(output, "used:", [usage]);
+        Field(output, "patterns:",
+        [
+            patterns is null ? CliSpan.Setting(pool.IsDefault ? "(the default pool has none)" : "(none: implicit pool)")
+            : patterns.Count == 0 ? CliSpan.Setting("(none: joined only by the Notes tag)")
+            : CliSpan.Untrusted(string.Join(", ", patterns.Select((p, i) => $"{i + 1}. {p}")), CliStyle.Value),
+        ]);
+        Field(output, "key:", AuthCommand.DescribeKey(poolPath, now, context.Acl));
         if (!string.IsNullOrEmpty(description))
         {
-            output.WriteLine($"  description: {description}");
+            Field(output, "description:", [CliSpan.Untrusted(description, CliStyle.Value)]);
         }
     }
+
+    /// <summary>One <c>pool list</c> field of a pool: <c>  label:</c> padded so every value starts in the same column.</summary>
+    private static void Field(TextWriter output, string label, IReadOnlyList<CliSpan> value) =>
+        output.Line([CliSpan.Plain("  "), CliSpan.Label(label), CliSpan.Plain(new string(' ', Math.Max(1, FieldPad - label.Length))), .. value]);
 
     private static async Task<int> RunResolveAsync(string root, string vm, string? notes, PoolCommandContext context, CancellationToken cancellationToken)
     {
@@ -890,14 +953,14 @@ public static class PoolCommand
             {
                 case VirtualMachineList list when list.Machines.FirstOrDefault(m => string.Equals(m.Name, vm, StringComparison.OrdinalIgnoreCase)) is { } machine:
                     notes = machine.Notes ?? "";
-                    output.WriteLine($"Using the Notes of VM '{machine.Name}' on this host.");
+                    output.Line(CliSpan.Plain("Using the Notes of VM '"), CliSpan.Untrusted(machine.Name, CliStyle.Value), CliSpan.Plain("' on this host."));
                     break;
                 case VirtualMachineList:
                     notes = "";
-                    output.WriteLine($"VM '{vm}' isn't on this host; assuming no Notes (pass {NotesFlag} to give them).");
+                    output.InfoLine($"VM '{vm}' isn't on this host; assuming no Notes (pass {NotesFlag} to give them).");
                     break;
                 case HyperVError hyperVError:
-                    error.WriteLine($"Hyper-V can't list this host's VMs ({hyperVError.Message}); pass {NotesFlag} to resolve without it.");
+                    error.ErrorLine($"Hyper-V can't list this host's VMs ({hyperVError.Message}); pass {NotesFlag} to resolve without it.");
                     return ExitFailure;
             }
         }
@@ -912,10 +975,16 @@ public static class PoolCommand
                     PoolSource.Pattern => "the first Pools:Overrides pattern that matches its name",
                     _ => "no tag and no matching pattern (the default pool)",
                 };
-                output.WriteLine($"VM '{vm}' -> pool '{assigned.Pool.Name}', by {why}. Limits: {DescribeLimits(assigned.Pool)}.");
+                output.Line(
+                [
+                    CliSpan.Plain("VM '"), CliSpan.Untrusted(vm, CliStyle.Value), CliSpan.Plain("' -> pool '"), CliSpan.Value(assigned.Pool.Name),
+                    CliSpan.Plain($"', by {why}. "), CliSpan.Label("Limits:"), CliSpan.Plain(" "), .. LimitSpans(assigned.Pool), CliSpan.Plain("."),
+                ]);
                 return ExitSuccess;
             case PoolRefused refused:
-                output.WriteLine($"VM '{vm}' is refused ({refused.Reason}): {refused.Message}");
+                output.Line(
+                    CliSpan.Plain("VM '"), CliSpan.Untrusted(vm, CliStyle.Value), CliSpan.Plain("' "), CliSpan.ErrorText($"is refused ({refused.Reason})"),
+                    CliSpan.Plain(": "), CliSpan.Untrusted(refused.Message));
                 return ExitSuccess;
             default:
                 return ExitFailure;
@@ -930,7 +999,7 @@ public static class PoolCommand
             case ClusterSettingsLoaded loaded:
                 return loaded;
             case ClusterSettingsInvalid invalid:
-                error.WriteLine($"'{path}' can't be used: {string.Join(" ", invalid.Errors)}");
+                error.ErrorLine($"'{path}' can't be used: {string.Join(" ", invalid.Errors)}");
                 return null;
             default:
                 return null;
@@ -958,7 +1027,7 @@ public static class PoolCommand
                 if (VmNamePatterns.Intersect(existing, pattern))
                 {
                     var all = VmNamePatterns.Covers(existing, pattern);
-                    error.WriteLine($"WARNING: pool '{other.Name}' comes earlier in Pools:Overrides and its pattern '{existing}' matches {(all ? "all" : "some")} of the VM names '{pattern}' matches: "
+                    error.WarningLine($"pool '{other.Name}' comes earlier in Pools:Overrides and its pattern '{existing}' matches {(all ? "all" : "some")} of the VM names '{pattern}' matches: "
                         + $"those VMs join '{other.Name}' (the first matching pool wins), unless they carry a '{PoolTags.Key}' tag.");
                 }
             }
@@ -967,7 +1036,7 @@ public static class PoolCommand
         var allowed = reconciler.EffectiveAllowedVmNamePatterns;
         if (VmNamePatterns.IsLiteral(pattern) ? !new VmNamePatterns(allowed).IsAllowed(pattern.Trim()) : !allowed.Any(a => VmNamePatterns.Intersect(a, pattern)))
         {
-            error.WriteLine($"WARNING: no VM name '{pattern}' matches is allowed by Reconciler:AllowedVmNamePatterns ({(allowed.Count == 0 ? "none" : string.Join(", ", allowed))}): such VMs are refused before any pool is chosen.");
+            error.WarningLine($"no VM name '{pattern}' matches is allowed by Reconciler:AllowedVmNamePatterns ({(allowed.Count == 0 ? "none" : string.Join(", ", allowed))}): such VMs are refused before any pool is chosen.");
         }
     }
 
@@ -978,7 +1047,7 @@ public static class PoolCommand
         var pools = ClusterConfigEditor.GetOrAddObject(document.Root, PoolsOptions.SectionName, out var problem);
         if (problem is not null)
         {
-            error.WriteLine($"Refused: {problem}");
+            error.ErrorLine("Refused:", problem);
         }
 
         return pools;
@@ -994,7 +1063,7 @@ public static class PoolCommand
         var section = ClusterConfigEditor.GetOrAddObject(pools, nameof(PoolsOptions.Default), out var problem);
         if (problem is not null)
         {
-            error.WriteLine($"Refused: {problem}");
+            error.ErrorLine("Refused:", problem);
         }
 
         return section;
@@ -1012,7 +1081,7 @@ public static class PoolCommand
             case JsonArray array:
                 return array;
             case null when problem is not null:
-                error.WriteLine($"Refused: {problem}");
+                error.ErrorLine("Refused:", problem);
                 return null;
             case null when create:
                 var added = new JsonArray();
@@ -1021,7 +1090,7 @@ public static class PoolCommand
             case null:
                 return null;
             default:
-                error.WriteLine("Refused: Pools:Overrides is not a JSON array; fix it by hand.");
+                error.ErrorLine("Refused:", "Pools:Overrides is not a JSON array; fix it by hand.");
                 return null;
         }
     }
@@ -1051,29 +1120,47 @@ public static class PoolCommand
             case JsonArray array when array.All(p => p is JsonValue v && v.TryGetValue<string>(out _)):
                 return array;
             case null when problem is not null:
-                error.WriteLine($"Refused: {problem}");
+                error.ErrorLine("Refused:", problem);
                 return null;
             case null:
                 var added = new JsonArray();
                 ClusterConfigEditor.Set(entry, nameof(PoolOverrideOptions.VmNamePatterns), added);
                 return added;
             default:
-                error.WriteLine("Refused: the pool's VmNamePatterns is not an array of strings; fix it by hand.");
+                error.ErrorLine("Refused:", "the pool's VmNamePatterns is not an array of strings; fix it by hand.");
                 return null;
         }
     }
 
     // ---- Formatting ----
 
+    /// <summary>Where the values of <c>pool list</c>'s header lines (<c>Settings:</c>, <c>Implicit:</c>, …) start.</summary>
+    private const int ListHeaderPad = 12;
+
+    /// <summary>Where the values of a pool's fields in <c>pool list</c> start, after the two-space indent.</summary>
+    private const int FieldPad = 13;
+
     private static bool Tighter(long? before, long? after) => after is { } a && (before is not { } b || a < b);
 
     private static bool Tighter(int? before, int? after) => after is { } a && (before is not { } b || a < b);
 
-    internal static string DescribeLimits(PoolInfo pool) =>
-        $"quota {(pool.QuotaGB is { } q ? $"{q} GiB" : "unlimited")}, "
-        + $"max volume {(pool.MaxVolumeGB is { } m ? $"{m} GiB" : "no cap")}, "
-        + $"max volumes {(pool.MaxVolumes is { } n ? n.ToString(CultureInfo.InvariantCulture) : "no limit")}, "
-        + (pool.Suspended ? "SUSPENDED" : "not suspended");
+    /// <summary>
+    /// A pool's limits for the console: each setting's name plain, its value styled by state: a set value
+    /// <see cref="CliStyle.Value"/>, an open one (<c>unlimited</c>, <c>no cap</c>, <c>no limit</c>, <c>not suspended</c>)
+    /// <see cref="CliStyle.Setting"/>, a restricting one (<c>SUSPENDED</c>) <see cref="CliStyle.WarningText"/>.
+    /// </summary>
+    internal static IReadOnlyList<CliSpan> LimitSpans(PoolInfo pool) =>
+    [
+        CliSpan.Plain("quota "), pool.QuotaGB is { } q ? CliSpan.Value($"{q} GiB") : CliSpan.Setting("unlimited"),
+        CliSpan.Plain(", max volume "), pool.MaxVolumeGB is { } m ? CliSpan.Value($"{m} GiB") : CliSpan.Setting("no cap"),
+        CliSpan.Plain(", max volumes "), pool.MaxVolumes is { } n ? CliSpan.Value(n.ToString(CultureInfo.InvariantCulture)) : CliSpan.Setting("no limit"),
+        CliSpan.Plain(", "), pool.Suspended ? CliSpan.WarningText("SUSPENDED") : CliSpan.Setting("not suspended"),
+    ];
+
+    /// <summary><see cref="LimitSpans"/> as plain text (logs, audit): the spans' text joined, so the two can't drift.</summary>
+    internal static string DescribeLimits(PoolInfo pool) => CliSpan.TextOf(LimitSpans(pool));
+
+    private static CliSpan DefaultState(bool enabled) => enabled ? CliSpan.Setting("enabled") : CliSpan.WarningText("disabled");
 
     private static string GiB(long bytes) => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)PoolQuota.BytesPerGB:0.00} GiB");
 
@@ -1366,19 +1453,19 @@ public static class PoolCommand
 
     private static void WriteUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage (edits <VhdRoot>\\_config\\cluster.json for every host; omit the pool name for the default pool, never '_default'):");
-        writer.WriteLine("  HyperVolume.Agent.exe pool list                                   Pools, limits, usage, patterns, key state.");
-        writer.WriteLine($"  HyperVolume.Agent.exe pool add <name> [{QuotaFlag} <GB>] [{PatternFlag} <p>]... [{MaxVolumeFlag} <GB>] [{MaxVolumesFlag} <n>]");
-        writer.WriteLine($"                                  [{SuspendFlag}] [{DescriptionFlag} <text>] [{ForceFlag}]");
-        writer.WriteLine($"  HyperVolume.Agent.exe pool remove <name> [{DeleteKeyFlag}]             Refused while the pool folder holds volumes.");
-        writer.WriteLine($"  HyperVolume.Agent.exe pool add-pattern <name> <pattern> [{PositionFlag} <n>]");
-        writer.WriteLine("  HyperVolume.Agent.exe pool remove-pattern <name> <pattern>");
-        writer.WriteLine($"  HyperVolume.Agent.exe pool set [<name>] [{QuotaFlag} <GB|{None}>] [{MaxVolumeFlag} <GB|{None}>] [{MaxVolumesFlag} <n|{None}>]");
-        writer.WriteLine($"                                  [{SuspendFlag}|{ResumeFlag}] [{DescriptionFlag} <text>|{ClearDescriptionFlag}] [{ForceFlag}]");
-        writer.WriteLine($"                                  A lower limit than the pool already uses is refused unless {ForceFlag}.");
-        writer.WriteLine($"  HyperVolume.Agent.exe pool resolve {VmFlag} <name> [{NotesFlag} <text>]  Which pool a VM lands in, and why.");
-        writer.WriteLine($"  HyperVolume.Agent.exe pool default {EnableFlag}|{DisableFlag}");
-        writer.WriteLine("  HyperVolume.Agent.exe pool allow-implicit true|false");
-        writer.WriteLine("Sizes are GiB of virtual (maximum) disk size. cluster.json must have no comments (the commands rewrite it).");
+        writer.UsageLine("Usage (edits <VhdRoot>\\_config\\cluster.json for every host; omit the pool name for the default pool, never '_default'):");
+        writer.UsageLine("  HyperVolume.Agent.exe pool list                                   Pools, limits, usage, patterns, key state.");
+        writer.UsageLine($"  HyperVolume.Agent.exe pool add <name> [{QuotaFlag} <GB>] [{PatternFlag} <p>]... [{MaxVolumeFlag} <GB>] [{MaxVolumesFlag} <n>]");
+        writer.UsageLine($"                                  [{SuspendFlag}] [{DescriptionFlag} <text>] [{ForceFlag}]");
+        writer.UsageLine($"  HyperVolume.Agent.exe pool remove <name> [{DeleteKeyFlag}]             Refused while the pool folder holds volumes.");
+        writer.UsageLine($"  HyperVolume.Agent.exe pool add-pattern <name> <pattern> [{PositionFlag} <n>]");
+        writer.UsageLine("  HyperVolume.Agent.exe pool remove-pattern <name> <pattern>");
+        writer.UsageLine($"  HyperVolume.Agent.exe pool set [<name>] [{QuotaFlag} <GB|{None}>] [{MaxVolumeFlag} <GB|{None}>] [{MaxVolumesFlag} <n|{None}>]");
+        writer.UsageLine($"                                  [{SuspendFlag}|{ResumeFlag}] [{DescriptionFlag} <text>|{ClearDescriptionFlag}] [{ForceFlag}]");
+        writer.UsageLine($"                                  A lower limit than the pool already uses is refused unless {ForceFlag}.");
+        writer.UsageLine($"  HyperVolume.Agent.exe pool resolve {VmFlag} <name> [{NotesFlag} <text>]  Which pool a VM lands in, and why.");
+        writer.UsageLine($"  HyperVolume.Agent.exe pool default {EnableFlag}|{DisableFlag}");
+        writer.UsageLine("  HyperVolume.Agent.exe pool allow-implicit true|false");
+        writer.UsageLine("Sizes are GiB of virtual (maximum) disk size. cluster.json must have no comments (the commands rewrite it).");
     }
 }
