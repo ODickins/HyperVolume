@@ -194,3 +194,9 @@ If you still can't find the cause, run `support snapshot` on every host and `sup
 
 > [!NOTE]
 > A snapshot masks secrets and removes pool keys, but it still contains information about your hosts and VMs: names, settings, the storage layout and logs. Look through it first, and decide for yourself whether to share it. You can always report the problem without it.
+
+## A volume stays held after a host reboot or a saved VM
+
+If a node VM was **saved** (by `Save-VM`, or by a host shutdown with the VM's automatic stop action left at Hyper-V's default, Save), HyperVolume keeps its volumes for it with no time limit: the VM's memory still has them mounted, and it would write to them as soon as it's resumed. `volume show` says `held while <vm> is saved`. To free them, either resume the VM, or discard its saved state or turn it off (`Remove-VMSavedState -VMName <vm>`, or `Stop-VM -Name <vm> -TurnOff`), after which the agent detaches the volumes within a few seconds. If the VM or its host is gone for good, release the lease by hand with `volume release-lease` (see [Command line](command-line.md#releasing-a-lease-by-hand)).
+
+To stop it happening again, set node VMs to shut down instead (see [Prepare the node VMs](getting-started.md#prepare-the-node-vms)). The agent warns about every node VM still set to Save, in its log and as an `AgentWarning` event on the node.

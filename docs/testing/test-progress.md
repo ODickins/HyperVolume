@@ -262,7 +262,7 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       reconciler saw the VM Off and removed the disk 22:01:39.7. **Hyper-V then started the VM again by itself** (guest
       boot 22:01:40, no `Start-VM`), and the CSI re-attached the volume 22:01:50 (lease generation 1, new)
 - [ ] Cross-host lock: leases lapsed, VM Running → Hyper-V refuses the attach on the other host as "in use"
-- [ ] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
+- [x] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
 ## 8b. Physical failover cluster with an iSCSI-backed CSV (waiting for hardware)
 Reviewer suggestion (2026-12-04). One pod appends a sequence number and fsyncs every record; the app logs each
@@ -309,6 +309,8 @@ Fixed on `rc2-followups` (1cdefcf, 3761c24) and verified on the host with agent 
       message only, "Hyper-V changes the stop action only while the VM is off: drain this node, shut the VM down, run
       Set-VM … on the host, then start it and uncordon the node." (older events still show the doubled text)
 - [x] **`logs --since 22:30`** accepted (was a usage error)
+- [ ] Repeat the `vmwp` kill with VMMS suspended: does Hyper-V always start the VM again by itself once VMMS answers
+      (seen once, 2026-12-04)? Note the VM's settings (automatic start action, Gen2) either way
 - [ ] Size-read retry: no trigger on demand; watch for "Cannot read the virtual size" with writers running (seen twice
       in 8 minutes on 0.1.1)
 
@@ -341,5 +343,5 @@ Found:
 - [ ] MSI signing (SignPath) once approved
 
 ## 10. Clean-up after testing
-- [ ] Rotate the pool key (it appeared in chat) and update the Secret from a file
-- [ ] Change the VMs' `setup` password; remove the test SSH key from both VMs
+- [x] Pool key, VM password and test SSH key appeared in chat: no rotation needed, the test VMs and pools are deleted
+      at the end of testing (owner, 2026-12-04)
