@@ -133,6 +133,22 @@ public sealed class LogsReviewTests : IDisposable
     }
 
     [Theory]
+    [InlineData("21:41", 21, 41, 0)]
+    [InlineData("08:05:30", 8, 5, 30)]
+    public void ATimeOnItsOwn_IsTodayLocal(string value, int hour, int minute, int second)
+    {
+        var plusOne = TimeZoneInfo.CreateCustomTimeZone("plus-one", TimeSpan.FromHours(1), "plus-one", "plus-one");
+        var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+        Assert.Equal(new DateTimeOffset(2026, 12, 4, hour, minute, second, TimeSpan.FromHours(1)), LogFilters.ParseTime(value, now, plusOne));
+    }
+
+    [Theory]
+    [InlineData("25:00")]
+    [InlineData("21:4")]
+    [InlineData("9pm")]
+    public void ABadTimeOfDay_IsNoTime(string value) => Assert.Null(LogFilters.ParseTime(value, Now, LogsTest.Utc));
+
+    [Theory]
     [InlineData("999999999d")]
     [InlineData("999999999h")]
     public async Task HugeDurations_AreUsageErrors(string value)

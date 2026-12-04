@@ -187,7 +187,7 @@ public sealed class HandshakeHandler(
         if (vm.StopAction == VmAutomaticStopAction.Save)
         {
             warnings.Add(new HandshakeWarning(HandshakeWarningCode.VmAutomaticStopSaves,
-                $"VM {vm.VmName}'s automatic stop action is Save: a host shutdown saves it with its volumes' state in memory, and its volumes stay held until it is resumed or turned off. Node VMs should shut down cleanly. On the host: Set-VM -Name '{vm.VmName}' -AutomaticStopAction ShutDown"));
+                $"VM {vm.VmName}'s automatic stop action is Save: a host shutdown saves it with its volumes' state in memory, and its volumes stay held until it is resumed or turned off. Node VMs should shut down cleanly. Hyper-V changes the stop action only while the VM is off: drain this node, shut the VM down, run Set-VM -Name '{vm.VmName}' -AutomaticStopAction ShutDown on the host, then start it and uncordon the node."));
         }
     }
 

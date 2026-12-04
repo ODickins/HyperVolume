@@ -149,7 +149,7 @@ public static partial class LogFilters
                 case SinceFlag or UntilFlag:
                     if (ParseTime(value, now, localZone) is not { } time)
                     {
-                        return new LogsUsageError($"{flag} '{value}' is not a time: give a duration back from now (30m, 2h, 3d), a date (2026-12-04) or a local date and time (2026-12-04T13:00).");
+                        return new LogsUsageError($"{flag} '{value}' is not a time: give a duration back from now (30m, 2h, 3d), a date (2026-12-04), a local date and time (2026-12-04T13:00) or a local time today (13:00).");
                     }
 
                     if (flag == SinceFlag)
@@ -215,8 +215,9 @@ public static partial class LogFilters
 
     /// <summary>
     /// A time: a duration back from <paramref name="now"/> (<c>30m</c>, <c>2h</c>, <c>3d</c>), a date (local midnight)
-    /// or a local date and time (<c>2026-12-04T13:00</c>, <c>2026-12-04 13:00</c>, optionally <c>:ss</c>). Null when
-    /// it is none of these.
+    /// a local date and time (<c>2026-12-04T13:00</c>, <c>2026-12-04 13:00</c>, optionally <c>:ss</c>), or a local time
+    /// on its own (<c>13:00</c>, <c>13:00:30</c>: today, as <c>logs level --until</c> takes it). Null when it is none of
+    /// these.
     /// </summary>
     public static DateTimeOffset? ParseTime(string value, DateTimeOffset now, TimeZoneInfo localZone)
     {
@@ -249,7 +250,12 @@ public static partial class LogFilters
         string[] formats = ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"];
         if (!DateTime.TryParseExact(trimmed, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
         {
-            return null;
+            if (!DateTime.TryParseExact(trimmed, ["HH:mm", "HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out var timeOfDay))
+            {
+                return null;
+            }
+
+            local = TimeZoneInfo.ConvertTime(now, localZone).Date + timeOfDay.TimeOfDay;
         }
 
         local = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);

@@ -27,11 +27,24 @@ public sealed class RequestAuthoriser(
     PoolFolders poolFolders,
     PoolKeyStore keys,
     TimeProvider timeProvider,
-    ILogger<RequestAuthoriser> logger)
+    ILogger<RequestAuthoriser> logger,
+    LeaseHoldState? holdState = null)
 {
     public const string SecretName = "hypervolume-auth";
 
     public const string StorageUnavailableMessage = "The Hyper-V host's storage for HyperVolume is unavailable right now; retry.";
+
+    public const string NotInInventoryMessage = "The agent's inventory doesn't include this VM yet; retry shortly.";
+
+    public const string HyperVUnavailableNotInInventoryMessage =
+        "Hyper-V on this VM's host isn't answering, so the agent can't confirm this VM yet; retry shortly. An administrator should check the agent log on the Hyper-V host.";
+
+    /// <summary>
+    /// The <c>notReady</c> message for a caller the inventory doesn't include: while this host can't list its VMs
+    /// (after an agent restart during a stuck VMMS there is no listing at all), say so instead of "not yet".
+    /// </summary>
+    public static string NotInInventory(LeaseHoldState? holdState) =>
+        holdState?.HyperVUnavailableSince is null ? NotInInventoryMessage : HyperVUnavailableNotInInventoryMessage;
 
     private readonly HashSet<(Guid VmId, string Pool, DateTimeOffset Expires)> _previousKeyLogged = [];
     private readonly Lock _lock = new();
@@ -44,7 +57,7 @@ public sealed class RequestAuthoriser(
         switch (vm?.Assignment.Value)
         {
             case null:
-                return Error(ErrorCode.NotReady, "The agent's inventory doesn't include this VM yet; retry shortly.");
+                return Error(ErrorCode.NotReady, NotInInventory(holdState));
             case PoolRefused refused:
                 return refused;
             case PoolAssigned assigned:

@@ -239,8 +239,9 @@ public static partial class VolumeCommand
 
         foreach (var saving in (local ?? []).Where(a => a.Vm.StopAction == VmAutomaticStopAction.Save).Select(a => a.Vm).DistinctBy(vm => vm.Id))
         {
-            Field(output, "Stop action:", CliSpan.WarningText($"VM {saving.Name} is saved at a host shutdown (automatic stop action Save); node VMs should shut down: "),
-                CliSpan.Untrusted($"Set-VM -Name '{saving.Name}' -AutomaticStopAction ShutDown", CliStyle.Command));
+            Field(output, "Stop action:", CliSpan.WarningText($"VM {saving.Name} is saved at a host shutdown (automatic stop action Save); node VMs should shut down. Hyper-V changes it only while the VM is off: drain the node, shut the VM down, "),
+                CliSpan.Untrusted($"Set-VM -Name '{saving.Name}' -AutomaticStopAction ShutDown", CliStyle.Command),
+                CliSpan.WarningText(", then start it and uncordon the node."));
         }
 
         Field(output, "Checkpoints:", children.Count == 0 && local?.Any(a => a.ThroughChain) != true

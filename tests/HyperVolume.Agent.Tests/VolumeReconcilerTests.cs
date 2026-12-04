@@ -607,11 +607,16 @@ public sealed class VolumeReconcilerTests : IDisposable
         _hyperV.SizeErrors.Add(path);
         await Cycle();
 
-        Assert.Equal(2, _hyperV.SizeQueries);
+        Assert.Equal(3, _hyperV.SizeQueries); // the failed read and its one retry
         Assert.Equal(1, _inventory.Current!.Pools[DefaultPool].UnknownVirtualSizes);
         Assert.Null(Assert.Single(_inventory.Current.Volumes).VirtualSizeBytes);
         Assert.IsType<QuotaUsageUnknown>(new PoolQuota(_inventory).CanAllocate(PoolInfo.Default(100), 1).Value);
         Assert.Contains(Logged(LogLevel.Warning), e => e.Message.Contains("virtual size", StringComparison.Ordinal));
+
+        _hyperV.SizeErrors.Remove(path);
+        await Cycle();
+        Assert.Equal(0, _inventory.Current!.Pools[DefaultPool].UnknownVirtualSizes);
+        Assert.Contains(Logged(LogLevel.Information), e => e.Message.Contains("can be read again", StringComparison.Ordinal));
     }
 
     [Fact]
