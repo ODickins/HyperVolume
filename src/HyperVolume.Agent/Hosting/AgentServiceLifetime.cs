@@ -10,8 +10,8 @@ namespace HyperVolume.Agent.Hosting;
 /// The service's lifetime: <see cref="WindowsServiceLifetime"/> plus <c>SERVICE_CONTROL_PRESHUTDOWN</c> (plan 06
 /// amendment 4 (a)). At preshutdown, before VMMS saves the VMs whose automatic stop action is Save, the leases they hold
 /// are pinned (<see cref="ShutdownLeasePinner"/>, at most <see cref="ShutdownLeasePinner.Budget"/>), then the service
-/// stops, which lets the SCM go on with the shutdown. The MSI sets the service's preshutdown timeout to 60 s, which
-/// covers the pinning budget (25 s) and the host's shutdown timeout (15 s) that follows.
+/// stops, which lets the SCM go on with the shutdown. Windows' default preshutdown timeout (3 minutes; the MSI leaves it
+/// unchanged) covers the pinning budget (25 s) and the host's shutdown timeout (15 s) that follows.
 /// <para>
 /// <see cref="ServiceBase"/> has no preshutdown API: the accepted-controls field is extended by reflection before the
 /// service starts, and the control arrives through <see cref="OnCustomCommand"/> (ServiceBase passes unknown controls

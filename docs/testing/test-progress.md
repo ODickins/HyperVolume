@@ -147,9 +147,9 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [ ] A Save longer than 120 s: lease live while saving, pinned once saved
 - [ ] FastSaved: `EnabledState` 32779? Does `vmwp` keep the disk open?
 - [ ] `Remove-VMSavedState` vs `Stop-VM -TurnOff` on a Saved VM: VM Off → disk detached, lease released
-- [ ] Host reboot with the Save stop action: `sc.exe queryex` shows `ACCEPTS_PRESHUTDOWN`, preshutdown timeout 60000;
+- [ ] Host reboot with the Save stop action: `sc.exe queryex` shows `ACCEPTS_PRESHUTDOWN` (preshutdown timeout left at Windows' default);
       "PRESHUTDOWN: pinning …" logged; lease pinned throughout; attach from the other node refused; unpinned after the
-      VM resumes; shutdown not delayed beyond 60 s
+      VM resumes; shutdown delayed by at most ~40 s
 - [ ] Host reboot with `kubectl drain` just before it: no pin created for the detached disk
 - [ ] Host reboot with the ShutDown stop action: nothing pinned; disks released after boot
 - [ ] Quick migration of a Saved VM: the destination re-pins with its own host name; the source never takes it back

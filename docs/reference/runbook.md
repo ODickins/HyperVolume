@@ -517,8 +517,8 @@ A Warning "pinned by host X, which has had no live status for over an hour" (fro
 release the lease as above.
 
 **Host shutdown.** Hyper-V's default automatic stop action is Save, so a host reboot saves its node VMs. The agent pins
-the leases of VMs with that action when Windows announces the shutdown (PRESHUTDOWN, at most 25 s; the MSI gives the
-service 60 s), so their volumes stay held while the host is down, and it warns about such VMs (the agent log, the
+the leases of VMs with that action when Windows announces the shutdown (PRESHUTDOWN, at most 25 s, then the agent stops;
+Windows allows a service up to 3 minutes by default), so their volumes stay held while the host is down, and it warns about such VMs (the agent log, the
 `vmAutomaticStopSaves` handshake warning, `volume show`, the support snapshot). Prefer
 `Set-VM -AutomaticStopAction ShutDown` on node VMs: they then shut down cleanly and their volumes are freed.
 

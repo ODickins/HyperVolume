@@ -24,8 +24,9 @@ public sealed class ShutdownLeasePinner(
     ILogger<ShutdownLeasePinner> logger)
 {
     /// <summary>
-    /// The most the pinning may take. The MSI's preshutdown timeout (60 s) covers it plus the host's own shutdown
-    /// timeout (15 s, <c>HostOptions.ShutdownTimeout</c>) that follows when the service stops.
+    /// The most the pinning may take. Windows' default preshutdown timeout (3 minutes; the MSI leaves it unchanged)
+    /// covers it plus the host's own shutdown timeout (15 s, <c>HostOptions.ShutdownTimeout</c>) that follows when the
+    /// service stops.
     /// </summary>
     public static readonly TimeSpan Budget = TimeSpan.FromSeconds(25);
 
