@@ -7,6 +7,8 @@
     2. dotnet publish the agent: self-contained, single-file, win-x64 -> artifacts/publish/agent
     3. build the WiX installer from that folder -> artifacts/msi/HyperVolume.Agent-<version>.msi
     Stops at the first failure. Warnings are errors (Directory.Build.props).
+    Needs an elevated PowerShell: the auth tests write real pool key files, whose DACL grants only SYSTEM and
+    Administrators, so a non-elevated test process can't write or read them.
 .PARAMETER SkipInstaller
     Run steps 1 and 2 only (no WiX restore or build).
 .PARAMETER Version
@@ -38,6 +40,12 @@ function Invoke-Step {
     Write-Host "==> $Name" -ForegroundColor Cyan
     & $Action
     if ($LASTEXITCODE) { throw "$Name failed with exit code $LASTEXITCODE." }
+}
+
+$principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'build.ps1 must run in an elevated PowerShell (Run as administrator): the auth tests write pool key files ' +
+        'that only SYSTEM and Administrators can access, so they fail without elevation.'
 }
 
 Push-Location $root

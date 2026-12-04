@@ -63,7 +63,7 @@ From the repo root (PowerShell on Windows; bash for anything Linux-only):
 ```
 dotnet build
 dotnet test
-./build.ps1                  # test, publish agent (self-contained single-file win-x64), build MSI
+./build.ps1                  # test, publish agent (self-contained single-file win-x64), build MSI. Elevated PowerShell only: the auth tests write admin-only key files (the script refuses otherwise)
 ./build.ps1 -SkipInstaller   # test + publish only
 ./build.ps1 -Version 0.1.0-rc.1   # build as that version (-p:Version everywhere; the release workflow passes the tag's)
 tools/run-root-tests.sh                   # Linux: RequiresRoot tests in a privileged container
