@@ -306,6 +306,8 @@ public sealed class NodeConditionWatcher(AgentHandshakeCache handshakes, NodeEve
             {
                 HandshakeWarningCode.CheckpointsEnabled => " Disable checkpoints on this VM (Set-VM -CheckpointType Disabled) and exclude it from VM-level backups.",
                 HandshakeWarningCode.HasCheckpoints => " Attaching volumes is refused until the checkpoints are merged or deleted.",
+                HandshakeWarningCode.HyperVUnavailable => " Volumes can't be staged or unstaged on this node until Hyper-V on its host answers again; the agent keeps holding this node's volumes meanwhile.",
+                HandshakeWarningCode.VmAutomaticStopSaves => " Set this VM's automatic stop action to ShutDown (Set-VM -AutomaticStopAction ShutDown) so a host reboot doesn't save it with its volumes held.",
                 _ => "",
             };
             events.Report(reason, code, $"HyperVolume agent: {code}: {warning.Message}{advice}");

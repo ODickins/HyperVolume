@@ -23,7 +23,9 @@ public sealed record HostViewInput(
     ReconcilerOptions Reconciler,
     PoolCatalog Catalog,
     IReadOnlyList<VolumeKey> ExtraNames,
-    string? ServiceState);
+    string? ServiceState,
+    DateTimeOffset? HyperVUnavailableSince = null,
+    IReadOnlyList<Collectors.OtherHost>? Hosts = null);
 
 /// <summary>The host view: the three documents, the problems found, and the volumes (for the text renderings).</summary>
 public sealed record HostViewResult(VolumesDocument Volumes, HeldByDocument HeldBy, AttachmentsDocument Attachments, IReadOnlyList<string> Problems);
@@ -195,7 +197,8 @@ public static class HostView
         var viewLease = lease.Value switch
         {
             LeaseFound { Lease: var l } => new ViewLease(leaseStat, l.IsExpired(input.Now) ? ViewLeaseState.Expired : ViewLeaseState.Live, l.OwnerVmId, l.OwnerVmName, l.HostName,
-                l.AcquiredUtc, l.RenewedUtc, l.ExpiresUtc, l.Generation, null, null, listingAt?.Contains(l.OwnerVmId) ?? false),
+                l.AcquiredUtc, l.RenewedUtc, l.ExpiresUtc, l.Generation, null, null, listingAt?.Contains(l.OwnerVmId) ?? false,
+                Pinned: l.IsPinned, PinnedUtc: l.IsPinned ? l.PinnedUtc : null, PinnedReason: l.IsPinned ? l.PinnedReason : null),
             LeaseCorrupt corrupt => new ViewLease(leaseStat, ViewLeaseState.Corrupt, CorruptReason: corrupt.Reason, HeldUntilUtc: corrupt.HeldUntilUtc),
             LeaseContended contended => new ViewLease(leaseStat, ViewLeaseState.Locked, CorruptReason: contended.Reason),
             _ => new ViewLease(leaseStat, ViewLeaseState.None),
@@ -208,7 +211,8 @@ public static class HostView
         var attachments = local?.Select(a => new ViewAttachment(a.Vm.Id, a.Vm.Name, a.Vm.State.ToString(), a.Disk.ControllerNumber, a.Disk.ControllerLocation,
             a.Disk.ControllerVmbusId, VolumeFiles.FileNameOf(a.Disk.Path), a.ThroughChain, [.. (a.Chain ?? []).Select(VolumeFiles.FileNameOf)])).ToList();
         var verdict = VolumeVerdicts.Decide(new VolumeVerdictFindings(stat, lease, local, children.Count, input.HostName, input.Now));
-        var advice = VolumeCommand.Advise(new VolumeFindings(input.HostName, input.Now, lease, local, children, input.Reconciler.IntervalSeconds))
+        var advice = VolumeCommand.Advise(new VolumeFindings(input.HostName, input.Now, lease, local, children, input.Reconciler.IntervalSeconds,
+                LocalVms: input.Scope.Listing, Volume: key))
             .Select(CliSpan.TextOf)
             .ToList();
         return (new ViewVolume(key.Pool, key.Name, disk, viewLease, attachments, new ViewChain(children, local?.Any(a => a.ThroughChain) ?? false),
@@ -241,7 +245,11 @@ public static class HostView
 
                     var disk = vm is null ? null : here.FirstOrDefault(a => a.Vm.Id == vm.Id);
                     var age = input.Now - l.RenewedUtc;
-                    var (status, hint) = vm is null
+                    var (status, hint) = l.IsPinned
+                        ? vm is null
+                            ? (listing is null ? "pinned (VMs not listed)" : "pinned, VM not on host", listing is null ? null : "<- nothing frees it: if the VM is gone for good, 'volume release-lease'")
+                            : ($"pinned (VM {vm.State}{(l.PinnedReason is { } why ? $", {why}" : "")})", vm.State == VmState.Saved ? "<- held until the VM is resumed or turned off" : null)
+                        : vm is null
                         ? (listing is null ? "? (VMs not listed)" : "VM not on host", listing is null ? null : "<- migrated? the new host's agent takes it over within one cycle")
                         : vm.State is VmState.Transitioning or VmState.Unknown ? ($"not renewed by design (VM {vm.State})", null)
                         : !allowed.IsAllowed(vm.Name) ? ("not renewed by design (VM not on the allow-list)", null)
@@ -299,10 +307,21 @@ public static class HostView
             }
         }
 
-        foreach (var h in held.Where(h => h.Status is "VM not on host" or "EXPIRED" or "disk not attached" or "renewal overdue"))
+        foreach (var vm in attached.Values.SelectMany(list => list).Select(a => a.Vm).Where(vm => vm.StopAction == VmAutomaticStopAction.Save).DistinctBy(vm => vm.Id))
+        {
+            problems.Add($"VM {vm.Name} has HyperVolume disks and its automatic stop action is Save (vmAutomaticStopSaves): a host shutdown saves it and its volumes stay held until it is resumed or turned off; set it to ShutDown");
+        }
+
+        if (input.HyperVUnavailableSince is { } since)
+        {
+            problems.Add($"this host's agent can't list its VMs since {since:u} (Hyper-V not answering): it only holds the leases it last saw (hold-only) and attaches, detaches and releases nothing");
+        }
+
+        foreach (var h in held.Where(h => h.Status is "VM not on host" or "EXPIRED" or "disk not attached" or "renewal overdue" or "pinned, VM not on host"))
         {
             problems.Add(h.Status switch
             {
+                "pinned, VM not on host" => $"{h.Pool}/{h.Name}: lease pinned by this host for VM {h.VmName}, which isn't on this host; nothing frees it automatically (volume release-lease once the VM is gone for good)",
                 "VM not on host" => $"{h.Pool}/{h.Name}: lease names this host for VM {h.VmName}, which isn't on this host",
                 "disk not attached" => $"{h.Pool}/{h.Name}: live lease of VM {h.VmName} on this host, which doesn't have the disk",
                 "EXPIRED" => $"{h.Pool}/{h.Name}: this host's lease for VM {h.VmName} expired (not renewed)",
@@ -311,7 +330,8 @@ public static class HostView
         }
 
         return new HeldByDocument(FormatVersion, input.HostName, input.Now, input.ServiceState,
-            held.Count(h => h.Status != "ok" && !h.Status.StartsWith("not renewed by design", StringComparison.Ordinal)), disks.Count(d => d.Problem), held, disks, input.Scope.Problem);
+            held.Count(h => h.Status != "ok" && !h.Status.StartsWith("not renewed by design", StringComparison.Ordinal) && !h.Status.StartsWith("pinned (VM", StringComparison.Ordinal)),
+            disks.Count(d => d.Problem), held, disks, input.Scope.Problem, input.HyperVUnavailableSince);
     }
 
     /// <summary>The reverse view: every VM in scope and its SCSI disks (file names only); the rest as a count.</summary>
@@ -337,7 +357,7 @@ public static class HostView
             }
 
             vms.Add(new VmView(vm.Id, vm.Name, vm.State.ToString(), pool, (assignment as PoolAssigned)?.Source.ToString(), (assignment as PoolRefused)?.Message,
-                vm.Scsi?.ControllerCount, vm.Scsi?.UsedSlots, vm.Checkpoints?.Count, vm.Checkpoints?.Type.ToString(), disks));
+                vm.Scsi?.ControllerCount, vm.Scsi?.UsedSlots, vm.Checkpoints?.Count, vm.Checkpoints?.Type.ToString(), disks, vm.StopAction.ToString()));
         }
 
         return new AttachmentsDocument(FormatVersion, input.HostName, input.Now, input.Scope.Listing is null ? null : input.Scope.ListedAtUtc, input.Scope.Problem, vms, input.Scope.Others);
@@ -373,6 +393,20 @@ public static class HostView
                 case "missing":
                     problems.Add($"{key}: no .vhdx and no lease (named by an attachment or --volume)");
                     break;
+            }
+
+            if (row.Lease is { Pinned: true, HostName: { } pinHost } hostPin
+                && !string.Equals(pinHost, input.HostName, StringComparison.OrdinalIgnoreCase)
+                && input.Hosts is { } hosts
+                && hosts.FirstOrDefault(h => string.Equals(h.Name, pinHost, StringComparison.OrdinalIgnoreCase)) is var known
+                && known is not { Live: true })
+            {
+                problems.Add($"{key}: lease pinned for VM {hostPin.OwnerVmName} by host {pinHost}, which has no live status ({(known is null ? "no status file" : $"last heartbeat {known.LastHeartbeatUtc:u}")}): nothing frees it automatically; if {pinHost} won't return, 'volume release-lease'");
+            }
+
+            if (row.Lease is { Pinned: true } pinned)
+            {
+                problems.Add($"{key}: lease pinned for VM {pinned.OwnerVmName} on host {pinned.HostName}{(pinned.PinnedUtc is { } at ? $" since {at:u}" : "")}{(pinned.PinnedReason is { } why ? $" ({why})" : "")}: held, with no expiry, until the VM is resumed or turned off");
             }
 
             if (row.Lease is { RenewedUtc: { } renewed, AcquiredUtc: { } acquired })

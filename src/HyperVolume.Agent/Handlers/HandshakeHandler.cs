@@ -78,7 +78,7 @@ public sealed class HandshakeHandler(
                     ScsiFreeSlots = vm.Scsi?.FreeSlots,
                     ManagedAttachedCount = managed,
                     MaxManagedVolumes = vm.Scsi is { } scsi ? managed + scsi.FreeSlots : null,
-                    Warnings = [.. Warnings(vm), .. SyncWarnings(hostSync.Current)],
+                    Warnings = [.. Warnings(vm), .. HostWarnings(snapshot), .. SyncWarnings(hostSync.Current)],
                 };
 
             default:
@@ -142,6 +142,13 @@ public sealed class HandshakeHandler(
         return warnings;
     }
 
+    /// <summary>This host can't list its VMs: the inventory is the last good one, republished by hold-only cycles.</summary>
+    internal static IReadOnlyList<HandshakeWarning> HostWarnings(VolumeInventorySnapshot snapshot) =>
+        snapshot.HyperVUnavailableSince is null ? [] : [new HandshakeWarning(HandshakeWarningCode.HyperVUnavailable, HyperVUnavailableMessage)];
+
+    public const string HyperVUnavailableMessage =
+        "Hyper-V on this VM's host isn't answering, so volumes can't be attached or detached here until it does. The agent keeps holding this host's volumes meanwhile. An administrator should check the agent log on the Hyper-V host (and restart the Hyper-V Virtual Machine Management service if it is stuck).";
+
     public const string ConfigOutOfSyncMessage =
         "Another Hyper-V host using this storage applied different HyperVolume cluster settings (cluster.json). An administrator should check the agent log on this VM's Hyper-V host, which names the hosts.";
 
@@ -154,6 +161,7 @@ public sealed class HandshakeHandler(
         var warnings = new List<HandshakeWarning>();
         if (vm.Checkpoints is not { } checkpoints)
         {
+            AddStopActionWarning(vm, warnings);
             return warnings;
         }
 
@@ -169,7 +177,18 @@ public sealed class HandshakeHandler(
                 $"VM {vm.VmName} has {checkpoints.Count} checkpoint(s); attaching volumes is refused until they are merged or deleted."));
         }
 
+        AddStopActionWarning(vm, warnings);
         return warnings;
+    }
+
+    /// <summary>The VM's automatic stop action is Save (B4 (b)): a host shutdown saves it with its volumes' state in memory.</summary>
+    private static void AddStopActionWarning(VmSnapshot vm, List<HandshakeWarning> warnings)
+    {
+        if (vm.StopAction == VmAutomaticStopAction.Save)
+        {
+            warnings.Add(new HandshakeWarning(HandshakeWarningCode.VmAutomaticStopSaves,
+                $"VM {vm.VmName}'s automatic stop action is Save: a host shutdown saves it with its volumes' state in memory, and its volumes stay held until it is resumed or turned off. Node VMs should shut down cleanly. On the host: Set-VM -Name '{vm.VmName}' -AutomaticStopAction ShutDown"));
+        }
     }
 
     private static double ToGB(long bytes) => Math.Round(bytes / (double)PoolQuota.BytesPerGB, 2);

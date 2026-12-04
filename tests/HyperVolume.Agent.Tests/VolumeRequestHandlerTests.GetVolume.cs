@@ -163,13 +163,14 @@ public sealed partial class VolumeRequestHandlerTests
     }
 
     [Fact]
-    public async Task GetVolume_HyperVListingFails_IsHyperVError()
+    public async Task GetVolume_HyperVListingFails_IsNotReady()
     {
         await Inventory();
         await Create("pvc-a", GiB);
         _hyperV.QueryError = "WMI down (test)";
 
-        Assert.Equal(ErrorCode.HyperVError, ErrorCodeOf(await GetVolume("pvc-a")));
+        // Retryable (plan 06 B): a failing or stuck VMMS clears; the leases are held meanwhile.
+        Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await GetVolume("pvc-a")));
     }
 
     [Fact]

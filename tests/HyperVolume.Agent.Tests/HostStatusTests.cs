@@ -94,6 +94,37 @@ public sealed class HostStatusTests : IDisposable
     }
 
     [Fact]
+    public async Task HyperVUnavailableSince_IsWrittenWhenItChanges_NotOnlyAtTheHeartbeat()
+    {
+        var holds = new Reconciliation.LeaseHoldState();
+        using var service = new HostStatusService(new AgentOptions(), _rootState, _config, _host, new PlainPoolFolderCreator(), _time, _log, holds);
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.Null(HostStatusService.Read(MyFile, out _)!.HyperVUnavailableSinceUtc);
+
+        var since = _time.GetUtcNow();
+        _time.Advance(TimeSpan.FromMinutes(1));
+        holds.SetUnavailableSince(since);
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.Equal(since, HostStatusService.Read(MyFile, out _)!.HyperVUnavailableSinceUtc);
+        Assert.NotNull(Read(MyFile)["hyperVUnavailableSinceUtc"]);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        holds.SetUnavailableSince(null);
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.Null(HostStatusService.Read(MyFile, out _)!.HyperVUnavailableSinceUtc);
+    }
+
+    [Fact]
+    public void OldStatusFile_WithoutTheField_StillParses()
+    {
+        var status = HostStatusService.Parse(
+            System.Text.Encoding.UTF8.GetBytes("""{"hostName":"hv02","agentVersion":"0.1.0","appliedConfigHash":"a","appliedAtUtc":null,"lastHeartbeatUtc":"2026-12-04T10:00:00+00:00","storageId":null}"""), out _);
+
+        Assert.NotNull(status);
+        Assert.Null(status.HyperVUnavailableSinceUtc);
+    }
+
+    [Fact]
     public async Task RootUnavailable_WritesNothing()
     {
         _rootState.Available = false;

@@ -168,11 +168,14 @@ public sealed record ServiceFact(bool Installed, string? State, string? StartMod
 public sealed record InstallFact(string? MsiVersion, string? ExeVersion);
 
 /// <summary>A host from <c>_hosts</c>, compared with this one.</summary>
-public sealed record OtherHost(string Name, bool Live, string? Hash, bool SameHash, Guid? StorageId, bool SameStorageId, DateTimeOffset LastHeartbeatUtc);
+/// <param name="HyperVUnavailableSince">That host's agent can't list its VMs since then (it holds its leases and changes nothing).</param>
+public sealed record OtherHost(
+    string Name, bool Live, string? Hash, bool SameHash, Guid? StorageId, bool SameStorageId, DateTimeOffset LastHeartbeatUtc, DateTimeOffset? HyperVUnavailableSince = null);
 
 public sealed record ConfigFact(
     string? SharedHash, bool? SharedValid, int SharedErrors, string Source, string? Note, string? MyAppliedHash,
-    IReadOnlyList<OtherHost> Hosts, IReadOnlyList<string> OutOfSync, IReadOnlyList<string> StorageIdMismatches, string LogLevels);
+    IReadOnlyList<OtherHost> Hosts, IReadOnlyList<string> OutOfSync, IReadOnlyList<string> StorageIdMismatches, string LogLevels,
+    DateTimeOffset? MyHyperVUnavailableSince = null);
 
 public sealed record PoolFact(string Name, bool Configured, int? Volumes, long? VirtualBytes, long? FileBytes, string? Problem);
 

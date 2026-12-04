@@ -295,6 +295,15 @@ public sealed class FakeHyperVHost : IHyperVHost
         _vms[index] = _vms[index] with { State = state, EnabledState = state == VmState.Off ? (ushort)3 : (ushort)2 };
     }
 
+    public void SetStopAction(Guid vmId, VmAutomaticStopAction stopAction)
+    {
+        var index = _vms.FindIndex(v => v.Id == vmId);
+        _vms[index] = _vms[index] with { StopAction = stopAction };
+    }
+
+    /// <summary>Takes a VM off this host (deleted, or migrated away).</summary>
+    public void RemoveVm(Guid vmId) => _vms.RemoveAll(v => v.Id == vmId);
+
     public static AttachedVirtualDisk Disk(string path, int controller = 0, int location = 1) =>
         new(path, controller, location, new DiskWmiReference($"disk-{location}", $"drive-{location}"), ControllerVmbusIdFor(controller));
 

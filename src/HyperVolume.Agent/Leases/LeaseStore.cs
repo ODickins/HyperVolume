@@ -19,6 +19,40 @@ public interface ILeaseStore
     Task<LeaseReleaseResult> ReleaseAsync(VolumeKey volume, Guid vmId, CancellationToken cancellationToken);
 
     Task<LeaseReadResult> ReadAsync(VolumeKey volume, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Acquires (as <see cref="TryAcquireAsync"/>: free, expired, corrupt past its hold time, or already the caller's) and
+    /// writes the lease <b>pinned</b>: <see cref="Lease.ExpiresUtc"/> = <see cref="Lease.PinnedExpiry"/>, this host,
+    /// renewed now, <paramref name="reason"/>. An already pinned lease keeps its <see cref="Lease.PinnedUtc"/>. The
+    /// result's <see cref="AcquireKind"/> tells whether the caller already held it.
+    /// </summary>
+    Task<LeaseAcquireResult> PinAsync(VolumeKey volume, Guid vmId, string vmName, string reason, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The hold renewal: renews only when the caller's VM owns the lease <b>and</b> its <see cref="Lease.HostName"/> is
+    /// this host (checked inside the exclusive read-modify-write), keeping a pin as it is (a pinned lease only gets
+    /// <see cref="Lease.RenewedUtc"/>). A lease owned elsewhere (another VM, or this VM via another host: a migration
+    /// destination took over) is <see cref="LeaseHeldByOther"/>, left untouched. <b>Expiry:</b> an unexpired lease is
+    /// renewed; an expired one only when it expired less than <paramref name="reviveWithin"/> ago (a lease this host let
+    /// lapse itself, e.g. while a hung Hyper-V call held its cycle up: nobody else took it, since owner and host are
+    /// unchanged), else <see cref="LeaseLapsed"/>, untouched. <see cref="TimeSpan.Zero"/> never revives.
+    /// </summary>
+    Task<LeaseRenewResult> RenewIfHostAsync(VolumeKey volume, Guid vmId, TimeSpan reviveWithin, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The PRESHUTDOWN pin (review item 2): pins only a lease the caller's VM owns, whose <see cref="Lease.HostName"/> is
+    /// this host and that hasn't expired, decided inside the exclusive handle. Never creates a lease, never takes one
+    /// over, never rewrites another host's name: <see cref="NoLease"/>, <see cref="LeaseHeldByOther"/> (another VM, or
+    /// this VM via another host) or <see cref="LeaseLapsed"/>, all untouched.
+    /// </summary>
+    Task<LeaseRenewResult> PinIfHostAsync(VolumeKey volume, Guid vmId, string reason, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The manual release (<c>volume release-lease</c>): deletes the lease only if it is still exactly
+    /// <paramref name="expected"/> (owner, generation, host and pin state), inside the exclusive handle; otherwise
+    /// <see cref="LeaseChanged"/> and nothing is deleted. Never deletes a corrupt lease (it frees itself after last write + TTL).
+    /// </summary>
+    Task<LeaseForceReleaseResult> ReleaseIfUnchangedAsync(VolumeKey volume, Lease expected, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -113,6 +147,133 @@ public sealed class LeaseStore(
             CorruptFile corrupt => Keep<LeaseReadResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
         }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
 
+    public Task<LeaseAcquireResult> PinAsync(VolumeKey volume, Guid vmId, string vmName, string reason, CancellationToken cancellationToken) =>
+        RunAsync<LeaseAcquireResult>(volume, state =>
+        {
+            var now = timeProvider.GetUtcNow();
+            return state switch
+            {
+                MissingFile => Write<LeaseAcquireResult>(Pinned(NewLease(volume, vmId, vmName, now, generation: 1), reason, now), lease => new LeaseAcquired(lease, AcquireKind.Created, null)),
+                ValidFile { Lease: var current } when current.IsOwnedBy(vmId) =>
+                    Write<LeaseAcquireResult>(Pinned(Refresh(current, vmName, now), reason, now, current), lease => new LeaseAcquired(lease, AcquireKind.AlreadyOwned, current)),
+                ValidFile { Lease: var current } when current.IsExpired(now) =>
+                    Write<LeaseAcquireResult>(Pinned(NewLease(volume, vmId, vmName, now, current.Generation + 1), reason, now), lease => new LeaseAcquired(lease, AcquireKind.TookOverExpired, current)),
+                ValidFile { Lease: var current } => Keep<LeaseAcquireResult>(new LeaseHeldByOther(current)),
+                CorruptFile corrupt when now >= corrupt.HeldUntilUtc =>
+                    Write<LeaseAcquireResult>(Pinned(NewLease(volume, vmId, vmName, now, generation: 1), reason, now), lease => new LeaseAcquired(lease, AcquireKind.TookOverCorrupt, null)),
+                CorruptFile corrupt => Keep<LeaseAcquireResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
+            };
+        }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
+
+    public Task<LeaseRenewResult> RenewIfHostAsync(VolumeKey volume, Guid vmId, TimeSpan reviveWithin, CancellationToken cancellationToken) =>
+        RunAsync<LeaseRenewResult>(volume, state =>
+        {
+            var now = timeProvider.GetUtcNow();
+            return state switch
+            {
+                MissingFile => Keep<LeaseRenewResult>(new NoLease()),
+                ValidFile { Lease: var current } when current.IsOwnedBy(vmId) && IsThisHost(current) && current.IsExpired(now) && now - current.ExpiresUtc >= reviveWithin =>
+                    Keep<LeaseRenewResult>(new LeaseLapsed(current)),
+                ValidFile { Lease: var current } when current.IsOwnedBy(vmId) && IsThisHost(current) =>
+                    Write<LeaseRenewResult>(current.IsPinned ? current with { RenewedUtc = now, AgentVersion = AgentInfo.Version } : Refresh(current, current.OwnerVmName, now),
+                        lease => new LeaseRenewed(lease)),
+                ValidFile { Lease: var current } => Keep<LeaseRenewResult>(new LeaseHeldByOther(current)),
+                CorruptFile corrupt => Keep<LeaseRenewResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
+            };
+        }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
+
+    public Task<LeaseRenewResult> PinIfHostAsync(VolumeKey volume, Guid vmId, string reason, CancellationToken cancellationToken) =>
+        RunAsync<LeaseRenewResult>(volume, state =>
+        {
+            var now = timeProvider.GetUtcNow();
+            return state switch
+            {
+                MissingFile => Keep<LeaseRenewResult>(new NoLease()),
+                ValidFile { Lease: var current } when !current.IsOwnedBy(vmId) || !IsThisHost(current) => Keep<LeaseRenewResult>(new LeaseHeldByOther(current)),
+                ValidFile { Lease: var current } when current.IsExpired(now) => Keep<LeaseRenewResult>(new LeaseLapsed(current)),
+                ValidFile { Lease: var current } =>
+                    Write<LeaseRenewResult>(Pinned(current with { RenewedUtc = now, AgentVersion = AgentInfo.Version }, reason, now, current), lease => new LeaseRenewed(lease)),
+                CorruptFile corrupt => Keep<LeaseRenewResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
+            };
+        }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
+
+    public Task<LeaseForceReleaseResult> ReleaseIfUnchangedAsync(VolumeKey volume, Lease expected, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        return RunAsync(volume, state => DecideRelease(state, expected), reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="ReleaseIfUnchangedAsync"/> for the CLI (<c>volume release-lease</c>), which has no running store: the
+    /// same exclusive-handle compare-and-delete on <paramref name="path"/>, sharing violations retried with jitter (an
+    /// agent renewing it at that moment) and then <see cref="LeaseContended"/>.
+    /// </summary>
+    public static LeaseForceReleaseResult ReleaseIfUnchanged(string path, VolumeKey volume, TimeSpan ttl, Lease expected)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        var lastProblem = "";
+        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            try
+            {
+                if (TryRunOnce(path, volume, ttl, state => DecideRelease(state, expected), out var result))
+                {
+                    return result;
+                }
+            }
+            catch (DirectoryNotFoundException ex)
+            {
+                return new LeaseRootUnavailable(ex.Message);
+            }
+            catch (IOException ex) when (IsContention(ex))
+            {
+                lastProblem = ex.Message;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                lastProblem = ex.Message;
+            }
+            catch (IOException ex)
+            {
+                return new LeaseContended($"I/O error on {path}: {ex.Message}");
+            }
+
+            if (attempt < MaxAttempts)
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(Random.Shared.Next(25, 75) * attempt));
+            }
+        }
+
+        return new LeaseContended($"lease file stayed locked after {MaxAttempts} attempts: {lastProblem}");
+    }
+
+    private static Plan<LeaseForceReleaseResult> DecideRelease(FileState state, Lease expected) => state switch
+    {
+        MissingFile => Keep<LeaseForceReleaseResult>(new NoLease()),
+        ValidFile { Lease: var current } when SameHold(current, expected) =>
+            new Plan<LeaseForceReleaseResult>(Action.Delete, null, new LeaseReleased(current)),
+        ValidFile { Lease: var current } => Keep<LeaseForceReleaseResult>(new LeaseChanged(current)),
+        CorruptFile corrupt => Keep<LeaseForceReleaseResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
+        _ => Keep<LeaseForceReleaseResult>(new LeaseContended("unexpected lease state")),
+    };
+
+    /// <summary>Owner, generation, host and pin state: what <c>volume release-lease</c> checked before deleting.</summary>
+    internal static bool SameHold(Lease current, Lease expected) =>
+        current.OwnerVmId == expected.OwnerVmId
+        && current.Generation == expected.Generation
+        && string.Equals(current.HostName, expected.HostName, StringComparison.OrdinalIgnoreCase)
+        && current.IsPinned == expected.IsPinned;
+
+    private bool IsThisHost(Lease lease) => string.Equals(lease.HostName, host.HostName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Pinned: the far-future expiry, the reason, and when (kept from <paramref name="previous"/> if it was already pinned).</summary>
+    private static Lease Pinned(Lease lease, string reason, DateTimeOffset now, Lease? previous = null) => lease with
+    {
+        ExpiresUtc = Lease.PinnedExpiry,
+        PinnedUtc = previous is { IsPinned: true, PinnedUtc: { } since } ? since : now,
+        PinnedReason = reason,
+    };
+
     private static Plan<TResult> Keep<TResult>(TResult result) => new(Action.Keep, null, result);
 
     private static Plan<TResult> Write<TResult>(Lease lease, Func<Lease, TResult> result) => new(Action.Write, lease, result(lease));
@@ -131,6 +292,7 @@ public sealed class LeaseStore(
         AgentVersion = AgentInfo.Version,
     };
 
+    /// <summary>A normal renewal by this host: the TTL from now, and never a pin (a renewal unpins).</summary>
     private Lease Refresh(Lease current, string vmName, DateTimeOffset now) => current with
     {
         OwnerVmName = vmName,
@@ -138,6 +300,8 @@ public sealed class LeaseStore(
         RenewedUtc = now,
         ExpiresUtc = now + options.CurrentValue.Ttl,
         AgentVersion = AgentInfo.Version,
+        PinnedUtc = null,
+        PinnedReason = null,
     };
 
     private async Task<TResult> RunAsync<TResult>(
@@ -159,7 +323,7 @@ public sealed class LeaseStore(
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                if (TryRunOnce(path, volume, decide, out var result))
+                if (TryRunOnce(path, volume, options.CurrentValue.Ttl, decide, out var result))
                 {
                     return result;
                 }
@@ -197,7 +361,7 @@ public sealed class LeaseStore(
     }
 
     /// <summary>One locked read-decide-write. Returns false only when a create lost a race and must be retried.</summary>
-    private bool TryRunOnce<TResult>(string path, VolumeKey volume, Func<FileState, Plan<TResult>> decide, out TResult result)
+    private static bool TryRunOnce<TResult>(string path, VolumeKey volume, TimeSpan ttl, Func<FileState, Plan<TResult>> decide, out TResult result)
     {
         FileStream stream;
         try
@@ -217,7 +381,7 @@ public sealed class LeaseStore(
 
         using (stream)
         {
-            var plan = decide(ReadState(stream, volume));
+            var plan = decide(ReadState(stream, volume, ttl));
             switch (plan.Action)
             {
                 case Action.Write:
@@ -259,8 +423,6 @@ public sealed class LeaseStore(
             return false;
         }
     }
-
-    private FileState ReadState(FileStream stream, VolumeKey volume) => ReadState(stream, volume, options.CurrentValue.Ttl);
 
     private static FileState ReadState(FileStream stream, VolumeKey volume, TimeSpan ttl)
     {

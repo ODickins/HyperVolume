@@ -32,6 +32,11 @@ volume ID (`kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'`) is `<st
   ```powershell
   Get-VM <node-vm> | Set-VM -CheckpointType Disabled
   ```
+- Node VMs should **shut down** when their host does, not be saved (Hyper-V's default automatic stop action is Save,
+  which keeps a VM's volumes held, with their state in its saved memory, until it is resumed or turned off; §12):
+  ```powershell
+  Get-VM <node-vm> | Set-VM -AutomaticStopAction ShutDown
+  ```
 - Exclude node VMs from VM-level backup (a backup checkpoint chains the attached VHDXs; design §12).
 - The node VMs must reach the agent over vsock. From a node (needs `socat`): `echo '{"type":"ping"}' | socat -t 5 - VSOCK-CONNECT:2:54810`
   must print a `pong` line.
@@ -156,6 +161,7 @@ The driver log (JSON lines) should show, in order: `starting in Node mode`, `Sta
 | `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `pool resolve --vm <name>` on the host says why; `cluster.json` (`pool` commands); the agent log names the VM and reason (`& $agent logs --level wrn --grep <vm>`) |
 | provisioner container restarting, log `Failed to get node info` | agent not ready within 60 s of start (e.g. a brand-new VM the agent hasn't inventoried yet) | wait; it settles once the agent's inventory includes the VM |
 | `checkpointsEnabled` / `hasCheckpoints` warnings (and a `CheckpointWarning` Node event) | node VM can take checkpoints | `Set-VM -CheckpointType Disabled`; remove existing checkpoints (README "Backups and checkpoints") |
+| `vmAutomaticStopSaves` warning (and an `AgentWarning` Node event) | the node VM's automatic stop action is Save | `Set-VM -AutomaticStopAction ShutDown` (§12) |
 | node pod 3/4 Ready: the driver container isn't Ready | `/readyz` failing: agent not ready, self-check failed, or storage ID changed | read the reasons (`readyz` above, or the driver log); §8 |
 
 ### First PVC
@@ -196,9 +202,13 @@ chain, a one-line verdict (`Verdict:`, the same words a support snapshot's `volu
   its host: `Get-VMHardDiskDrive -VMName <vm> | Where-Object Path -like '*\<pv name>.vhdx' | Remove-VMHardDiskDrive`
   (the data stays; that VM loses the disk);
 - the owner's host is down: **wait** for the lease to expire (`Leases.TtlSeconds`, 120 s by default); `volume show`
-  prints when.
+  prints when. A **pinned** lease (`volume show`: "held while the VM is saved: expires never") never expires: its VM is
+  saved (§12). Resume it or discard its saved state on its host; if that VM or its host is gone for good,
+  `& $agent volume release-lease --name <pv name> --confirm` (§12);
+- the owner's host can't list its VMs (`volume show`: "can't list its VMs since …"): its agent holds the lease on
+  purpose until Hyper-V answers again (§11).
 
-Never delete a `.lease` file or the `.vhdx` by hand. `node.kubernetes.io/out-of-service` taints do nothing here.
+Never delete a `.lease` file or the `.vhdx` by hand: `volume release-lease` is the only way to free a lease yourself. `node.kubernetes.io/out-of-service` taints do nothing here.
 
 ## 3. Orphaned volume
 The driver checks every 5 minutes (first after 1 minute) for disks the agent says are attached to its VM that nothing
@@ -359,7 +369,7 @@ bounded sets only, never a volume name):
 | `hypervolume_csi_rpc_duration_seconds` (histogram) | `method`, `code` | every CSI call: method name, gRPC status |
 | `hypervolume_csi_agent_request_duration_seconds` (histogram) | `request`, `result` | every agent request: wire type; `ok`, the agent's error code, or `unauthorized`, `keyUnavailable`, `unreachable`, `connectionLost`, `badReply`, `timeout`, `handshakeRefused` |
 | `hypervolume_csi_ready`, `hypervolume_csi_agent_ready`, `hypervolume_csi_self_check_passed`, `hypervolume_csi_storage_id_changed` | | 1/0: `/readyz` and its parts (node mode) |
-| `hypervolume_csi_handshake_warnings` | `code` | warnings in the last handshake (`checkpointsEnabled`, `hasCheckpoints`, `configOutOfSync`, `storageIdMismatch`) |
+| `hypervolume_csi_handshake_warnings` | `code` | warnings in the last handshake (`checkpointsEnabled`, `hasCheckpoints`, `configOutOfSync`, `storageIdMismatch`, `hyperVUnavailable`, `vmAutomaticStopSaves`) |
 | `hypervolume_csi_orphan_volumes`, `hypervolume_csi_orphan_volumes_reported_total` | | §3 |
 | `hypervolume_csi_node_events_total` | `reason` | events emitted (below) |
 | `hypervolume_csi_scsi_free_slots`, `hypervolume_csi_volumes_attached`, `hypervolume_csi_volumes_max` | | the VM's SCSI capacity (last handshake) |
@@ -384,7 +394,7 @@ kubectl get events -n default --field-selector involvedObject.kind=Node,source=c
 | `OrphanedVolume` | a volume is attached to the node but nothing uses it (one event per volume) | §3 |
 | `StorageIdChanged` | the node's storage ID changed since the driver started | §6 |
 | `CheckpointWarning` | the node VM can take, or has, checkpoints | §1 step 4 table |
-| `AgentWarning` | the agent reports another host with a different `cluster.json` or storage ID | the agent log (`& $agent logs --level wrn` on the host); `config validate` / `storage show` on each host |
+| `AgentWarning` | the agent reports another host with a different `cluster.json` or storage ID, Hyper-V on this node's host not answering (`hyperVUnavailable`), or this node VM saving at a host shutdown (`vmAutomaticStopSaves`) | the agent log (`& $agent logs --level wrn` on the host); `config validate` / `storage show` on each host; §11; §12 |
 | `SelfCheckFailed` | the startup self-check failed (kubelet dir, propagation, host `/dev`) | §1 step 4 table; deploy README |
 | `NoFreeScsiSlots` | the node VM has no free SCSI location: new volumes can't attach | add a SCSI controller to the VM |
 
@@ -451,3 +461,55 @@ loaded (the root unavailable, `_keys` with the wrong permissions) it says so lou
 search them yourself before sending. The snapshot does contain
 host, VM, pool and cluster names, paths, IP addresses, account names and event text: `README.txt` in each snapshot
 lists it all. The folders and the zip are readable by SYSTEM and Administrators only.
+
+## 11. Hyper-V not answering (stuck VMMS)
+Symptoms: the agent logs an Error "Hyper-V isn't answering: the VMs on this host can't be listed since …" (then a
+Warning every 15 minutes while it lasts); node VMs on that host get a `hyperVUnavailable` handshake warning (an
+`AgentWarning` Node event); pods on those nodes stay `ContainerCreating` (NodeStage answers `Unavailable` within
+`Agent:HyperVTimeoutSeconds`, 30 s by default, and kubelet retries); `volume show` on any host prints "<host>'s agent
+can't list its VMs since …" for that host's leases (from `_hosts\<host>.json`, `hyperVUnavailableSinceUtc`).
+
+What the agent does: every Hyper-V call is bounded (`Agent:HyperVTimeoutSeconds`); while its VMs can't be listed it
+**holds** exactly the leases its last good cycle held (renewing them as usual, pinned ones stay pinned) and changes
+nothing else: no attach, detach, release or clean-up. Running VMs keep their volumes, and no other host can take them.
+After an agent restart during the outage it holds this host's own live leases from the lease files. There is no time
+limit: the leases are freed only when Hyper-V answers again (normal rules resume, logged at Information) or a human acts.
+
+Recover:
+1. Restart VMMS on that host: `Restart-Service vmms` (running VMs keep running). The agent recovers on its next cycle.
+2. A VM that must be freed while VMMS stays stuck: end that VM's worker process (it powers the VM off hard):
+   ```powershell
+   Get-CimInstance Win32_Process -Filter "Name='vmwp.exe'" | Where-Object CommandLine -match '<vm id>' | Invoke-CimMethod -MethodName Terminate
+   ```
+   then, if the agent still can't list the VMs, `& $agent volume release-lease --name <pv name> --confirm --force`
+   (`--force` because Hyper-V can't confirm the VM is off; check it first).
+
+## 12. Saved node VMs
+A saved VM's worker process has exited, so nothing locks its VHDX, but its memory (a mounted filesystem, a dirty cache)
+still holds the volume's state: if another node wrote the disk, resuming the saved VM would corrupt it. So the agent
+**pins** the leases of a saved VM (no expiry: `volume show` prints "held while the VM is saved: expires never"; the
+lease file's `expiresUtc` is `9999-01-01T00:00:00Z`) for as long as it stays saved, whatever happens to the agent or
+the host. A VM that is saving keeps its normal lease, renewed, until it is saved. Another node's NodeStage of such a
+volume gets `volumeInUse` ("… while that VM is saved").
+
+To free the volumes, on the VM's host:
+- resume it (`Start-VM -Name <vm>`): its leases go back to the normal TTL; or
+- discard its saved state (`Remove-VMSavedState -VMName <vm>`; `Stop-VM -Name <vm> -TurnOff` too): the VM is then off
+  and the agent detaches its disks and releases the leases within `Reconciler:IntervalSeconds`.
+
+Nothing frees a pinned lease automatically. When the saved VM was deleted, or its host is gone for good, release it
+by hand (elevated, audited), from any host:
+
+```powershell
+& $agent volume release-lease --name <pv name> --confirm      # add --pool <name> for a non-default pool
+```
+
+It refuses while a VM on this host that isn't off has the disk (never overridable), and without `--force` when this
+host's VMs can't be listed, when the lease's host is live (release it there), or when the failover cluster still has a
+VM resource for that VM. It deletes the lease only if it is still exactly what it checked.
+
+**Host shutdown.** Hyper-V's default automatic stop action is Save, so a host reboot saves its node VMs. The agent pins
+the leases of VMs with that action when Windows announces the shutdown (PRESHUTDOWN, at most 25 s; the MSI gives the
+service 30 s), so their volumes stay held while the host is down, and it warns about such VMs (the agent log, the
+`vmAutomaticStopSaves` handshake warning, `volume show`, the support snapshot). Prefer
+`Set-VM -AutomaticStopAction ShutDown` on node VMs: they then shut down cleanly and their volumes are freed.

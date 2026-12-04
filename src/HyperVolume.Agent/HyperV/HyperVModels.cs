@@ -51,9 +51,23 @@ public sealed record VmCheckpoints(int Count, CheckpointType Type)
     public static readonly VmCheckpoints None = new(0, CheckpointType.Disabled);
 }
 
+/// <summary>
+/// What Hyper-V does with the VM when the host shuts down (<c>Msvm_VirtualSystemSettingData.AutomaticShutdownAction</c>
+/// of the realized settings: 2 Turn off, 3 Save, 4 Shut down). Node VMs should shut down: a saved VM keeps its volumes'
+/// state in memory, and a turned-off one loses unwritten data.
+/// </summary>
+public enum VmAutomaticStopAction
+{
+    Unknown,
+    TurnOff,
+    Save,
+    ShutDown,
+}
+
 /// <param name="Notes">The VM's Notes (<c>Msvm_VirtualSystemSettingData.Notes</c>, lines joined with <c>\n</c>), or null.</param>
 /// <param name="Scsi">SCSI slot usage; null if unknown.</param>
 /// <param name="Checkpoints">Checkpoint count and configured type; null if unknown.</param>
+/// <param name="StopAction">The automatic stop action (what a host shutdown does to the VM).</param>
 public sealed record VirtualMachine(
     Guid Id,
     string Name,
@@ -62,7 +76,8 @@ public sealed record VirtualMachine(
     IReadOnlyList<AttachedVirtualDisk> Disks,
     string? Notes = null,
     ScsiSlotUsage? Scsi = null,
-    VmCheckpoints? Checkpoints = null)
+    VmCheckpoints? Checkpoints = null,
+    VmAutomaticStopAction StopAction = VmAutomaticStopAction.Unknown)
 {
     public bool IsOff => State == VmState.Off;
 }
@@ -79,7 +94,18 @@ public sealed record VirtualDiskSize(long VirtualSizeBytes);
 /// carries only a generic description and <see cref="WmiCode"/> (e.g. <c>job error 32768</c>, <c>returned 4096</c>,
 /// <c>native error 5</c>), which names no file.
 /// </summary>
-public sealed record HyperVError(string Message, string? WmiCode = null);
+/// <param name="TimedOut">
+/// Hyper-V didn't answer within <c>Agent:HyperVTimeoutSeconds</c> (or the call was refused at once because earlier calls
+/// are stuck: see <see cref="GuardedHyperVHost"/>). Requests answer it with the retryable <c>notReady</c>, never a
+/// definite failure: the operation may still complete.
+/// </param>
+public sealed record HyperVError(string Message, string? WmiCode = null, bool TimedOut = false)
+{
+    /// <summary>The <see cref="WmiCode"/> of a timed-out call.</summary>
+    public const string TimedOutCode = "timed out";
+
+    public static HyperVError Timeout(string message) => new(message, TimedOutCode, TimedOut: true);
+}
 
 public union VirtualMachineQueryResult(VirtualMachineList, HyperVError);
 
@@ -160,15 +186,28 @@ public static class VmStateMapper
 {
     /// <summary>
     /// CIM_EnabledLogicalElement.EnabledState plus the Hyper-V extensions (32768+).
-    /// Anything unexpected is <see cref="VmState.Unknown"/>, which the reconciler skips.
+    /// Anything unexpected is <see cref="VmState.Unknown"/>, which the reconciler treats like a transitional state (it
+    /// keeps renewing its own lease, and changes nothing else). 32779 FastSaved is Saved (its lease is pinned);
+    /// 32780 FastSaving, like 32773 Saving, is transitional. <b>Verify on a host</b> whether <c>vmwp</c> keeps the disk
+    /// open in FastSaved.
     /// </summary>
     public static VmState FromEnabledState(ushort enabledState) => enabledState switch
     {
         2 => VmState.Running,
         3 => VmState.Off,
-        6 or 32769 => VmState.Saved,
+        6 or 32769 or 32779 => VmState.Saved,
         9 or 32768 => VmState.Paused,
-        4 or 10 or 32770 or 32771 or 32773 or 32774 or 32776 or 32777 => VmState.Transitioning,
+        4 or 10 or 32770 or 32771 or 32773 or 32774 or 32776 or 32777 or 32780 => VmState.Transitioning,
         _ => VmState.Unknown,
     };
+
+    /// <summary><c>AutomaticShutdownAction</c>: 2 Turn off, 3 Save, 4 Shut down.</summary>
+    public static VmAutomaticStopAction StopActionFrom(object? value) =>
+        (value is null ? null : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)) switch
+        {
+            "2" => VmAutomaticStopAction.TurnOff,
+            "3" => VmAutomaticStopAction.Save,
+            "4" => VmAutomaticStopAction.ShutDown,
+            _ => VmAutomaticStopAction.Unknown,
+        };
 }

@@ -10,13 +10,18 @@ using HyperVolume.Agent.Volumes;
 namespace HyperVolume.Agent.Cluster;
 
 /// <summary><c>&lt;VhdRoot&gt;\_hosts\&lt;hostname&gt;.json</c>: what one agent is running on.</summary>
+/// <param name="HyperVUnavailableSinceUtc">
+/// Since when that host's agent can't list its VMs (it holds the leases it last saw and changes nothing); null while
+/// Hyper-V answers. Lets other hosts' <c>volume show</c>/<c>support</c> say why a lease is being held.
+/// </param>
 public sealed record HostStatus(
     string HostName,
     string AgentVersion,
     string? AppliedConfigHash,
     DateTimeOffset? AppliedAtUtc,
     DateTimeOffset LastHeartbeatUtc,
-    Guid? StorageId);
+    Guid? StorageId,
+    DateTimeOffset? HyperVUnavailableSinceUtc = null);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true)]
 [JsonSerializable(typeof(HostStatus))]
@@ -50,7 +55,8 @@ public sealed class HostStatusService(
     HostIdentity host,
     IPoolFolderCreator folderCreator,
     TimeProvider timeProvider,
-    ILogger<HostStatusService> logger) : BackgroundService, IHostSyncState
+    ILogger<HostStatusService> logger,
+    LeaseHoldState? holdState = null) : BackgroundService, IHostSyncState
 {
     public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(15);
@@ -59,7 +65,7 @@ public sealed class HostStatusService(
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly TimedSuppressor _warnings = new(timeProvider, WarningInterval);
     private volatile HostSyncFindings _findings = HostSyncFindings.None;
-    private (string? Hash, Guid? StorageId, DateTimeOffset At)? _lastWritten;
+    private (string? Hash, Guid? StorageId, DateTimeOffset? HyperVUnavailableSince, DateTimeOffset At)? _lastWritten;
     private volatile bool _applied;
 
     public HostSyncFindings Current => _findings;
@@ -69,6 +75,11 @@ public sealed class HostStatusService(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         clusterConfig.Applied += OnApplied;
+        if (holdState is not null)
+        {
+            holdState.AvailabilityChanged += OnAvailabilityChanged;
+        }
+
         try
         {
             await clusterConfig.WhenFirstLoaded.WaitAsync(stoppingToken).ConfigureAwait(false);
@@ -85,6 +96,10 @@ public sealed class HostStatusService(
         finally
         {
             clusterConfig.Applied -= OnApplied;
+            if (holdState is not null)
+            {
+                holdState.AvailabilityChanged -= OnAvailabilityChanged;
+            }
         }
     }
 
@@ -102,15 +117,17 @@ public sealed class HostStatusService(
             var now = timeProvider.GetUtcNow();
             var status = clusterConfig.Current;
             var storageId = vhdRoot.StorageId;
+            var unavailableSince = holdState?.HyperVUnavailableSince;
             var due = _applied
                 || _lastWritten is not { } last
                 || last.Hash != status.Hash
                 || last.StorageId != storageId
+                || last.HyperVUnavailableSince != unavailableSince
                 || now - last.At >= HeartbeatInterval;
             if (due)
             {
                 _applied = false;
-                Write(ready.Path, new HostStatus(host.HostName, AgentInfo.Version, status.Hash, status.AppliedAtUtc, now, storageId));
+                Write(ready.Path, new HostStatus(host.HostName, AgentInfo.Version, status.Hash, status.AppliedAtUtc, now, storageId, unavailableSince));
             }
 
             _findings = Compare(ready.Path, host.HostName, status.Hash, storageId, now,
@@ -124,6 +141,13 @@ public sealed class HostStatusService(
     }
 
     private void OnApplied(ClusterConfigStatus status)
+    {
+        _applied = true;
+        _ = Task.Run(() => RunOnceSafelyAsync(CancellationToken.None));
+    }
+
+    /// <summary>Written when the Hyper-V state changes, not only at the heartbeat (amendment S9).</summary>
+    private void OnAvailabilityChanged()
     {
         _applied = true;
         _ = Task.Run(() => RunOnceSafelyAsync(CancellationToken.None));
@@ -161,7 +185,7 @@ public sealed class HostStatusService(
 
             File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(status, HostStatusJsonContext.Default.HostStatus));
             File.Move(temp, path, overwrite: true);
-            _lastWritten = (status.AppliedConfigHash, status.StorageId, status.LastHeartbeatUtc);
+            _lastWritten = (status.AppliedConfigHash, status.StorageId, status.HyperVUnavailableSinceUtc, status.LastHeartbeatUtc);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -42,10 +42,24 @@ public sealed record LeaseContended(string Reason);
 /// <summary>The VHDX root is unavailable, so leases can't be read or written.</summary>
 public sealed record LeaseRootUnavailable(string Reason);
 
+/// <summary>
+/// A compare-and-delete found the lease different from what the caller checked (another owner, generation, host or pin
+/// state): nothing was deleted.
+/// </summary>
+public sealed record LeaseChanged(Lease Current);
+
 public union LeaseAcquireResult(LeaseAcquired, LeaseHeldByOther, LeaseCorrupt, LeaseContended, LeaseRootUnavailable);
 
-public union LeaseRenewResult(LeaseRenewed, NoLease, LeaseHeldByOther, LeaseCorrupt, LeaseContended, LeaseRootUnavailable);
+/// <summary>
+/// The caller's own lease, but it expired longer ago than the caller allows reviving (<c>RenewIfHostAsync</c>,
+/// <c>PinIfHostAsync</c>): left untouched.
+/// </summary>
+public sealed record LeaseLapsed(Lease Lease);
+
+public union LeaseRenewResult(LeaseRenewed, NoLease, LeaseHeldByOther, LeaseLapsed, LeaseCorrupt, LeaseContended, LeaseRootUnavailable);
 
 public union LeaseReleaseResult(LeaseReleased, NoLease, LeaseHeldByOther, LeaseCorrupt, LeaseContended, LeaseRootUnavailable);
 
 public union LeaseReadResult(LeaseFound, NoLease, LeaseCorrupt, LeaseContended, LeaseRootUnavailable);
+
+public union LeaseForceReleaseResult(LeaseReleased, NoLease, LeaseChanged, LeaseCorrupt, LeaseContended, LeaseRootUnavailable);

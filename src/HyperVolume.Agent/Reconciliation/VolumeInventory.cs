@@ -23,7 +23,8 @@ public enum LeaseStatus
     Unknown,
 }
 
-public sealed record LeaseSnapshot(LeaseStatus Status, Guid? OwnerVmId, string? OwnerVmName, string? HostName, DateTimeOffset? ExpiresUtc, long? Generation)
+/// <param name="Pinned">The lease is pinned (its VM is Saved, or was being saved at a host shutdown): it never expires on its own.</param>
+public sealed record LeaseSnapshot(LeaseStatus Status, Guid? OwnerVmId, string? OwnerVmName, string? HostName, DateTimeOffset? ExpiresUtc, long? Generation, bool Pinned = false)
 {
     public static LeaseSnapshot From(LeaseReadResult result, DateTimeOffset now) => result switch
     {
@@ -33,7 +34,8 @@ public sealed record LeaseSnapshot(LeaseStatus Status, Guid? OwnerVmId, string? 
             found.Lease.OwnerVmName,
             found.Lease.HostName,
             found.Lease.ExpiresUtc,
-            found.Lease.Generation),
+            found.Lease.Generation,
+            found.Lease.IsPinned),
         NoLease => new(LeaseStatus.None, null, null, null, null, null),
         LeaseCorrupt corrupt => new(LeaseStatus.Corrupt, null, null, null, corrupt.HeldUntilUtc, null),
         _ => new(LeaseStatus.Unknown, null, null, null, null, null),
@@ -80,15 +82,23 @@ public sealed record PoolUsage(string Pool, int VolumeCount, long VirtualBytes, 
 /// <summary>A VM on this host and the pool it was assigned to this cycle.</summary>
 /// <param name="Scsi">SCSI slot usage from the same listing; null if Hyper-V didn't report it.</param>
 /// <param name="Checkpoints">Checkpoint count and configured type; null if Hyper-V didn't report them.</param>
-public sealed record VmSnapshot(Guid VmId, string VmName, VmState State, PoolAssignment Assignment, ScsiSlotUsage? Scsi = null, VmCheckpoints? Checkpoints = null);
+/// <param name="StopAction">The VM's automatic stop action (a Save action gets the <c>vmAutomaticStopSaves</c> handshake warning).</param>
+public sealed record VmSnapshot(
+    Guid VmId, string VmName, VmState State, PoolAssignment Assignment, ScsiSlotUsage? Scsi = null, VmCheckpoints? Checkpoints = null,
+    VmAutomaticStopAction StopAction = VmAutomaticStopAction.Unknown);
 
 /// <summary>What the reconciler found at the end of one cycle. Immutable.</summary>
+/// <param name="HyperVUnavailableSince">
+/// Set while this host can't list its VMs: the snapshot then carries the last good listing's VM data, republished by
+/// each hold-only cycle (the handshake reports <c>hyperVUnavailable</c>).
+/// </param>
 public sealed record VolumeInventorySnapshot(
     DateTimeOffset TakenUtc,
     string VhdRoot,
     IReadOnlyList<VolumeSnapshot> Volumes,
     IReadOnlyDictionary<string, PoolUsage> Pools,
-    IReadOnlyDictionary<Guid, VmSnapshot> Vms)
+    IReadOnlyDictionary<Guid, VmSnapshot> Vms,
+    DateTimeOffset? HyperVUnavailableSince = null)
 {
     public IEnumerable<(VolumeSnapshot Volume, VolumeAttachment Attachment)> AttachedTo(Guid vmId) =>
         Volumes.SelectMany(v => v.Attachments.Where(a => a.VmId == vmId).Select(a => (v, a)));

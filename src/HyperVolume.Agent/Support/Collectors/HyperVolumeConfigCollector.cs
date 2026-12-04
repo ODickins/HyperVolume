@@ -118,13 +118,14 @@ public sealed class HyperVolumeConfigCollector : ISupportCollector
                 ["sameHashAsThisHost"] = sameHash,
                 ["storageId"] = status.StorageId?.ToString("D"),
                 ["sameStorageIdAsThisHost"] = sameId,
+                ["hyperVUnavailableSinceUtc"] = Collect.Iso(status.HyperVUnavailableSinceUtc),
             });
             if (string.Equals(stem, context.HostName, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            others.Add(new OtherHost(status.HostName, live, status.AppliedConfigHash, sameHash, status.StorageId, sameId, status.LastHeartbeatUtc));
+            others.Add(new OtherHost(status.HostName, live, status.AppliedConfigHash, sameHash, status.StorageId, sameId, status.LastHeartbeatUtc, status.HyperVUnavailableSinceUtc));
 
             // The same rules as HostStatusService.Compare, over the files read safely above.
             var name = string.IsNullOrWhiteSpace(status.HostName) ? stem : status.HostName;
@@ -169,7 +170,8 @@ public sealed class HyperVolumeConfigCollector : ISupportCollector
         output.Fact(new ConfigFact(hash, valid, errors, context.ClusterSource, context.ClusterNote, mine?.AppliedConfigHash, others,
             outOfSync,
             mismatches,
-            levels));
+            levels,
+            mine?.HyperVUnavailableSinceUtc));
         return Task.CompletedTask;
     }
 }

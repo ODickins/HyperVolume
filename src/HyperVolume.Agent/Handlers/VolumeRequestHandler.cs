@@ -33,7 +33,8 @@ public sealed class VolumeRequestHandler(
     IOptionsMonitor<CapacityOptions> capacityOptions,
     IClusterConfigState clusterConfig,
     TimeProvider timeProvider,
-    ILogger<VolumeRequestHandler> logger)
+    ILogger<VolumeRequestHandler> logger,
+    LeaseHoldState? holdState = null)
 {
     public const long BytesPerMiB = 1024L * 1024L;
 
@@ -42,6 +43,10 @@ public sealed class VolumeRequestHandler(
 
     /// <summary>VHDX maximum (64 TiB).</summary>
     public const long MaxSizeBytes = 64L * 1024 * 1024 * BytesPerMiB;
+
+    /// <summary>What a VM is told when this host's VMs can't be listed (Hyper-V failing or not answering): retry.</summary>
+    public const string HyperVUnavailableMessage =
+        "Hyper-V on this host isn't answering right now, so the volume can't be attached or detached here; retry. The agent keeps holding the leases it has; see the agent log.";
 
     private sealed record Target(Guid VmId, PoolInfo Pool, PoolSource Source, string PoolPath, VolumeKey Key, string DiskPath);
 
@@ -165,7 +170,7 @@ public sealed class VolumeRequestHandler(
         // so notFound, volumeInUse and noFreeSlot always mean the volume isn't attached to the caller.
         if (me.Disks.FirstOrDefault(d => VolumeFiles.PathsEqual(d.Path, target.DiskPath)) is { } existing)
         {
-            return await AlreadyAttachedAsync(target, me, existing, cancellationToken).ConfigureAwait(false);
+            return await AlreadyAttachedAsync(target, me, existing, changeMark, cancellationToken).ConfigureAwait(false);
         }
 
         switch (StatDisk(target, "attach").Value)
@@ -193,10 +198,12 @@ public sealed class VolumeRequestHandler(
         {
             case LeaseAcquired acquired:
                 weTookLease = acquired.Kind != AcquireKind.AlreadyOwned;
+                changeMark.Set();
+                // Renewed by the hold ticker until a cycle holds it itself (it may be kept even if the attach times out).
+                holdState?.AddRequestHold(new HeldVolumeLease(target.Key, me.Id, me.Name));
                 break;
             case LeaseHeldByOther held:
-                return Error(ErrorCode.VolumeInUse,
-                    $"Volume {target.Key} is leased to VM {held.Lease.OwnerVmName} on host {held.Lease.HostName} until {held.Lease.ExpiresUtc:o}.");
+                return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} is {HeldBy(held.Lease)}.");
             case LeaseCorrupt corrupt:
                 return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} has an unreadable lease, treated as held until {corrupt.HeldUntilUtc:o}.");
             case LeaseContended contended:
@@ -224,6 +231,12 @@ public sealed class VolumeRequestHandler(
                 await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
                 return Error(ErrorCode.NoFreeSlot,
                     $"VM {me.Name} has no free SCSI location: {noSlot.ControllerCount} controller(s), {noSlot.AttachedCount} device(s) attached. The agent never adds controllers; detach a disk or add a SCSI controller to the VM.");
+
+            case HyperVError { TimedOut: true } timedOut:
+                // S3: Hyper-V may still complete the attach, so the lease stays; the next good cycle releases it if the
+                // disk isn't attached by then (a lease of a VM here that doesn't have the disk).
+                logger.LogError("Attaching volume {Volume} to VM {VmName} ({VmId}) timed out; keeping its lease: {Error}", target.Key, me.Name, me.Id, timedOut.Message);
+                return HyperVFailure($"Hyper-V could not attach volume {target.Key} to VM {me.Name}", timedOut);
 
             case HyperVError error:
                 logger.LogError("Could not attach volume {Volume} to VM {VmName} ({VmId}): {Error}", target.Key, me.Name, me.Id, error.Message);
@@ -262,8 +275,10 @@ public sealed class VolumeRequestHandler(
         var mine = me.Disks.Where(d => VolumeFiles.PathsEqual(d.Path, target.DiskPath)).ToList();
         foreach (var disk in mine)
         {
+            changeMark.Set();
             if ((await hyperV.RemoveDiskAsync(me.Id, disk, cancellationToken).ConfigureAwait(false)).Value is HyperVError error)
             {
+                // Never release on a failure (or a timeout: the removal may still complete): the next good cycle sorts it out.
                 logger.LogError("Could not detach volume {Volume} from VM {VmName} ({VmId}): {Error}", target.Key, me.Name, me.Id, error.Message);
                 return HyperVFailure($"Hyper-V could not detach volume {target.Key} from VM {me.Name}", error);
             }
@@ -276,6 +291,7 @@ public sealed class VolumeRequestHandler(
         switch ((await leases.ReleaseAsync(target.Key, me.Id, cancellationToken).ConfigureAwait(false)).Value)
         {
             case LeaseReleased:
+                changeMark.Set();
                 logger.LogInformation("Released the lease on volume {Volume} for VM {VmName} ({VmId})", target.Key, me.Name, me.Id);
                 break;
             case LeaseContended or LeaseRootUnavailable:
@@ -328,7 +344,7 @@ public sealed class VolumeRequestHandler(
         switch ((await leases.ReadAsync(target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case LeaseFound { Lease: var lease } when !lease.IsOwnedBy(caller.VmId) && !lease.IsExpired(now):
-                return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} is leased to VM {lease.OwnerVmName} on host {lease.HostName}.");
+                return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} is {HeldBy(lease, withExpiry: false)}.");
             case LeaseCorrupt corrupt when !corrupt.IsExpired(now):
                 return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} has an unreadable lease, treated as held until {corrupt.HeldUntilUtc:o}.");
             case LeaseContended contended:
@@ -437,8 +453,7 @@ public sealed class VolumeRequestHandler(
         switch ((await leases.ReadAsync(target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case LeaseFound { Lease: var lease } when !lease.IsExpired(now):
-                return Error(ErrorCode.VolumeInUse,
-                    $"Volume {target.Key} is leased to VM {lease.OwnerVmName} on host {lease.HostName} until {lease.ExpiresUtc:o}; detach it first.");
+                return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} is {HeldBy(lease)}; detach it first.");
             case LeaseCorrupt corrupt when !corrupt.IsExpired(now):
                 return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} has an unreadable lease, treated as held until {corrupt.HeldUntilUtc:o}.");
             case LeaseContended contended:
@@ -453,6 +468,7 @@ public sealed class VolumeRequestHandler(
             return Error(ErrorCode.VolumeInUse, $"Volume {target.Key} is attached to VM {holder.Name} ({holder.State}) on this host; detach it first.");
         }
 
+        changeMark.Set();
         try
         {
             File.Delete(target.DiskPath);
@@ -659,8 +675,9 @@ public sealed class VolumeRequestHandler(
             case VirtualMachineList:
                 return Error(ErrorCode.NotReady, "The calling VM isn't visible on this host right now (live migration?); retry.");
             case HyperVError error:
+                // Retryable (plan 06 B): a failing or stuck VMMS clears by itself or is restarted; the leases are held meanwhile.
                 logger.LogError("Could not list VMs for a request from VM {VmId}: {Error}", caller.VmId, error.Message);
-                return Error(ErrorCode.HyperVError, "Hyper-V could not list the VMs on this host; see the agent log.");
+                return Error(ErrorCode.NotReady, HyperVUnavailableMessage);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected VM query result.");
         }
@@ -673,14 +690,22 @@ public sealed class VolumeRequestHandler(
     /// you"). A lease that can't be written now (busy, root unavailable) doesn't fail it: the reconciler renews the lease
     /// of a disk attached to a running VM.
     /// </summary>
-    private async Task<AgentResponse> AlreadyAttachedAsync(Target target, VirtualMachine me, AttachedVirtualDisk disk, CancellationToken cancellationToken)
+    private async Task<AgentResponse> AlreadyAttachedAsync(Target target, VirtualMachine me, AttachedVirtualDisk disk, VolumeChangeMark changeMark, CancellationToken cancellationToken)
     {
         switch ((await leases.TryAcquireAsync(target.Key, me.Id, me.Name, cancellationToken).ConfigureAwait(false)).Value)
         {
+            case LeaseAcquired acquired:
+                if (acquired.Kind != AcquireKind.AlreadyOwned)
+                {
+                    changeMark.Set();
+                }
+
+                holdState?.AddRequestHold(new HeldVolumeLease(target.Key, me.Id, me.Name));
+                break;
             case LeaseHeldByOther held:
                 LogLeaseProblem(target, me, $"its lease is held by VM {held.Lease.OwnerVmName} on host {held.Lease.HostName}", "answered leaseConflict");
                 return Error(ErrorCode.LeaseConflict,
-                    $"Volume {target.Key} is attached to VM {me.Name}, but its lease is held by VM {held.Lease.OwnerVmName} on host {held.Lease.HostName} until {held.Lease.ExpiresUtc:o}.");
+                    $"Volume {target.Key} is attached to VM {me.Name}, but its lease is held by {Holder(held.Lease)}.");
             case LeaseCorrupt corrupt:
                 LogLeaseProblem(target, me, $"its lease is unreadable ({corrupt.Reason})", "answered leaseConflict");
                 return Error(ErrorCode.LeaseConflict,
@@ -728,9 +753,26 @@ public sealed class VolumeRequestHandler(
     /// caller logs <see cref="HyperVError.Message"/>, which can quote paths and Hyper-V's own text.
     /// </summary>
     internal static ErrorResponse HyperVFailure(string what, HyperVError error) =>
-        Error(ErrorCode.HyperVError, error.WmiCode is { } code
+        error.TimedOut
+            ? Error(ErrorCode.NotReady, $"{what}: Hyper-V on this host didn't answer in time; retry. The agent log on the Hyper-V host has the details.")
+            : Error(ErrorCode.HyperVError, error.WmiCode is { } code
             ? $"{what} (WMI: {code}). The agent log on the Hyper-V host has the details."
             : $"{what}. The agent log on the Hyper-V host has the details.");
+
+    /// <summary>
+    /// Who holds a lease, for a <c>volumeInUse</c>/<c>leaseConflict</c> message: "leased to VM X on host Y until T", or
+    /// for a pinned lease "held by VM X on host Y while it is saved" (never the far-future sentinel).
+    /// </summary>
+    internal static string HeldBy(Lease lease, bool withExpiry = true) => $"leased to {Holder(lease, withExpiry)}";
+
+    /// <summary>"VM X on host Y until T", or "VM X on host Y while that VM is saved (…)" for a pinned lease.</summary>
+    internal static string Holder(Lease lease, bool withExpiry = true) => lease.IsPinned
+        ? lease.PinnedReason == PinReasons.HostShutdownSave
+            ? $"VM {lease.OwnerVmName} on host {lease.HostName}, pinned for that host's shutdown (no expiry; freed when the VM is running again on a live host, or turned off)"
+            : $"VM {lease.OwnerVmName} on host {lease.HostName} while that VM is saved (no expiry; resume or turn off the VM to free it)"
+        : withExpiry
+            ? $"VM {lease.OwnerVmName} on host {lease.HostName} until {lease.ExpiresUtc:o}"
+            : $"VM {lease.OwnerVmName} on host {lease.HostName}";
 
     private ErrorResponse LeaseBusy(Target target, string reason)
     {
@@ -808,6 +850,11 @@ public sealed class VolumeRequestHandler(
             var problem = read.Value as HyperVError;
             logger.LogError("Volume {Volume} is attached to VM {VmName} ({VmId}), but its virtual size couldn't be read: {Error}",
                 target.Key, me.Name, me.Id, problem?.Message ?? "no result");
+            if (problem is { TimedOut: true })
+            {
+                return Error(ErrorCode.NotReady, $"Volume {target.Key} is attached, but Hyper-V on this host didn't answer in time reading its size. The disk stays attached; retry the attach.");
+            }
+
             var code = problem?.WmiCode is { } wmi ? $" (WMI: {wmi})" : "";
             return Error(ErrorCode.HyperVError, $"Volume {target.Key} is attached, but its virtual size couldn't be read{code}. The disk stays attached; retry the attach.");
         }

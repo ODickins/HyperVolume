@@ -18,6 +18,8 @@ public sealed class VolumeVerdictTests
         AcquiredUtc = Now.AddHours(-1), RenewedUtc = expires.AddSeconds(-120), ExpiresUtc = expires, Generation = 1, AgentVersion = "0.1.0",
     };
 
+    private static Lease Pinned(string host) => LeaseOf(host, Lease.PinnedExpiry) with { PinnedUtc = Now.AddHours(-1), PinnedReason = PinReasons.VmSaved };
+
     private static VolumeVerdict Decide(VolumeFileStat disk, LeaseReadResult lease, IReadOnlyList<LocalAttachment>? local = null, int children = 0) =>
         VolumeVerdicts.Decide(new VolumeVerdictFindings(disk, lease, local ?? [], children, "hv01", Now));
 
@@ -41,6 +43,10 @@ public sealed class VolumeVerdictTests
         { "corrupt passed", VolumeVerdictCode.Free, "free" },
         { "locked", VolumeVerdictCode.LeaseLocked, "can't tell (lease file locked)" },
         { "no lease, VMs not listed", VolumeVerdictCode.CantTell, "can't tell (no live lease; this host's VMs couldn't be listed)" },
+        { "saved here, pinned", VolumeVerdictCode.Pinned, "held while node-1 is saved (pinned at 2026-12-04 09:00:00Z, no expiry)" },
+        { "pinned elsewhere", VolumeVerdictCode.Pinned, "held while node-1 on hv02 is saved (pinned at 2026-12-04 09:00:00Z, no expiry)" },
+        { "pinned here, VM gone", VolumeVerdictCode.Pinned, "held while node-1 on hv01 is saved (pinned at 2026-12-04 09:00:00Z, no expiry)" },
+        { "pinned here, VMs not listed", VolumeVerdictCode.Pinned, "held while node-1 on hv01 is saved (pinned, no expiry)" },
     };
 
     [Theory]
@@ -68,6 +74,10 @@ public sealed class VolumeVerdictTests
             "corrupt passed" => Decide(found, new LeaseCorrupt("bad", Now.AddMinutes(-2))),
             "locked" => Decide(found, new LeaseContended("locked")),
             "no lease, VMs not listed" => VolumeVerdicts.Decide(new VolumeVerdictFindings(found, new NoLease(), null, 0, "hv01", Now)),
+            "saved here, pinned" => Decide(found, new LeaseFound(Pinned("hv01")), [new LocalAttachment(Running with { State = VmState.Saved }, Disk, null)]),
+            "pinned elsewhere" => Decide(found, new LeaseFound(Pinned("hv02"))),
+            "pinned here, VM gone" => Decide(found, new LeaseFound(Pinned("hv01"))),
+            "pinned here, VMs not listed" => VolumeVerdicts.Decide(new VolumeVerdictFindings(found, new LeaseFound(Pinned("hv01") with { PinnedUtc = null }), null, 0, "hv01", Now)),
             _ => throw new InvalidOperationException(scenario),
         };
         Assert.Equal(code, verdict.Code);

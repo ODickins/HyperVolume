@@ -23,11 +23,8 @@ public sealed partial class CimHyperVHost
     private const uint PhysicalSectorSizeBytes = 4096;
 
     public Task<DiskCreateResult> CreateVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken) =>
-        Task.Run<DiskCreateResult>(() =>
-        {
-            try
+        RunAsync<DiskCreateResult>($"Hyper-V WMI call creating {path}", cancellationToken, session =>
             {
-                using var session = CimSession.Create(null);
                 var service = QuerySingle(session, "SELECT * FROM Msvm_ImageManagementService");
                 if (service is null)
                 {
@@ -48,7 +45,7 @@ public sealed partial class CimHyperVHost
                     CimMethodParameter.Create("VirtualDiskSettingData", ToEmbeddedString(settings), CimType.String, CimFlags.In),
                 };
 
-                var (result, error) = InvokeAndWait(session, service, "CreateVirtualHardDisk", parameters, cancellationToken);
+                var (result, error) = InvokeAndWait(session, service, "CreateVirtualHardDisk", parameters, session.Token);
                 using (result)
                 {
                     if (error is not null)
@@ -59,19 +56,11 @@ public sealed partial class CimHyperVHost
 
                 logger.LogDebug("Created {Path} ({SizeBytes} bytes, dynamic VHDX)", path, sizeBytes);
                 return new VirtualDiskCreated(path, sizeBytes);
-            }
-            catch (CimException ex)
-            {
-                return new HyperVError($"Hyper-V WMI call failed creating {path}: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
-            }
-        }, cancellationToken);
+            }, error => error);
 
     public Task<DiskResizeResult> ResizeVirtualDiskAsync(string path, long sizeBytes, CancellationToken cancellationToken) =>
-        Task.Run<DiskResizeResult>(() =>
-        {
-            try
+        RunAsync<DiskResizeResult>($"Hyper-V WMI call resizing {path}", cancellationToken, session =>
             {
-                using var session = CimSession.Create(null);
                 var service = QuerySingle(session, "SELECT * FROM Msvm_ImageManagementService");
                 if (service is null)
                 {
@@ -84,7 +73,7 @@ public sealed partial class CimHyperVHost
                     CimMethodParameter.Create("MaxInternalSize", (ulong)sizeBytes, CimType.UInt64, CimFlags.In),
                 };
 
-                var (result, error) = InvokeAndWait(session, service, "ResizeVirtualHardDisk", parameters, cancellationToken);
+                var (result, error) = InvokeAndWait(session, service, "ResizeVirtualHardDisk", parameters, session.Token);
                 using (result)
                 {
                     if (error is not null)
@@ -95,28 +84,12 @@ public sealed partial class CimHyperVHost
 
                 logger.LogDebug("Resized {Path} to {SizeBytes} bytes", path, sizeBytes);
                 return new VirtualDiskResized(path, sizeBytes);
-            }
-            catch (CimException ex)
-            {
-                return new HyperVError($"Hyper-V WMI call failed resizing {path}: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
-            }
-        }, cancellationToken);
+            }, error => error);
 
     public Task<DiskAttachResult> AttachDiskAsync(Guid vmId, string path, CancellationToken cancellationToken) =>
-        Task.Run<DiskAttachResult>(() =>
-        {
-            try
-            {
-                using var session = CimSession.Create(null);
-                return Attach(session, vmId, path, cancellationToken);
-            }
-            catch (CimException ex)
-            {
-                return new HyperVError($"Hyper-V WMI call failed attaching {path}: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
-            }
-        }, cancellationToken);
+        RunAsync<DiskAttachResult>($"Hyper-V WMI call attaching {path}", cancellationToken, session => Attach(session, vmId, path, session.Token), error => error);
 
-    private DiskAttachResult Attach(CimSession session, Guid vmId, string path, CancellationToken cancellationToken)
+    private DiskAttachResult Attach(CimCalls session, Guid vmId, string path, CancellationToken cancellationToken)
     {
         var service = QuerySingle(session, "SELECT * FROM Msvm_VirtualSystemManagementService");
         if (service is null)
@@ -231,13 +204,13 @@ public sealed partial class CimHyperVHost
     }
 
     /// <summary>The template setting (<c>Microsoft:Definition\...\Default</c>) for a resource subtype.</summary>
-    private static CimInstance? DefaultSetting(CimSession session, string className, string subType) =>
+    private static CimInstance? DefaultSetting(CimCalls session, string className, string subType) =>
         QueryAllocations(session, className, subType).FirstOrDefault(s =>
             GetString(s, "InstanceID") is { } id
             && id.StartsWith("Microsoft:Definition", StringComparison.OrdinalIgnoreCase)
             && id.EndsWith(@"\Default", StringComparison.OrdinalIgnoreCase));
 
-    private static string? FindChildInstanceId(CimSession session, string className, Guid vmId, string parentInstanceId, int? location) =>
+    private static string? FindChildInstanceId(CimCalls session, string className, Guid vmId, string parentInstanceId, int? location) =>
         session.QueryInstances(Namespace, Wql, $"SELECT * FROM {className} WHERE InstanceID LIKE 'Microsoft:{vmId}%'")
             .Where(s => string.Equals(ParentInstanceId(s), parentInstanceId, StringComparison.OrdinalIgnoreCase))
             .Where(s => location is null || GetString(s, "AddressOnParent") == location.Value.ToString(CultureInfo.InvariantCulture))
@@ -246,7 +219,7 @@ public sealed partial class CimHyperVHost
 
     /// <summary>AddResourceSettings for one setting. Returns the new setting's InstanceID (when WMI reports it) or an error.</summary>
     private static (string? InstanceId, WmiFailure? Error) AddResourceSetting(
-        CimSession session, CimInstance service, CimInstance systemSettings, CimInstance setting, CancellationToken cancellationToken)
+        CimCalls session, CimInstance service, CimInstance systemSettings, CimInstance setting, CancellationToken cancellationToken)
     {
         using var parameters = new CimMethodParametersCollection
         {
@@ -269,7 +242,7 @@ public sealed partial class CimHyperVHost
 
     /// <summary>Invokes a method and waits for its job. The caller disposes the result.</summary>
     private static (CimMethodResult Result, WmiFailure? Error) InvokeAndWait(
-        CimSession session, CimInstance target, string method, CimMethodParametersCollection parameters, CancellationToken cancellationToken)
+        CimCalls session, CimInstance target, string method, CimMethodParametersCollection parameters, CancellationToken cancellationToken)
     {
         var result = session.InvokeMethod(Namespace, target, method, parameters);
         var returnValue = Convert.ToUInt32(result.ReturnValue.Value, CultureInfo.InvariantCulture);

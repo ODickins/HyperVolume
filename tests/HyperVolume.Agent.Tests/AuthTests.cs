@@ -1460,6 +1460,15 @@ public sealed class RequestAuthorisationTests : IDisposable
 
         var secrets = await DriveKeyScenarioAsync(fixture);
 
+        // Count the captured entries first: ListLogger records an entry and then forwards it, and background work (the key
+        // store reloads on the thread pool) may still be logging, so the sink can trail the capture by a moment.
+        var captured = fixture.AllLogMessages.Count();
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (sink.Events.Count < captured && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
         var template = new Serilog.Formatting.Display.MessageTemplateTextFormatter(LoggingSetup.FileTemplate, System.Globalization.CultureInfo.InvariantCulture);
         var written = sink.Events.Select(e =>
         {
@@ -1467,7 +1476,7 @@ public sealed class RequestAuthorisationTests : IDisposable
             template.Format(e, text);
             return text + " " + string.Join(" ", e.Properties.Select(p => $"{p.Key}={p.Value}"));
         }).ToList();
-        Assert.True(written.Count >= fixture.AllLogMessages.Count(), "every captured entry reached the real pipeline");
+        Assert.True(written.Count >= captured, "every captured entry reached the real pipeline");
         Assert.Contains(sink.Events, e => e.Level == Serilog.Events.LogEventLevel.Debug);
         AssertNoKeyIn(written, secrets);
     }

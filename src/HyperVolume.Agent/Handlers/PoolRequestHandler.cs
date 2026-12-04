@@ -196,8 +196,9 @@ public sealed class PoolRequestHandler(
             case VirtualMachineList:
                 return Error(ErrorCode.NotReady, "The calling VM isn't visible on this host right now (live migration?); retry.");
             case HyperVError error:
+                // Retryable: a stuck or failing VMMS clears by itself (or a human restarts it); the lease is kept meanwhile.
                 logger.LogError("Could not list VMs for a request from VM {VmId}: {Error}", caller.VmId, error.Message);
-                return Error(ErrorCode.HyperVError, "Hyper-V could not list the VMs on this host; see the agent log.");
+                return Error(ErrorCode.NotReady, VolumeRequestHandler.HyperVUnavailableMessage);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected VM query result.");
         }
@@ -269,6 +270,8 @@ public sealed class PoolRequestHandler(
             LeaseOwnerVmName = entry.LeaseOwnerVmName,
             LeaseOwnerHostName = entry.LeaseOwnerHostName,
             LeaseExpiresUtc = entry.LeaseExpiresUtc,
+            LeasePinned = entry.LeasePinned,
+            LeasePinnedUtc = entry.LeasePinnedUtc,
             Attached = entry.Attached,
             InCheckpointChain = entry.InCheckpointChain || placement.ThroughChain,
             CheckpointChildCount = entry.CheckpointChildCount,
@@ -338,6 +341,8 @@ public sealed class PoolRequestHandler(
                     LeaseOwnerHostName = lease.HostName,
                     LeaseExpiresUtc = lease.ExpiresUtc,
                     Attached = !lease.IsExpired(now),
+                    LeasePinned = lease.IsPinned,
+                    LeasePinnedUtc = lease.IsPinned ? lease.PinnedUtc : null,
                 };
             case LeaseCorrupt corrupt:
                 // Unreadable: no owner to report, but it counts as held until it expires (as everywhere else).

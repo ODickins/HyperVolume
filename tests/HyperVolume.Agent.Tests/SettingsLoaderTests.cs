@@ -112,6 +112,15 @@ public class SettingsLoaderTests
     }
 
     [Fact]
+    public void HyperVTimeoutSeconds_DefaultsTo30_AndIsValidated_5To300()
+    {
+        Assert.Equal(30, Assert.IsType<SettingsLoaded>(Load("{}").Value).Settings.Agent.HyperVTimeoutSeconds);
+        Assert.Equal(TimeSpan.FromSeconds(60), Assert.IsType<SettingsLoaded>(Load("""{ "Agent": { "HyperVTimeoutSeconds": 60 } }""").Value).Settings.Agent.HyperVTimeout);
+        Assert.Contains(Errors("""{ "Agent": { "HyperVTimeoutSeconds": 4 } }"""), e => e.Contains("Agent:HyperVTimeoutSeconds must be between 5 and 300", StringComparison.Ordinal));
+        Assert.Contains(Errors("""{ "Agent": { "HyperVTimeoutSeconds": 301 } }"""), e => e.Contains("Agent:HyperVTimeoutSeconds", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void LegacyClusterSections_AreNoted_NotValidated_AndBecomeASeedDocument()
     {
         var loaded = Assert.IsType<SettingsLoaded>(Load("""

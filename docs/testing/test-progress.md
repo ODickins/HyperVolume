@@ -123,22 +123,39 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`
 - [ ] Icon: the agent exe in Explorer and the product in Add/Remove Programs
 
-## 8. Stuck VMMS and Saved VMs (plan 06, not yet committed)
-- [ ] Saved hole closed: `Save-VM` → `volume show` "held while the VM is saved: expires never"; agent stopped > TTL; an
-      attach from the other node refused `volumeInUse`; resume → normal TTL
-- [ ] Stuck VMMS (suspend `vmms.exe`): Warning then Error, `hyperVUnavailable` Node event, leases still renewed after
-      5 minutes, attach elsewhere `volumeInUse`; recovery
-- [ ] Each CIM operation (listing, `GetInstance`, `InvokeMethod`) times out under a suspended `vmms`
-- [ ] Agent restarted during a stuck VMMS: leases still renewed (seeded from live leases)
-- [ ] Requests during a stuck VMMS: NodeStage `Unavailable`, no hung requests
-- [ ] Manual release: refusals while the VM is present; release after `Remove-VM`; audit line
-- [ ] Saving longer than the TTL: lease stays live, then pinned
-- [ ] FastSaved state and whether its VHDX stays open; `Remove-VMSavedState` vs `Stop-VM -TurnOff` on a Saved VM;
-      whether a disk can be removed from a Saved VM
-- [ ] Host reboot with the default stop action (Save): `ACCEPTS_PRESHUTDOWN`, leases pinned, attach elsewhere refused;
-      with `-AutomaticStopAction ShutDown`: VM off, disks released cleanly
-- [ ] Quick migration of a Saved VM (failover cluster); `vmwp` kill recovery
-- [ ] Windows-only tests pass in CI (`PreshutdownTests`, the CIM options test)
+## 8. Stuck VMMS and Saved VMs (plan 06)
+- [ ] **Saved hole closed:** `Save-VM` → `volume show` pinned, "expires never"; agent stopped longer than the TTL →
+      lease still live; attach from the other node `volumeInUse` naming the saved VM; `Start-VM` → 120 s TTL again;
+      data intact
+- [ ] **Stuck VMMS** (suspend `vmms.exe`): Warning, then Error "Hyper-V isn't answering"; `hyperVUnavailable` Node event;
+      `_hosts` gains `hyperVUnavailableSinceUtc`; leases still renewed after 5 minutes; attach from the other node
+      `volumeInUse`; resume → "answers again"
+- [ ] Each CIM operation kind under a suspended `vmms` (query, `GetInstance` job poll, `InvokeMethod`) times out within
+      `HyperVTimeoutSeconds` + 5 s (note whether MI or the guard ended it); at most 3 stuck calls, then one probe per
+      5 minutes with the "restart the agent" Error
+- [ ] VMMS resumed while calls are still stuck: the agent recovers within 5 minutes, or the Error says to restart it
+- [ ] Agent restarted during a stuck VMMS: "taken from the lease files" Warning; leases renewed; expired ones not revived
+- [ ] Short TTL (30/10) with VMMS suspended longer than the TTL: the lease never lapses (hold ticker); timing Warning at
+      start
+- [ ] One slow or unreadable VHDX: the cycle still pins a newly Saved VM; no Hyper-V alarm
+- [ ] NodeStage while VMMS is stuck → `Unavailable` within ~35 s and retried; no hung requests
+- [ ] Manual release: Saved VM deleted → pinned lease kept with a Warning; `release-lease` refuses while the VM is
+      present with the disk, releases after `Remove-VM`, audit line written; refuses (without `--force`) when the
+      cluster can't be asked or a `_hosts` file is unreadable; on a failover cluster, refuses while the VM resource
+      exists
+- [ ] Can a disk be removed from a Saved VM?
+- [ ] A Save longer than 120 s: lease live while saving, pinned once saved
+- [ ] FastSaved: `EnabledState` 32779? Does `vmwp` keep the disk open?
+- [ ] `Remove-VMSavedState` vs `Stop-VM -TurnOff` on a Saved VM: VM Off → disk detached, lease released
+- [ ] Host reboot with the Save stop action: `sc.exe queryex` shows `ACCEPTS_PRESHUTDOWN`, preshutdown timeout 60000;
+      "PRESHUTDOWN: pinning …" logged; lease pinned throughout; attach from the other node refused; unpinned after the
+      VM resumes; shutdown not delayed beyond 60 s
+- [ ] Host reboot with `kubectl drain` just before it: no pin created for the detached disk
+- [ ] Host reboot with the ShutDown stop action: nothing pinned; disks released after boot
+- [ ] Quick migration of a Saved VM: the destination re-pins with its own host name; the source never takes it back
+- [ ] `vmwp` kill recovery with VMMS suspended, then `release-lease --force`
+- [ ] Cross-host lock: leases lapsed, VM Running → Hyper-V refuses the attach on the other host as "in use"
+- [ ] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
 ## 9. Not yet tested (M2 and later stages)
 - [ ] Online expansion ext4; offline expansion; read-only publish during expansion

@@ -49,7 +49,10 @@ public sealed record ViewLease(
     DateTimeOffset? HeldUntilUtc = null,
     bool OwnerOnThisHost = false,
     long? SizeBytes = null,
-    DateTimeOffset? LastWriteUtc = null);
+    DateTimeOffset? LastWriteUtc = null,
+    bool Pinned = false,
+    DateTimeOffset? PinnedUtc = null,
+    string? PinnedReason = null);
 
 /// <summary>A VM on this host that has the volume attached (file name only, never the full path).</summary>
 public sealed record ViewAttachment(
@@ -133,7 +136,8 @@ public sealed record HeldByDocument(
     int DiskProblems,
     IReadOnlyList<HeldLease> Leases,
     IReadOnlyList<HeldDisk> Disks,
-    string? ListingProblem)
+    string? ListingProblem,
+    DateTimeOffset? HyperVUnavailableSinceUtc = null)
 {
     public const string FileName = "held-by-this-host.json";
 }
@@ -154,7 +158,8 @@ public sealed record VmView(
     int? ScsiUsedSlots,
     int? Checkpoints,
     string? CheckpointType,
-    IReadOnlyList<VmDiskView> Disks);
+    IReadOnlyList<VmDiskView> Disks,
+    string? AutomaticStopAction = null);
 
 /// <summary><c>view\attachments.json</c>: every in-scope VM here and its disks; <see cref="OtherVms"/> counts the rest.</summary>
 public sealed record AttachmentsDocument(

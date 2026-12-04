@@ -79,6 +79,16 @@ public sealed record VolumeListEntry
 
     public required DateTimeOffset? LeaseExpiresUtc { get; init; }
 
+    /// <summary>
+    /// The lease is pinned: its VM is Saved (or was being saved at a host shutdown), so it never expires on its own
+    /// (<see cref="LeaseExpiresUtc"/> is a far-future sentinel). Freed when the VM is resumed or turned off, or by an
+    /// administrator. False without a lease.
+    /// </summary>
+    public bool LeasePinned { get; init; }
+
+    /// <summary>When the lease was pinned; null when it isn't (or the pinning agent didn't record it).</summary>
+    public DateTimeOffset? LeasePinnedUtc { get; init; }
+
     public required bool Attached { get; init; }
 
     /// <summary>A Hyper-V checkpoint has chained this volume (attached through an <c>.avhdx</c>, or a child file exists).</summary>
@@ -159,6 +169,16 @@ public sealed record VolumeInfoResponse
     public required string? LeaseOwnerHostName { get; init; }
 
     public required DateTimeOffset? LeaseExpiresUtc { get; init; }
+
+    /// <summary>
+    /// The lease is pinned: its VM is Saved (or was being saved at a host shutdown), so it never expires on its own
+    /// (<see cref="LeaseExpiresUtc"/> is a far-future sentinel). Freed when the VM is resumed or turned off, or by an
+    /// administrator. False without a lease.
+    /// </summary>
+    public bool LeasePinned { get; init; }
+
+    /// <summary>When the lease was pinned; null when it isn't (or the pinning agent didn't record it).</summary>
+    public DateTimeOffset? LeasePinnedUtc { get; init; }
 
     /// <summary>An unexpired lease exists (any VM, any host).</summary>
     public required bool Attached { get; init; }

@@ -1,4 +1,5 @@
 using HyperVolume.Agent.Checkpoints;
+using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Volumes;
 using Microsoft.Management.Infrastructure;
 
@@ -8,8 +9,18 @@ namespace HyperVolume.Agent.HyperV;
 /// <see cref="IHyperVHost"/> over the Hyper-V WMI provider (<c>root\virtualization\v2</c>) using
 /// Microsoft.Management.Infrastructure (CIM) against the local machine.
 /// </summary>
-public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiControllerResolver controllerResolver) : IHyperVHost
+/// <remarks>
+/// Every call runs on its own <see cref="CimCalls"/>: each CIM operation carries <c>CimOperationOptions</c> with
+/// <paramref name="agent"/>'s <c>HyperVTimeoutSeconds</c> and a token cancelled at that deadline, and a call that runs
+/// out of time is a <see cref="HyperVError"/> with <see cref="HyperVError.TimedOut"/>, never an exception. In the
+/// service (and the CLI) it sits behind <see cref="GuardedHyperVHost"/>, which also abandons a call that ignores the
+/// timeout. <b>Verify on a host</b> (a suspended <c>vmms</c>) that a query, <c>GetInstance</c> and <c>InvokeMethod</c>
+/// each return within the timeout.
+/// </remarks>
+public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiControllerResolver controllerResolver, AgentOptions? agent = null) : IHyperVHost
 {
+    private readonly TimeSpan _timeout = agent?.HyperVTimeout ?? TimeSpan.FromSeconds(AgentOptions.DefaultHyperVTimeoutSeconds);
+
     private const string Namespace = @"root\virtualization\v2";
     private const string Wql = "WQL";
     private const string RealizedSystemType = "Microsoft:Hyper-V:System:Realized";
@@ -20,35 +31,49 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     private const uint ReturnCompleted = 0;
     private const uint ReturnJobStarted = 4096;
     private const ushort JobCompleted = 7;
-    private static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan JobPollInterval = TimeSpan.FromMilliseconds(250);
 
     public Task<VirtualMachineQueryResult> GetVirtualMachinesAsync(CancellationToken cancellationToken) =>
-        Task.Run<VirtualMachineQueryResult>(() =>
+        RunAsync<VirtualMachineQueryResult>("Hyper-V WMI query", cancellationToken, session => new VirtualMachineList(QueryMachines(session)), error => error);
+
+    /// <summary>
+    /// Runs one Hyper-V call on the thread pool with its own <see cref="CimCalls"/>. A CIM error or a cancellation
+    /// after the call's time is up is <see cref="HyperVError.Timeout"/>; any other CIM error is a plain
+    /// <see cref="HyperVError"/> (<paramref name="what"/>, Hyper-V's text and the native error code).
+    /// </summary>
+    private Task<TResult> RunAsync<TResult>(string what, CancellationToken cancellationToken, Func<CimCalls, TResult> body, Func<HyperVError, TResult> fail) =>
+        Task.Run(() =>
         {
+            CimCalls? session = null;
             try
             {
-                using var session = CimSession.Create(null);
-                return new VirtualMachineList(QueryMachines(session));
+                session = new CimCalls(_timeout, cancellationToken);
+                return body(session);
+            }
+            catch (Exception ex) when (session is { TimedOut: true } && ex is CimException or OperationCanceledException)
+            {
+                return fail(HyperVError.Timeout($"{what}: Hyper-V didn't answer in time ({ex.Message}; operations {_timeout.TotalSeconds:0} s, job waits {GuardedHyperVHost.JobWaitFor(_timeout).TotalSeconds:0} s)"));
             }
             catch (CimException ex)
             {
-                return new HyperVError($"Hyper-V WMI query failed: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
+                return fail(new HyperVError($"{what} failed: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex)));
+            }
+            finally
+            {
+                session?.Dispose();
             }
         }, cancellationToken);
 
-    public Task<DiskRemovalResult> RemoveDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken) =>
-        Task.Run<DiskRemovalResult>(() =>
+    public Task<DiskRemovalResult> RemoveDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken)
+    {
+        if (CheckpointFiles.IsCheckpointDiskPath(disk.Path))
         {
-            if (CheckpointFiles.IsCheckpointDiskPath(disk.Path))
-            {
-                // Last line of defence: callers already refuse. The data written since the checkpoint lives in this file.
-                return new HyperVError($"Refusing to remove {disk.Path} from VM {vmId}: it is a checkpoint differencing disk; removing it would lose data.");
-            }
+            // Last line of defence: callers already refuse. The data written since the checkpoint lives in this file.
+            return Task.FromResult<DiskRemovalResult>(new HyperVError($"Refusing to remove {disk.Path} from VM {vmId}: it is a checkpoint differencing disk; removing it would lose data."));
+        }
 
-            try
+        return RunAsync<DiskRemovalResult>($"Hyper-V WMI call removing {disk.Path} from VM {vmId}", cancellationToken, session =>
             {
-                using var session = CimSession.Create(null);
                 var service = QuerySingle(session, "SELECT * FROM Msvm_VirtualSystemManagementService");
                 if (service is null)
                 {
@@ -60,7 +85,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                     $"SELECT * FROM Msvm_StorageAllocationSettingData WHERE InstanceID = '{EscapeWql(disk.Reference.DiskSettingInstanceId)}'");
                 if (diskSetting is not null && OwningVmId(diskSetting) == vmId)
                 {
-                    if (RemoveResourceSettings(session, service, diskSetting, cancellationToken) is { } diskError)
+                    if (RemoveResourceSettings(session, service, diskSetting, session.Token) is { } diskError)
                     {
                         return new HyperVError($"Removing disk {disk.Path}: {diskError}", diskError.Code);
                     }
@@ -70,7 +95,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                     $"SELECT * FROM Msvm_ResourceAllocationSettingData WHERE InstanceID = '{EscapeWql(disk.Reference.DriveSettingInstanceId)}'");
                 if (driveSetting is not null && OwningVmId(driveSetting) == vmId)
                 {
-                    if (RemoveResourceSettings(session, service, driveSetting, cancellationToken) is { } driveError)
+                    if (RemoveResourceSettings(session, service, driveSetting, session.Token) is { } driveError)
                     {
                         return new HyperVError($"Disk removed, but removing its drive at SCSI {disk.ControllerNumber}:{disk.ControllerLocation} failed: {driveError}", driveError.Code);
                     }
@@ -78,15 +103,11 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
 
                 logger.LogDebug("Removed {Path} and its drive from VM {VmId}", disk.Path, vmId);
                 return new DiskRemoved();
-            }
-            catch (CimException ex)
-            {
-                return new HyperVError($"Hyper-V WMI call failed: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
-            }
-        }, cancellationToken);
+            }, error => error);
+    }
 
     /// <summary>Every VM's SCSI controllers, numbered and with their VMBus IDs, via the shared resolver.</summary>
-    private ScsiControllerIndex QueryControllers(CimSession session) =>
+    private ScsiControllerIndex QueryControllers(CimCalls session) =>
         controllerResolver.Index(QueryAllocations(session, "Msvm_ResourceAllocationSettingData", ScsiControllerSubType)
             .Select(c => new ScsiControllerSetting(GetString(c, "InstanceID") ?? "", GetString(c, "Address"), GetStringArray(c, "VirtualSystemIdentifiers"))));
 
@@ -95,7 +116,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     /// controller resolves to a SCSI controller. IDE and other parents are ignored. Disks themselves (SASDs) sit in a
     /// drive, not a location, so they aren't counted twice.
     /// </summary>
-    private static List<(ScsiController Controller, int Location)> QueryOccupancy(CimSession session, ScsiControllerIndex controllers, string? instanceIdLike = null) =>
+    private static List<(ScsiController Controller, int Location)> QueryOccupancy(CimCalls session, ScsiControllerIndex controllers, string? instanceIdLike = null) =>
         session.QueryInstances(Namespace, Wql,
                 "SELECT InstanceID, Parent, AddressOnParent FROM Msvm_ResourceAllocationSettingData"
                 + (instanceIdLike is null ? "" : $" WHERE InstanceID LIKE '{EscapeWql(instanceIdLike)}'"))
@@ -118,7 +139,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
         return new ScsiSlotUsage(vmControllers.Count, used);
     }
 
-    private List<VirtualMachine> QueryMachines(CimSession session)
+    private List<VirtualMachine> QueryMachines(CimCalls session)
     {
         // Exact class match excludes Msvm_PlannedComputerSystem (incoming live migration). The host itself is also
         // an Msvm_ComputerSystem, but its Name is the host name rather than a GUID.
@@ -131,13 +152,15 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
         // The realized (current, not checkpoint) settings of each VM, which also carry its Notes.
         var realizedNotes = new Dictionary<Guid, string?>();
         var checkpointTypes = new Dictionary<Guid, CheckpointType>();
+        var stopActions = new Dictionary<Guid, VmAutomaticStopAction>();
         foreach (var settings in session.QueryInstances(Namespace, Wql,
-                     $"SELECT VirtualSystemIdentifier, Notes, UserSnapshotType FROM Msvm_VirtualSystemSettingData WHERE VirtualSystemType = '{RealizedSystemType}'"))
+                     $"SELECT VirtualSystemIdentifier, Notes, UserSnapshotType, AutomaticShutdownAction FROM Msvm_VirtualSystemSettingData WHERE VirtualSystemType = '{RealizedSystemType}'"))
         {
             if (Guid.TryParse(GetString(settings, "VirtualSystemIdentifier"), out var id))
             {
                 realizedNotes[id] = ReadNotes(settings);
                 checkpointTypes[id] = CheckpointTypeFrom(settings.CimInstanceProperties["UserSnapshotType"]?.Value);
+                stopActions[id] = VmStateMapper.StopActionFrom(settings.CimInstanceProperties["AutomaticShutdownAction"]?.Value);
             }
         }
 
@@ -199,7 +222,8 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                     disksByVm.TryGetValue(vm.Id, out var vmDisks) ? vmDisks : [],
                     realizedNotes[vm.Id],
                     SlotUsage(controllers.ForVm(vm.Id), occupancy),
-                    new VmCheckpoints(checkpointCounts.GetValueOrDefault(vm.Id), checkpointTypes.GetValueOrDefault(vm.Id)));
+                    new VmCheckpoints(checkpointCounts.GetValueOrDefault(vm.Id), checkpointTypes.GetValueOrDefault(vm.Id)),
+                    stopActions.GetValueOrDefault(vm.Id));
             })
             .ToList();
     }
@@ -237,11 +261,8 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
     /// <c>MaxInternalSize</c>, <c>VirtualDiskId</c>. Read-only; works on attached and in-use files.
     /// </summary>
     public Task<VirtualDiskInfoResult> GetVirtualDiskInfoAsync(string path, CancellationToken cancellationToken) =>
-        Task.Run<VirtualDiskInfoResult>(() =>
-        {
-            try
+        RunAsync<VirtualDiskInfoResult>($"Hyper-V WMI call for {path}", cancellationToken, session =>
             {
-                using var session = CimSession.Create(null);
                 var service = QuerySingle(session, "SELECT * FROM Msvm_ImageManagementService");
                 if (service is null)
                 {
@@ -256,7 +277,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                 using var result = session.InvokeMethod(Namespace, service, "GetVirtualHardDiskSettingData", parameters);
                 var returnValue = Convert.ToUInt32(result.ReturnValue.Value, System.Globalization.CultureInfo.InvariantCulture);
                 if (returnValue == ReturnJobStarted && result.OutParameters["Job"]?.Value is CimInstance job
-                    && WaitForJob(session, job, cancellationToken) is { } jobError)
+                    && WaitForJob(session, job, session.Token) is { } jobError)
                 {
                     return new HyperVError($"GetVirtualHardDiskSettingData for {path}: {jobError}", jobError.Code);
                 }
@@ -281,12 +302,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
                 return info is not null
                     ? info
                     : new HyperVError($"GetVirtualHardDiskSettingData for {path} returned no MaxInternalSize");
-            }
-            catch (CimException ex)
-            {
-                return new HyperVError($"Hyper-V WMI call failed for {path}: {ex.Message} (native error {ex.NativeErrorCode})", NativeCode(ex));
-            }
-        }, cancellationToken);
+            }, error => error);
 
     /// <summary>
     /// <c>SettingData</c> is an embedded <c>Msvm_VirtualHardDiskSettingData</c> instance in CIM-XML, e.g.
@@ -339,11 +355,11 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
             string.IsNullOrWhiteSpace(virtualDiskId) ? null : virtualDiskId.Trim());
     }
 
-    private static List<CimInstance> QueryAllocations(CimSession session, string className, string subType) =>
+    private static List<CimInstance> QueryAllocations(CimCalls session, string className, string subType) =>
         session.QueryInstances(Namespace, Wql, $"SELECT * FROM {className} WHERE ResourceSubType = '{subType}'").ToList();
 
     /// <summary>Runs RemoveResourceSettings and waits for its job. Returns null on success or the failure.</summary>
-    private static WmiFailure? RemoveResourceSettings(CimSession session, CimInstance service, CimInstance setting, CancellationToken cancellationToken)
+    private static WmiFailure? RemoveResourceSettings(CimCalls session, CimInstance service, CimInstance setting, CancellationToken cancellationToken)
     {
         using var parameters = new CimMethodParametersCollection
         {
@@ -363,9 +379,10 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
 
     private static string NativeCode(CimException ex) => $"native error {ex.NativeErrorCode}";
 
-    private static WmiFailure? WaitForJob(CimSession session, CimInstance job, CancellationToken cancellationToken)
+    private static WmiFailure? WaitForJob(CimCalls session, CimInstance job, CancellationToken cancellationToken)
     {
-        var deadline = DateTime.UtcNow + JobTimeout;
+        // D2: a job has its own cap, max(2 min, Agent:HyperVTimeoutSeconds); each poll is one bounded operation.
+        var deadline = DateTime.UtcNow + session.JobWait;
         while (true)
         {
             var current = session.GetInstance(Namespace, job);
@@ -385,7 +402,9 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
 
             if (DateTime.UtcNow > deadline)
             {
-                return new WmiFailure($"job did not finish within {JobTimeout.TotalSeconds:0} s (state {state})", "job timed out");
+                // The job may still complete: a timeout (retryable, an attach keeps its lease), never a definite failure.
+                session.JobTimedOut();
+                throw new OperationCanceledException($"the Hyper-V job did not finish within {session.JobWait.TotalSeconds:0} s (state {state})");
             }
 
             cancellationToken.WaitHandle.WaitOne(JobPollInterval);
@@ -393,7 +412,7 @@ public sealed partial class CimHyperVHost(ILogger<CimHyperVHost> logger, ScsiCon
         }
     }
 
-    private static CimInstance? QuerySingle(CimSession session, string query) =>
+    private static CimInstance? QuerySingle(CimCalls session, string query) =>
         session.QueryInstances(Namespace, Wql, query).FirstOrDefault();
 
     /// <summary>RASD/SASD InstanceIDs look like <c>Microsoft:{vm or checkpoint guid}\{device}\...</c>.</summary>

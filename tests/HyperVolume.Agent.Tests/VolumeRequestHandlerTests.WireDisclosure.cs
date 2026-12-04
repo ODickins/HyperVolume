@@ -116,8 +116,8 @@ public sealed partial class VolumeRequestHandlerTests
         _hyperV.ResizeError = null;
 
         _hyperV.QueryError = HostText("pvc-a");
-        Refused(await Attach("pvc-a"), ErrorCode.HyperVError);
-        Refused(await GetVolume("pvc-a"), ErrorCode.HyperVError);
+        Refused(await Attach("pvc-a"), ErrorCode.NotReady);
+        Refused(await GetVolume("pvc-a"), ErrorCode.NotReady);
         _hyperV.QueryError = null;
 
         // The agent log keeps the full text.

@@ -36,6 +36,20 @@ public enum HandshakeWarningCode
     /// <summary>Another live agent reports a different storage ID for this VHDX root: hosts may be looking at different copies of it.</summary>
     [JsonStringEnumMemberName("storageIdMismatch")]
     StorageIdMismatch,
+
+    /// <summary>
+    /// The agent on this VM's host can't list its VMs (Hyper-V/VMMS not answering). It keeps holding the leases it last
+    /// saw, changes nothing, and volumes can't be attached or detached on this host until Hyper-V answers again.
+    /// </summary>
+    [JsonStringEnumMemberName("hyperVUnavailable")]
+    HyperVUnavailable,
+
+    /// <summary>
+    /// The calling VM's automatic stop action is Save: a host shutdown would save it with its volumes' state in memory.
+    /// Node VMs should shut down (<c>Set-VM -AutomaticStopAction ShutDown</c>).
+    /// </summary>
+    [JsonStringEnumMemberName("vmAutomaticStopSaves")]
+    VmAutomaticStopSaves,
 }
 
 public sealed record HandshakeWarning(HandshakeWarningCode Code, string Message);

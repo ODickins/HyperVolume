@@ -17,6 +17,13 @@ public abstract class KeyedLocks<TKey>
         return new Releaser(semaphore);
     }
 
+    /// <summary>The lock, or null when it couldn't be taken within <paramref name="wait"/>.</summary>
+    public async Task<IDisposable?> TryAcquireAsync(TKey key, TimeSpan wait, CancellationToken cancellationToken)
+    {
+        var semaphore = _locks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
+        return await semaphore.WaitAsync(wait, cancellationToken).ConfigureAwait(false) ? new Releaser(semaphore) : null;
+    }
+
     private sealed class Releaser(SemaphoreSlim semaphore) : IDisposable
     {
         private int _released;
@@ -52,14 +59,29 @@ public sealed class VolumeLocks : KeyedLocks<VolumeKey>
     public bool ChangedSince(VolumeKey volume, long stamp) => _changed.TryGetValue(volume, out var changed) && changed > stamp;
 
     /// <summary>
-    /// Marks the volume changed when disposed. Dispose it before the lock, so the mark covers the whole operation:
-    /// any cycle that started before the operation finished then skips the volume.
+    /// Marks the volume changed when disposed, but only once <see cref="VolumeChangeMark.Set"/> was called: a request
+    /// marks a volume only when it actually changed something (a lease taken or released, a disk attached, detached or
+    /// deleted), so a refused or idempotent request doesn't make the reconciler skip the volume's renewal (amendment
+    /// S1). Dispose it before the lock, so the mark covers the whole operation: any cycle that started before the
+    /// operation finished then skips the volume.
     /// </summary>
-    public IDisposable MarkChangedOnExit(VolumeKey volume) => new ChangeMark(this, volume);
+    public VolumeChangeMark MarkChangedOnExit(VolumeKey volume) => new(this, volume);
+}
 
-    private sealed class ChangeMark(VolumeLocks locks, VolumeKey volume) : IDisposable
+/// <summary>See <see cref="VolumeLocks.MarkChangedOnExit"/>.</summary>
+public sealed class VolumeChangeMark(VolumeLocks locks, VolumeKey volume) : IDisposable
+{
+    private bool _set;
+
+    /// <summary>The operation is about to change (or changed) the volume: mark it when disposed.</summary>
+    public void Set() => _set = true;
+
+    public void Dispose()
     {
-        public void Dispose() => locks.MarkChanged(volume);
+        if (_set)
+        {
+            locks.MarkChanged(volume);
+        }
     }
 }
 

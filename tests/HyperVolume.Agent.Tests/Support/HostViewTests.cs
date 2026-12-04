@@ -329,3 +329,73 @@ public sealed partial class HostViewTests : IDisposable
         Assert.DoesNotContain("inside.txt", tree, StringComparison.Ordinal);
     }
 }
+
+/// <summary>Plan 06 in the support snapshot's host view: pinned leases, the hold-only state and Save stop actions.</summary>
+public sealed partial class HostViewTests
+{
+    private void PinnedLease(string name, Guid owner, string vm, string host)
+    {
+        Lease(name, owner, vm, host, Now.AddSeconds(-10), Leases.Lease.PinnedExpiry);
+        var path = VolumeFiles.LeasePath(Root, new VolumeKey(Pool, name));
+        File.WriteAllText(path, File.ReadAllText(path).Replace("\"agentVersion\"", "\"pinnedUtc\":\"2026-12-04T09:00:00+00:00\",\"pinnedReason\":\"vmSaved\",\"agentVersion\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PinnedLeases_HoldOnlyState_AndSaveStopActions_AreRecorded()
+    {
+        var saved = Disk("pvc-saved");
+        var vm = Vm("node-1", VmState.Running, FakeHyperVHost.Disk(saved, 0, 2));
+        _f.HyperV.SetState(vm.Id, VmState.Saved);
+        _f.HyperV.SetStopAction(vm.Id, VmAutomaticStopAction.Save);
+        PinnedLease("pvc-saved", vm.Id, "node-1", SupportFixture.Host);
+        Disk("pvc-gone");
+        PinnedLease("pvc-gone", Guid.NewGuid(), "node-9", SupportFixture.Host);
+
+        var listing = ((VirtualMachineList)(await _f.HyperV.GetVirtualMachinesAsync(CancellationToken.None)).Value!).Machines;
+        var input = new HostViewInput(Root, SupportFixture.Host, Now, new VmScope(listing, listing, 0, Now, null), new ReadOnlyHyperVHost(_f.HyperV), _f.Stat,
+            new LeasesOptions(), new ReconcilerOptions(), PoolCatalog.For(new PoolsOptions(), new ReconcilerOptions()), [], "Running", Now.AddMinutes(-7));
+        var view = await HostView.BuildAsync(input, null, CancellationToken.None);
+
+        var row = view.Volumes.Volumes.Single(v => v.Name == "pvc-saved");
+        Assert.True(row.Lease.Pinned);
+        Assert.Equal("vmSaved", row.Lease.PinnedReason);
+        Assert.Equal("pinned", row.Verdict);
+        Assert.Contains("pinned node-1@" + SupportFixture.Host + " (expires never)", HostViewText.Volumes(view.Volumes), StringComparison.Ordinal);
+
+        var held = view.HeldBy.Leases.Single(l => l.Name == "pvc-saved");
+        Assert.StartsWith("pinned (VM Saved", held.Status, StringComparison.Ordinal);
+        Assert.Equal("pinned, VM not on host", view.HeldBy.Leases.Single(l => l.Name == "pvc-gone").Status);
+        Assert.Equal(Now.AddMinutes(-7), view.HeldBy.HyperVUnavailableSinceUtc);
+        var heldText = HostViewText.HeldBy(view.HeldBy);
+        Assert.Contains("never (pinned)", heldText, StringComparison.Ordinal);
+        Assert.Contains("hold-only", heldText, StringComparison.Ordinal);
+
+        Assert.Contains(view.Problems, p => p.Contains("pvc-saved: lease pinned for VM node-1", StringComparison.Ordinal));
+        Assert.Contains(view.Problems, p => p.Contains("pvc-gone: lease pinned by this host for VM node-9, which isn't on this host", StringComparison.Ordinal));
+        Assert.Contains(view.Problems, p => p.Contains("can't list its VMs since", StringComparison.Ordinal));
+        Assert.Contains(view.Problems, p => p.Contains("VM node-1 has HyperVolume disks and its automatic stop action is Save", StringComparison.Ordinal));
+        Assert.Equal("Save", view.Attachments.Vms.Single(v => v.Name == "node-1").AutomaticStopAction);
+    }
+
+    [Fact]
+    public async Task PinnedLease_OfAHostWithNoLiveStatus_IsAProblem()
+    {
+        Disk("pvc-far");
+        PinnedLease("pvc-far", Guid.NewGuid(), "node-9", "hv09");
+        Disk("pvc-near");
+        PinnedLease("pvc-near", Guid.NewGuid(), "node-8", "hv08");
+        var listing = ((VirtualMachineList)(await _f.HyperV.GetVirtualMachinesAsync(CancellationToken.None)).Value!).Machines;
+        var hosts = new List<Agent.Support.Collectors.OtherHost>
+        {
+            new("hv09", false, "x", true, null, true, Now.AddHours(-3)),
+            new("hv08", true, "x", true, null, true, Now.AddMinutes(-1)),
+        };
+        var input = new HostViewInput(Root, SupportFixture.Host, Now, new VmScope(listing, listing, 0, Now, null), new ReadOnlyHyperVHost(_f.HyperV), _f.Stat,
+            new LeasesOptions(), new ReconcilerOptions(), PoolCatalog.For(new PoolsOptions(), new ReconcilerOptions()), [], "Running", null, hosts);
+
+        var view = await HostView.BuildAsync(input, null, CancellationToken.None);
+
+        Assert.Contains(view.Problems, p => p.Contains("pvc-far: lease pinned for VM node-9 by host hv09, which has no live status", StringComparison.Ordinal) && p.Contains("volume release-lease", StringComparison.Ordinal));
+        Assert.DoesNotContain(view.Problems, p => p.Contains("by host hv08, which has no live status", StringComparison.Ordinal));
+    }
+}

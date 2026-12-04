@@ -54,6 +54,7 @@ public static class HostViewText
         ArgumentNullException.ThrowIfNull(lease);
         return lease.State switch
         {
+            ViewLeaseState.Live when lease.Pinned => $"pinned {lease.OwnerVmName}@{lease.HostName} (expires never)",
             ViewLeaseState.Live => $"live {lease.OwnerVmName}@{lease.HostName} until {SupportText.Near(lease.ExpiresUtc!.Value, now)}",
             ViewLeaseState.Expired => $"expired {lease.OwnerVmName}@{lease.HostName} {SupportText.Near(lease.ExpiresUtc!.Value, now)}",
             ViewLeaseState.Corrupt => $"corrupt (held until {SupportText.Near(lease.HeldUntilUtc!.Value, now)})",
@@ -84,6 +85,11 @@ public static class HostViewText
             text.Append($"The {AgentInfo.ServiceName} service's state is unknown (see agent/service.json).\n");
         }
 
+        if (document.HyperVUnavailableSinceUtc is { } since)
+        {
+            text.Append($"Hyper-V isn't answering the agent since {SupportText.Utc(since)}: it only holds the leases it last saw (hold-only) and changes nothing.\n");
+        }
+
         if (document.ListingProblem is { } listing)
         {
             text.Append($"This host's VMs couldn't be listed ({listing}): which VM has which disk is unknown.\n");
@@ -99,7 +105,7 @@ public static class HostViewText
                 $"{l.VmName} ({l.VmState ?? "not here"})",
                 l.RenewedUtc is { } r ? SupportText.Near(r, now) : "-",
                 l.AgeSeconds is { } age ? SupportText.Age(TimeSpan.FromSeconds(age)) : "-",
-                l.ExpiresUtc is { } e ? SupportText.Near(e, now) : "-",
+                l.ExpiresUtc is { } e ? (e >= Leases.Lease.PinnedExpiry ? "never (pinned)" : SupportText.Near(e, now)) : "-",
                 l.Status,
                 l.DiskAttached is { } at ? $"yes {at}{(l.ThroughChain ? " via chain" : "")}" : l.VmState is null ? "-" : "no",
                 l.Hint ?? "",

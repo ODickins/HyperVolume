@@ -102,6 +102,8 @@ public class VolumeFilesTests
     [InlineData(32770, VmState.Transitioning)]
     [InlineData(32773, VmState.Transitioning)]
     [InlineData(32774, VmState.Transitioning)]
+    [InlineData(32779, VmState.Saved)]          // FastSaved: pinned like Saved
+    [InlineData(32780, VmState.Transitioning)]  // FastSaving: held like Saving
     [InlineData(0, VmState.Unknown)]
     [InlineData(5, VmState.Unknown)]
     [InlineData(65535, VmState.Unknown)]

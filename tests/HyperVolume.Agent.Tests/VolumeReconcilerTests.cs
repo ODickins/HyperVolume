@@ -220,9 +220,10 @@ public sealed class VolumeReconcilerTests : IDisposable
 
         await Cycle();
 
+        // Never acquires for a transitional VM (B1): it only keeps a lease this host already holds for it.
         Assert.IsType<NoLease>((await ReadLease(volume)).Value);
         Assert.Empty(_hyperV.Removed);
-        Assert.Contains(Logged(LogLevel.Debug), e => e.Message.Contains("skipping", StringComparison.Ordinal));
+        Assert.Contains(Logged(LogLevel.Debug), e => e.Message.Contains("holds no lease", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -383,8 +384,13 @@ public sealed class VolumeReconcilerTests : IDisposable
 
         await Cycle();
 
+        // Hold-only: the orphan (not held by this host) is untouched; one Warning, the alarm (Error) from the second failure.
         Assert.IsType<LeaseFound>((await ReadLease(orphan)).Value);
+        Assert.Contains(Logged(LogLevel.Warning), e => e.Message.Contains("access denied", StringComparison.Ordinal));
+        Assert.DoesNotContain(Logged(LogLevel.Error), e => e.Message.Contains("access denied", StringComparison.Ordinal));
+        await Cycle();
         Assert.Contains(Logged(LogLevel.Error), e => e.Message.Contains("access denied", StringComparison.Ordinal));
+        Assert.IsType<LeaseFound>((await ReadLease(orphan)).Value);
         Assert.Null(_inventory.Current);
     }
 

@@ -267,6 +267,11 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             Usage:
               HyperVolume.Agent.exe volume show [--pool <pool>] --name <volume>
                   Read-only: the volume's size, lease, attachment to VMs on this host, checkpoint chain and what to do to free it.
+              HyperVolume.Agent.exe volume release-lease [--pool <pool>] --name <volume> --confirm [--force]
+                  Deletes the volume's lease file: the human confirmation that frees a volume whose VM or host is gone
+                  (a pinned lease is never freed otherwise). Refused while a VM on this host that isn't off has the disk;
+                  --force overrides the other refusals (this host's VMs can't be listed, the lease's host is live, or the
+                  failover cluster knows the VM). Audited.
                   Omit --pool for the default pool.
             """, "");
     }

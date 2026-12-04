@@ -24,6 +24,12 @@ public enum VolumeVerdictCode
     /// <summary>This host's live lease, and this host's VMs couldn't be listed.</summary>
     HeldHere,
 
+    /// <summary>
+    /// A pinned lease holds it: its VM is saved (or was being saved at a host shutdown). No expiry: freed when the VM is
+    /// resumed or turned off, or by <c>volume release-lease</c> when the VM or its host is gone.
+    /// </summary>
+    Pinned,
+
     /// <summary>In a checkpoint chain: a human merges or deletes the checkpoints.</summary>
     Chain,
 
@@ -94,7 +100,11 @@ public static class VolumeVerdicts
 
         if (local.FirstOrDefault(a => !a.Vm.IsOff) is { } running)
         {
-            return new(VolumeVerdictCode.InUseHere, $"in use here by {running.Vm.Name} ({running.Vm.State})");
+            return findings.Lease.Value is LeaseFound { Lease: { IsPinned: true } pin } && pin.IsOwnedBy(running.Vm.Id)
+                ? ForShutdown(pin)
+                    ? new(VolumeVerdictCode.Pinned, $"pinned for a host shutdown: held for {running.Vm.Name} ({running.Vm.State}; {Pinned(pin)})")
+                    : new(VolumeVerdictCode.Pinned, $"held while {running.Vm.Name} is saved ({Pinned(pin)})")
+                : new(VolumeVerdictCode.InUseHere, $"in use here by {running.Vm.Name} ({running.Vm.State})");
         }
 
         if (local.Count > 0)
@@ -104,6 +114,10 @@ public static class VolumeVerdicts
 
         switch (findings.Lease.Value)
         {
+            case LeaseFound { Lease: { IsPinned: true } pinned }:
+                return ForShutdown(pinned)
+                    ? new(VolumeVerdictCode.Pinned, $"pinned for a host shutdown: held for {pinned.OwnerVmName} on {pinned.HostName} ({Pinned(pinned)})")
+                    : new(VolumeVerdictCode.Pinned, $"held while {pinned.OwnerVmName} on {pinned.HostName} is saved ({Pinned(pinned)})");
             case LeaseFound { Lease: var lease } when !lease.IsExpired(findings.Now):
                 if (!string.Equals(lease.HostName, findings.HostName, StringComparison.OrdinalIgnoreCase))
                 {
@@ -123,6 +137,11 @@ public static class VolumeVerdicts
                     : new(VolumeVerdictCode.Free, "free");
         }
     }
+
+    /// <summary>Pinned at a host's PRESHUTDOWN: the VM may still be running (VMMS saves it next), so never call it "saved".</summary>
+    private static bool ForShutdown(Lease lease) => lease.PinnedReason == PinReasons.HostShutdownSave;
+
+    private static string Pinned(Lease lease) => lease.PinnedUtc is { } at ? $"pinned at {Utc(at)}, no expiry" : "pinned, no expiry";
 
     private static string Utc(DateTimeOffset time) => time.ToUniversalTime().ToString("u", CultureInfo.InvariantCulture);
 }

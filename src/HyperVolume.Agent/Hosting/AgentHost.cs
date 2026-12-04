@@ -140,6 +140,12 @@ public static class AgentHost
             });
 
             builder.Services.AddWindowsService(options => options.ServiceName = AgentInfo.ServiceName);
+            if (!interactive)
+            {
+                // WindowsServiceLifetime + PRESHUTDOWN: pin the leases of VMs Hyper-V saves at a host shutdown.
+                builder.Services.AddSingleton<IHostLifetime, AgentServiceLifetime>();
+            }
+
             builder.Logging.ClearProviders();
             builder.Services.AddSerilog(logger, dispose: false);
             builder.Services.Configure<HostOptions>(options =>
@@ -205,7 +211,11 @@ public static class AgentHost
         services.AddHostedService(sp => sp.GetRequiredService<HostStatusService>());
 
         services.AddSingleton<ScsiControllerResolver>();
-        services.AddSingleton<IHyperVHost, CimHyperVHost>();
+        // Every Hyper-V call is bounded (Agent:HyperVTimeoutSeconds): CIM operation timeouts inside, the guard outside.
+        services.AddSingleton<CimHyperVHost>();
+        services.AddSingleton(sp => new GuardedHyperVHost(
+            sp.GetRequiredService<CimHyperVHost>(), sp.GetRequiredService<AgentOptions>(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<GuardedHyperVHost>>()));
+        services.AddSingleton<IHyperVHost>(sp => sp.GetRequiredService<GuardedHyperVHost>());
         services.AddSingleton<ILeaseStore, LeaseStore>();
         services.AddSingleton<VolumeLocks>();
         services.AddSingleton<PoolLocks>();
@@ -218,6 +228,8 @@ public static class AgentHost
         services.AddSingleton<PoolQuota>();
         services.AddSingleton<VolumeInventory>();
         services.AddSingleton<IVolumeInventory>(sp => sp.GetRequiredService<VolumeInventory>());
+        services.AddSingleton<LeaseHoldState>();
+        services.AddSingleton<ShutdownLeasePinner>();
         services.AddHostedService<VolumeReconciler>();
 
         services.AddSingleton<IDiskSpaceProbe, Win32DiskSpaceProbe>();

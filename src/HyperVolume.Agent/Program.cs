@@ -114,16 +114,24 @@ static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter st
 
         case RunCommand { Name: VolumeCommand.Name, Rest: var rest }:
         {
-            // Read-only: Hyper-V queries only, nothing logged to the agent log.
-            var hyperV = new CimHyperVHost(NullLogger<CimHyperVHost>.Instance, new ScsiControllerResolver(NullLogger<ScsiControllerResolver>.Instance));
+            // 'show' only reads (Hyper-V queries); 'release-lease' deletes a lease file and is audited. Hyper-V calls have
+            // the same timeout and guard as the service (Agent:HyperVTimeoutSeconds).
+            var settingsPath = SettingsPaths.SettingsFile;
+            var settings = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings : AgentSettings.Defaults();
+            await using var log = LoggingSetup.CreateCommandLogger(settings.Logging);
+            var cim = new CimHyperVHost(NullLogger<CimHyperVHost>.Instance, new ScsiControllerResolver(NullLogger<ScsiControllerResolver>.Instance), settings.Agent);
+            var hyperV = new GuardedHyperVHost(cim, settings.Agent.HyperVTimeout, TimeProvider.System, NullLogger<GuardedHyperVHost>.Instance);
             return await VolumeCommand.RunAsync(rest, new VolumeCommandContext(
-                SettingsPaths.SettingsFile,
+                settingsPath,
                 Environment.MachineName,
                 TimeProvider.System,
                 () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
                 hyperV,
                 stdout,
-                stderr));
+                stderr,
+                log,
+                WindowsIdentity.GetCurrent().Name,
+                new WindowsClusterVmLookup(settings.Agent.HyperVTimeout)));
         }
 
         case RunCommand { Name: SupportCommand.Name, Rest: var rest }:

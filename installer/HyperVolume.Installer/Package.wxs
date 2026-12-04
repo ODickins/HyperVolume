@@ -79,6 +79,9 @@
                               ThirdFailureActionType="restart"
                               RestartServiceDelayInSeconds="10"
                               ResetPeriodInDays="1" />
+          <!-- The agent accepts PRESHUTDOWN, pins the leases of VMs Hyper-V saves at a host shutdown (at most 25 s), then
+               stops (the host's own shutdown timeout, 15 s): 60 s covers both before the SCM moves on. -->
+          <ServiceConfig PreShutdownDelay="60000" OnInstall="yes" OnReinstall="yes" />
         </ServiceInstall>
 
         <ServiceControl Id="AgentServiceControl"

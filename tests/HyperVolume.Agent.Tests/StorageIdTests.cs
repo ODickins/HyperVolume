@@ -279,9 +279,28 @@ public sealed class StorageIdTests : IDisposable
 }
 
 /// <summary>Collects Serilog events for assertions.</summary>
+/// <summary>Collects Serilog events; thread-safe (background work such as key reloads logs from the thread pool).</summary>
 public sealed class ListLogSink : Serilog.Core.ILogEventSink
 {
-    public List<Serilog.Events.LogEvent> Events { get; } = [];
+    private readonly List<Serilog.Events.LogEvent> _events = [];
 
-    public void Emit(Serilog.Events.LogEvent logEvent) => Events.Add(logEvent);
+    /// <summary>A snapshot of the events emitted so far.</summary>
+    public IReadOnlyList<Serilog.Events.LogEvent> Events
+    {
+        get
+        {
+            lock (_events)
+            {
+                return [.. _events];
+            }
+        }
+    }
+
+    public void Emit(Serilog.Events.LogEvent logEvent)
+    {
+        lock (_events)
+        {
+            _events.Add(logEvent);
+        }
+    }
 }

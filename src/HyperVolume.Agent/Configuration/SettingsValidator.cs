@@ -37,6 +37,11 @@ public static class SettingsValidator
             errors.Add($"Agent:MaxConnectionsPerVm must be between 1 and {Sockets.ConnectionAdmission.MaxConcurrentConnections} (got {agent.MaxConnectionsPerVm}).");
         }
 
+        if (agent.HyperVTimeoutSeconds is < AgentOptions.MinHyperVTimeoutSeconds or > AgentOptions.MaxHyperVTimeoutSeconds)
+        {
+            errors.Add($"Agent:HyperVTimeoutSeconds must be between {AgentOptions.MinHyperVTimeoutSeconds} and {AgentOptions.MaxHyperVTimeoutSeconds} (got {agent.HyperVTimeoutSeconds}).");
+        }
+
         if (string.IsNullOrWhiteSpace(logging.Directory) || !IsAbsolutePath(logging.Directory))
         {
             errors.Add($"Logging:Directory must be an absolute path (got '{logging.Directory}').");

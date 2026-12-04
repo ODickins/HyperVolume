@@ -122,6 +122,26 @@ public class ProtocolCodecTests
 
 
     [Fact]
+    public void HandshakeResponse_HyperVUnavailableAndStopActionWarnings_RoundTrip()
+    {
+        var response = SampleHandshake() with
+        {
+            Warnings =
+            [
+                new HandshakeWarning(HandshakeWarningCode.HyperVUnavailable, "hv"),
+                new HandshakeWarning(HandshakeWarningCode.VmAutomaticStopSaves, "save"),
+            ],
+        };
+
+        var bytes = ProtocolCodec.Encode(new AgentResponse(response));
+        using var doc = JsonDocument.Parse(bytes);
+
+        Assert.Equal("""[{"code":"hyperVUnavailable","message":"hv"},{"code":"vmAutomaticStopSaves","message":"save"}]""", doc.RootElement.GetProperty("warnings").GetRawText());
+        var decoded = Assert.IsType<HandshakeResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value).Value);
+        Assert.Equal(response.Warnings, decoded.Warnings);
+    }
+
+    [Fact]
     public void HandshakeResponse_SyncWarnings_StorageId_AndClusterConfig_RoundTrip()
     {
         var response = SampleHandshake() with

@@ -45,6 +45,8 @@ public static class ConfigureCommand
             "How often the VHDX root is checked.", ParseInt),
         new("--cluster-config-poll", AgentOptions.SectionName, nameof(AgentOptions.ClusterConfigPollSeconds), "<seconds>",
             @"How often <VhdRoot>\_config\cluster.json is checked for changes.", ParseInt),
+        new("--hyperv-timeout", AgentOptions.SectionName, nameof(AgentOptions.HyperVTimeoutSeconds), "<seconds>",
+            $"The longest one Hyper-V (WMI) call may take, {AgentOptions.MinHyperVTimeoutSeconds}-{AgentOptions.MaxHyperVTimeoutSeconds} (default {AgentOptions.DefaultHyperVTimeoutSeconds}).", ParseInt),
         new("--log-directory", LoggingOptions.SectionName, nameof(LoggingOptions.Directory), "<path>",
             "Folder for rolling log files.", value => new OptionValue(JsonValue.Create(value), null)),
         new("--log-level", LoggingOptions.SectionName, nameof(LoggingOptions.MinimumLevel), "<level>",

@@ -27,7 +27,9 @@ public sealed class HyperVolumeViewCollector : ISupportCollector
         output.Text("view/tree.txt", HostTree.Render(root, context.HostName, now), keepOnTimeout: true);
 
         var input = new HostViewInput(root, context.HostName, now, scope, context.HyperV, context.Stat, context.Cluster.Leases, context.Cluster.Reconciler,
-            context.Catalog, context.Options.TargetVolumes, context.Facts.Get<ServiceFact>() is { Installed: true } service ? service.State : null);
+            context.Catalog, context.Options.TargetVolumes, context.Facts.Get<ServiceFact>() is { Installed: true } service ? service.State : null,
+            context.Facts.Get<ConfigFact>()?.MyHyperVUnavailableSince,
+            context.Facts.Get<ConfigFact>()?.Hosts);
         var view = await HostView.BuildAsync(input, rows =>
         {
             output.Document($"view/{VolumesDocument.FileName}", rows, keepOnTimeout: true);

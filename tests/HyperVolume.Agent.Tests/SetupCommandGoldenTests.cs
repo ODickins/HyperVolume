@@ -218,6 +218,7 @@ public sealed class SetupCommandGoldenTests : IDisposable
               --port <n>                        Hyper-V socket (vsock) port. The matching service ID must be registered.
               --root-poll-interval <seconds>    How often the VHDX root is checked.
               --cluster-config-poll <seconds>   How often <VhdRoot>\_config\cluster.json is checked for changes.
+              --hyperv-timeout <seconds>        The longest one Hyper-V (WMI) call may take, 5-300 (default 30).
               --log-directory <path>            Folder for rolling log files.
               --log-level <level>               The host's base level: Verbose, Debug, Information, Warning, Error or Fatal. 'logs level' sets a cluster-wide one, applied live.
               --create-vhd-root                 Create the VHDX root folder if missing (its parent folder must exist).
@@ -295,6 +296,8 @@ public sealed class SetupCommandGoldenTests : IDisposable
 
             Volumes
               volume show        Show a volume's size, lease, attachments and how to free it (read-only).
+              volume release-lease
+                                 Release a volume's lease by hand when its VM or host is gone (needs --confirm).
 
             Troubleshooting
               logs               Page through every log in the agent's log folder, merged by time. (no elevation needed)

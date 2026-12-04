@@ -230,6 +230,56 @@ agent log show, and that the data written before the fault is intact afterwards.
   `summary.txt`. Rename a `.vhdx` from another node mid-snapshot (or put the CSV into redirected access on one node): the
   view shows `?` or the disagreement in `cross-host.txt`, never a wrong `NO`.
 
+## 5f. Stuck VMMS and Saved VMs (plan 06; elevated PowerShell on the hosts, `$agent` as in M1)
+Volume on a node VM of `setup2` ("Test VM 2"), a second node on `setup`. Each item's agent log lines are in
+`& $agent logs --since 30m --level inf`.
+
+- [ ] **Saved hole closed:** `Save-VM "Test VM 2"` → `volume show` on `setup2`: `held while the VM is saved: expires never
+  (pinned at …, vmSaved)`, `Verdict: held while Test VM 2 is saved`. `Stop-Service HyperVolumeAgent` on `setup2` for 5
+  minutes (> TTL): the lease is still live (`volume show` from `setup`); a pod forced onto `setup`'s node →
+  `volumeInUse` naming the saved VM ("… while that VM is saved"; before plan 06 the attach succeeded). Start the agent,
+  `Start-VM "Test VM 2"` → lease back to 120 s (Information "back to the normal TTL"); data intact.
+- [ ] **Stuck VMMS:** suspend `vmms.exe` (`pssuspend vmms`, or `Suspend-Process`). Within one cycle a Warning, by the
+  second the Error "Hyper-V isn't answering"; the CSI raises an `AgentWarning` Node event (`hyperVUnavailable`);
+  `_hosts\setup2.json` has `hyperVUnavailableSinceUtc`. After 5 minutes `volume show` (from `setup` if this CLI hangs too)
+  shows the lease still renewed and "setup2's agent can't list its VMs since …"; an attach from `setup` → `volumeInUse`
+  (not a Hyper-V "in use" error). Resume VMMS → "Hyper-V answers again", normal cycles.
+- [ ] **Each CIM operation under a suspended `vmms`:** a listing (the reconciler), `GetInstance` (a job poll: resize a
+  volume while suspending mid-job) and `InvokeMethod` (an attach) each return `timedOut` within
+  `Agent:HyperVTimeoutSeconds` (+5 s); note whether MI honoured the timeout or the guard abandoned the call (Warning
+  "didn't return within … and was abandoned"); no growing number of agent threads (Task Manager → Details → Threads).
+- [ ] **Agent restart during stuck VMMS:** suspend VMMS, `Restart-Service HyperVolumeAgent`: Warning "holding this host's N
+  live lease(s) … taken from the lease files"; leases still renewed; an expired one isn't revived.
+- [ ] **Requests during stuck VMMS:** a NodeStage on that host's VM → `Unavailable` (agent `notReady`) within ~30 s,
+  retried; no hung requests in the agent log.
+- [ ] **Manual release:** with the VM deleted while saved (`Remove-VM` after `Save-VM`; or `Remove-VMHardDiskDrive` from a
+  saved VM first: note whether Hyper-V allows removing a disk from a saved VM) → Warning "pinned … no longer on this
+  host … volume release-lease"; `volume release-lease --name <pv> --confirm` refuses while the VM is present and saved
+  with the disk; after `Remove-VM` it releases it, and the audit log has the Warning with the full lease. On a failover
+  cluster: refused while a cluster VM resource for it exists (`--force` overrides).
+- [ ] **Saving longer than the TTL** (a large-memory VM, or throttled storage): the lease stays live (renewed while
+  `Saving`), then pinned once `Saved`.
+- [ ] **FastSaved:** what `EnabledState` a fast-saved VM reports (32779 expected → pinned) and whether `vmwp` keeps the
+  disk open meanwhile (`Get-Process vmwp` / handle).
+- [ ] **Discarding saved state:** which of `Remove-VMSavedState` and `Stop-VM -TurnOff` works on a saved node VM; both
+  should leave it Off → disk detached, lease released within one cycle.
+- [ ] **Host reboot, default stop action (Save):** `sc.exe queryex HyperVolumeAgent` lists `ACCEPTS_PRESHUTDOWN`, and the
+  preshutdown timeout is 30 s (MSI `ServiceConfig PreShutdownDelay`; registry
+  `HKLM\SYSTEM\CurrentControlSet\Services\HyperVolumeAgent\PreshutdownTimeout` = 30000); reboot `setup2` with a Save-action node VM →
+  the agent log has "PRESHUTDOWN: pinning …" and "pinned the lease … automatic stop action is Save"; the lease stays
+  pinned throughout (check from `setup`); an attach from `setup` is refused; after the reboot the VM resumes and the
+  lease unpins. The shutdown isn't delayed beyond 30 s. The handshake warning `vmAutomaticStopSaves` and the agent
+  Warning name the VM before the reboot.
+- [ ] **Host reboot, `-AutomaticStopAction ShutDown`:** the VM shuts down cleanly, nothing is pinned, its disks are
+  detached and leases released after the host is back.
+- [ ] **Quick migration of a saved VM** (failover cluster): the destination re-pins the lease with its own host name;
+  the source never takes it back.
+- [ ] **`vmwp` kill recovery** (runbook §11 step 2) with VMMS suspended: the VM goes off; `release-lease --force` frees the
+  volume; after VMMS resumes the agent detaches the disk from the Off VM.
+- [ ] **Cross-host lock check** (informs the risk): with leases forcibly lapsed (agent stopped > TTL) and the VM
+  **Running**, an attach from the other host fails with Hyper-V's in-use error.
+- [ ] `PreshutdownTests` and `HyperVGuardTests.CimOptions_CarryTheTimeoutAndTheToken` pass on Windows (they skip on Linux).
+
 ## 6. Results
 Record per item: date, Kubernetes version, kernel, host build, image digest, pass/fail, notes. Failures become issues
 or plan items before Stage 11.

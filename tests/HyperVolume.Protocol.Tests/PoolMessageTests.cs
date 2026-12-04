@@ -71,7 +71,7 @@ public class PoolMessageTests
         var bytes = ProtocolCodec.Encode(new AgentResponse(response));
 
         Assert.Equal(
-            """{"type":"volumeList","protocolVersion":1,"pool":"p","volumes":[{"name":"pvc-a","virtualSizeBytes":1073741824,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"K3S","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":true,"checkpointChildCount":2},{"name":"pvc-b","virtualSizeBytes":null,"leaseOwnerVmId":null,"leaseOwnerVmName":null,"leaseOwnerHostName":null,"leaseExpiresUtc":null,"attached":false,"inCheckpointChain":false,"checkpointChildCount":0}],"nextToken":"YWZ0ZXI6cHZjLWI"}""",
+            """{"type":"volumeList","protocolVersion":1,"pool":"p","volumes":[{"name":"pvc-a","virtualSizeBytes":1073741824,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"K3S","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","leasePinned":false,"leasePinnedUtc":null,"attached":true,"inCheckpointChain":true,"checkpointChildCount":2},{"name":"pvc-b","virtualSizeBytes":null,"leaseOwnerVmId":null,"leaseOwnerVmName":null,"leaseOwnerHostName":null,"leaseExpiresUtc":null,"leasePinned":false,"leasePinnedUtc":null,"attached":false,"inCheckpointChain":false,"checkpointChildCount":0}],"nextToken":"YWZ0ZXI6cHZjLWI"}""",
             Utf8(bytes));
         var decoded = Assert.IsType<VolumeListResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(bytes).Value).Value);
         Assert.Equal(response.Volumes, decoded.Volumes);
@@ -156,11 +156,43 @@ public class GetVolumeMessageTests
             ControllerVmbusId = Guid.Parse("39163581-238b-4ddc-bff0-8769639443fe"), AttachedFile = "pvc-a.vhdx",
             VirtualDiskId = "{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}",
         });
-        const string json = """{"type":"volumeInfo","protocolVersion":1,"pool":"_default","name":"pvc-a","virtualSizeBytes":1073741824,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"k8s-node-1","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","attached":true,"inCheckpointChain":false,"checkpointChildCount":0,"attachedToCaller":true,"attachedThroughChain":false,"controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedFile":"pvc-a.vhdx","virtualDiskId":"{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}"}""";
+        const string json = """{"type":"volumeInfo","protocolVersion":1,"pool":"_default","name":"pvc-a","virtualSizeBytes":1073741824,"leaseOwnerVmId":"9fb76e3e-96b6-475b-b29f-fc92db5d87a1","leaseOwnerVmName":"k8s-node-1","leaseOwnerHostName":"HV01","leaseExpiresUtc":"2026-12-02T12:02:00+00:00","leasePinned":false,"leasePinnedUtc":null,"attached":true,"inCheckpointChain":false,"checkpointChildCount":0,"attachedToCaller":true,"attachedThroughChain":false,"controllerNumber":0,"controllerLocation":2,"controllerVmbusId":"39163581-238b-4ddc-bff0-8769639443fe","attachedFile":"pvc-a.vhdx","virtualDiskId":"{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}"}""";
 
         Assert.Equal(json, Utf8(ProtocolCodec.Encode(response)));
         var decoded = Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json)).Value);
         Assert.Equal(response.Value, decoded.Value);
+    }
+
+    [Fact]
+    public void VolumeListEntry_PinnedLease_EncodesTheFlagAndTime_AndRoundTrips()
+    {
+        var entry = new VolumeListEntry
+        {
+            Name = "pvc-a", VirtualSizeBytes = 1073741824,
+            LeaseOwnerVmId = Guid.Parse("9fb76e3e-96b6-475b-b29f-fc92db5d87a1"), LeaseOwnerVmName = "k3s", LeaseOwnerHostName = "HV01",
+            LeaseExpiresUtc = new DateTimeOffset(9999, 1, 1, 0, 0, 0, TimeSpan.Zero), LeasePinned = true,
+            LeasePinnedUtc = new DateTimeOffset(2026, 12, 4, 10, 0, 0, TimeSpan.Zero), Attached = true, InCheckpointChain = false, CheckpointChildCount = 0,
+        };
+        var response = new AgentResponse(new VolumeListResponse { Pool = "p", Volumes = [entry], NextToken = null });
+
+        var json = Utf8(ProtocolCodec.Encode(response));
+
+        Assert.Contains("""
+            "leaseExpiresUtc":"9999-01-01T00:00:00+00:00","leasePinned":true,"leasePinnedUtc":"2026-12-04T10:00:00+00:00"
+            """, json, StringComparison.Ordinal);
+        var decoded = Assert.IsType<VolumeListResponse>(Assert.IsType<AgentResponse>(ProtocolCodec.DecodeResponse(Encoding.UTF8.GetBytes(json)).Value).Value);
+        Assert.Equal(entry, decoded.Volumes.Single());
+    }
+
+    [Fact]
+    public void VolumeInfoResponse_WithoutPinFields_DecodesAsNotPinned()
+    {
+        var decoded = ProtocolCodec.DecodeResponse(
+            """{"type":"volumeInfo","protocolVersion":1,"pool":"p","name":"pvc-a","virtualSizeBytes":null,"leaseOwnerVmId":null,"leaseOwnerVmName":null,"leaseOwnerHostName":null,"leaseExpiresUtc":null,"attached":false,"inCheckpointChain":false,"checkpointChildCount":0,"attachedToCaller":false,"attachedThroughChain":false,"controllerNumber":null,"controllerLocation":null,"controllerVmbusId":null,"attachedFile":null}"""u8);
+
+        var info = Assert.IsType<VolumeInfoResponse>(Assert.IsType<AgentResponse>(decoded.Value).Value);
+        Assert.False(info.LeasePinned);
+        Assert.Null(info.LeasePinnedUtc);
     }
 
     [Fact]

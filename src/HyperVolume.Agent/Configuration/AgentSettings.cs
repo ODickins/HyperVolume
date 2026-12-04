@@ -29,6 +29,21 @@ public sealed class AgentOptions
     /// </summary>
     public int MaxConnectionsPerVm { get; set; } = DefaultMaxConnectionsPerVm;
 
+    public const int DefaultHyperVTimeoutSeconds = 30;
+
+    public const int MinHyperVTimeoutSeconds = 5;
+
+    public const int MaxHyperVTimeoutSeconds = 300;
+
+    /// <summary>
+    /// The longest any one Hyper-V (WMI) call may take (<see cref="MinHyperVTimeoutSeconds"/>..<see cref="MaxHyperVTimeoutSeconds"/>,
+    /// default <see cref="DefaultHyperVTimeoutSeconds"/>): the CIM operation timeout, and the guard that abandons a call
+    /// that ignores it (<see cref="HyperV.GuardedHyperVHost"/>). Local, because a slow host is a per-host matter.
+    /// </summary>
+    public int HyperVTimeoutSeconds { get; set; } = DefaultHyperVTimeoutSeconds;
+
+    public TimeSpan HyperVTimeout => TimeSpan.FromSeconds(HyperVTimeoutSeconds);
+
     public string? VhdRootOrNull => string.IsNullOrWhiteSpace(VhdRoot) ? null : VhdRoot;
 }
 
