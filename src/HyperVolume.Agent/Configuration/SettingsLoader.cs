@@ -116,7 +116,7 @@ public static class SettingsLoader
         var names = new List<string>();
         foreach (var (key, value) in root)
         {
-            if (ClusterSettings.SectionNames.FirstOrDefault(s => string.Equals(s, key, StringComparison.OrdinalIgnoreCase)) is { } section)
+            if (ClusterSettings.LegacyLocalSectionNames.FirstOrDefault(s => string.Equals(s, key, StringComparison.OrdinalIgnoreCase)) is { } section)
             {
                 names.Add(section);
                 seed[section] = value?.DeepClone();

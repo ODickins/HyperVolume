@@ -161,6 +161,48 @@ public sealed class CapacityOptions
 }
 
 /// <summary>
+/// The optional <c>LogLevels</c> section of cluster.json: the service logger's levels, set cluster-wide and per host,
+/// applied live (<c>Hosting/LogLevelController</c>). Absent = every host uses its agent.json <c>Logging:MinimumLevel</c>.
+/// Not called <c>Logging</c>: agent.json already has a <c>Logging</c> section, and an agent.json section named like a
+/// cluster section would be taken for a pre-split leftover.
+/// </summary>
+/// <remarks>
+/// Every value is bound as a string and parsed by <c>SettingsValidator</c> (<c>ResolvedLogLevels.Parse</c>), so a bad
+/// level or time is reported with its path alongside every other problem, instead of the binder throwing one message
+/// with no path. The binder drops an empty object, so an empty <c>Sources</c> or <c>Hosts</c> and an absent one mean
+/// the same here: no fix-up is needed (unlike <c>AllowedVmNamePatterns</c>, where empty means something).
+/// </remarks>
+public sealed class LogLevelsOptions
+{
+    public const string SectionName = "LogLevels";
+
+    /// <summary>The default level on every host (null = each host's agent.json level).</summary>
+    public string? MinimumLevel { get; set; }
+
+    /// <summary>ISO-8601 UTC time (ending in <c>Z</c>) after which this block counts as absent; null = no expiry.</summary>
+    public string? ExpiresUtc { get; set; }
+
+    /// <summary>Levels per <c>SourceContext</c> prefix (namespace or type name, whole dot-separated segments).</summary>
+    public Dictionary<string, string?>? Sources { get; set; }
+
+    /// <summary>Per host short name (case-insensitive): fields that win over the cluster-wide ones on that host.</summary>
+    public Dictionary<string, HostLogLevelsOptions>? Hosts { get; set; }
+}
+
+/// <summary>One entry of <c>LogLevels:Hosts</c>: the same fields as the cluster-wide block, for one host.</summary>
+public sealed class HostLogLevelsOptions
+{
+    /// <inheritdoc cref="LogLevelsOptions.MinimumLevel"/>
+    public string? MinimumLevel { get; set; }
+
+    /// <inheritdoc cref="LogLevelsOptions.ExpiresUtc"/>
+    public string? ExpiresUtc { get; set; }
+
+    /// <inheritdoc cref="LogLevelsOptions.Sources"/>
+    public Dictionary<string, string?>? Sources { get; set; }
+}
+
+/// <summary>
 /// Local bootstrap settings from <c>%ProgramData%\HyperVolume\agent.json</c>: what the agent needs before the CSV is
 /// reachable. Changing them needs a service restart.
 /// </summary>
@@ -173,17 +215,27 @@ public sealed record AgentSettings(AgentOptions Agent, LoggingOptions Logging)
 /// Shared cluster settings from <c>&lt;VhdRoot&gt;\_config\cluster.json</c>: everything that must match on every host
 /// of the cluster. Applied live (see <c>ClusterConfigManager</c>).
 /// </summary>
-public sealed record ClusterSettings(int SchemaVersion, LeasesOptions Leases, ReconcilerOptions Reconciler, PoolsOptions Pools, CapacityOptions Capacity)
+public sealed record ClusterSettings(
+    int SchemaVersion,
+    LeasesOptions Leases,
+    ReconcilerOptions Reconciler,
+    PoolsOptions Pools,
+    CapacityOptions Capacity,
+    LogLevelsOptions LogLevels)
 {
     /// <summary>The newest <c>schemaVersion</c> this agent understands.</summary>
     public const int CurrentSchemaVersion = 1;
 
     public const string SchemaVersionKey = "schemaVersion";
 
-    /// <summary>The top-level sections of cluster.json (also the cluster-scoped sections an old agent.json may still contain).</summary>
-    public static readonly IReadOnlyList<string> SectionNames =
+    /// <summary>
+    /// The cluster-scoped sections an agent.json from the old single-file layout may still contain (seeded into a missing
+    /// cluster.json, otherwise ignored with a Warning). Sections added to cluster.json later never lived in agent.json,
+    /// so they aren't here.
+    /// </summary>
+    public static readonly IReadOnlyList<string> LegacyLocalSectionNames =
         [PoolsOptions.SectionName, LeasesOptions.SectionName, ReconcilerOptions.SectionName, CapacityOptions.SectionName];
 
     public static ClusterSettings Defaults() =>
-        new(CurrentSchemaVersion, new LeasesOptions(), new ReconcilerOptions(), new PoolsOptions(), new CapacityOptions());
+        new(CurrentSchemaVersion, new LeasesOptions(), new ReconcilerOptions(), new PoolsOptions(), new CapacityOptions(), new LogLevelsOptions());
 }

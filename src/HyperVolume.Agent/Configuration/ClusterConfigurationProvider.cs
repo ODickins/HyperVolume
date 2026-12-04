@@ -37,6 +37,10 @@ public static class ClusterOptions
         services.Configure<PoolsOptions>(configuration.GetSection(PoolsOptions.SectionName));
         services.Configure<CapacityOptions>(configuration.GetSection(CapacityOptions.SectionName));
 
+        // Bound as strings and parsed by LogLevelController (validated like the rest before the manager applies them).
+        // The binder drops an empty object, so an empty Sources/Hosts and an absent one mean the same: no fix-up needed.
+        services.Configure<LogLevelsOptions>(configuration.GetSection(LogLevelsOptions.SectionName));
+
         // Defence in depth: the manager validates before applying, so this never fails in practice.
         services.AddSingleton<IValidateOptions<PoolsOptions>, PoolsOptionsValidator>();
         return services;

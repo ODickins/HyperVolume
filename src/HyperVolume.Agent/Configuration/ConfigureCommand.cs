@@ -48,7 +48,7 @@ public static class ConfigureCommand
         new("--log-directory", LoggingOptions.SectionName, nameof(LoggingOptions.Directory), "<path>",
             "Folder for rolling log files.", value => new OptionValue(JsonValue.Create(value), null)),
         new("--log-level", LoggingOptions.SectionName, nameof(LoggingOptions.MinimumLevel), "<level>",
-            "Verbose, Debug, Information, Warning, Error or Fatal.", value => new OptionValue(JsonValue.Create(value), null)),
+            "The host's base level: Verbose, Debug, Information, Warning, Error or Fatal. 'logs level' sets a cluster-wide one, applied live.", value => new OptionValue(JsonValue.Create(value), null)),
     ];
 
     /// <param name="args">Arguments after <c>configure</c>.</param>

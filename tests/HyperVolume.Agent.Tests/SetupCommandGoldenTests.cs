@@ -219,7 +219,7 @@ public sealed class SetupCommandGoldenTests : IDisposable
               --root-poll-interval <seconds>    How often the VHDX root is checked.
               --cluster-config-poll <seconds>   How often <VhdRoot>\_config\cluster.json is checked for changes.
               --log-directory <path>            Folder for rolling log files.
-              --log-level <level>               Verbose, Debug, Information, Warning, Error or Fatal.
+              --log-level <level>               The host's base level: Verbose, Debug, Information, Warning, Error or Fatal. 'logs level' sets a cluster-wide one, applied live.
               --create-vhd-root                 Create the VHDX root folder if missing (its parent folder must exist).
             """);
     }
@@ -300,6 +300,7 @@ public sealed class SetupCommandGoldenTests : IDisposable
               logs               Page through every log in the agent's log folder, merged by time. (no elevation needed)
               logs tail          Follow every log live. (no elevation needed)
               logs list          Show the log folder and its files. (no elevation needed)
+              logs level         Show or set the service log level, cluster-wide or per host, applied live.
 
               run                Run the agent in this console instead of as the service (for debugging).
                                  Stop the service first ('Stop-Service HyperVolumeAgent'): only one agent can run on a host.

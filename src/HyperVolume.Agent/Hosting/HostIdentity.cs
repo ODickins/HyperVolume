@@ -11,6 +11,13 @@ public sealed class HostIdentity
         HostFqdn = ResolveFqdn(HostName);
     }
 
+    /// <summary>Given names (tests).</summary>
+    internal HostIdentity(string hostName, string hostFqdn)
+    {
+        HostName = hostName;
+        HostFqdn = hostFqdn;
+    }
+
     public string HostName { get; }
 
     public string HostFqdn { get; }

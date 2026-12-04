@@ -82,6 +82,7 @@ public static class SettingsValidator
         }
 
         errors.AddRange(PoolsOptionsValidator.Validate(settings.Pools));
+        Hosting.ResolvedLogLevels.Parse(settings.LogLevels, errors);
         return errors;
     }
 

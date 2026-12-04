@@ -125,6 +125,24 @@ static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter st
                 stderr));
         }
 
+        case RunCommand { Name: LogsCommand.Name, Rest: [var verb, .. var rest] } when string.Equals(verb, LogLevelCommand.Verb, StringComparison.OrdinalIgnoreCase):
+        {
+            // Unlike the rest of 'logs': edits cluster.json, so it needs elevation and is audited.
+            var settingsPath = SettingsPaths.SettingsFile;
+            var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
+            await using var log = LoggingSetup.CreateCommandLogger(logging);
+            return await LogLevelCommand.RunAsync(rest, new LogLevelCommandContext(
+                settingsPath,
+                Environment.MachineName,
+                TimeProvider.System,
+                TimeZoneInfo.Local,
+                () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
+                log,
+                stdout,
+                stderr,
+                WindowsIdentity.GetCurrent().Name));
+        }
+
         case RunCommand { Name: LogsCommand.Name, Rest: var rest }:
         {
             // Read-only: no elevation, not audited. Ctrl+C ends 'logs tail' (and a long read) cleanly, exit 0; a second

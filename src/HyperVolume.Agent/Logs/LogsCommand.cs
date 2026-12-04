@@ -1,5 +1,8 @@
 using System.Globalization;
 using HyperVolume.Agent.Cli;
+using HyperVolume.Agent.Cluster;
+using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Hosting;
 using Serilog;
 
 namespace HyperVolume.Agent.Logs;
@@ -24,6 +27,9 @@ public sealed record LogsCommandContext(
 
     /// <summary>How often <c>logs tail</c> polls.</summary>
     public TimeSpan PollInterval { get; init; } = LogFollower.DefaultPollInterval;
+
+    /// <summary>This host's short name: its block of cluster.json's <c>LogLevels</c> for <c>logs list</c>'s level line.</summary>
+    public string HostName { get; init; } = Environment.MachineName;
 }
 
 /// <summary>
@@ -307,12 +313,50 @@ public static class LogsCommand
         if (folder.Settings is { } settings)
         {
             var origin = folder.SettingsFromFile ? "agent.json" : "default";
+            var (levels, note) = ServiceLevels(settings, context);
             var roll = settings.RollingInterval == RollingInterval.Infinite
                 ? $"at {settings.FileSizeLimitMB} MB"
                 : $"{settings.RollingInterval} or {settings.FileSizeLimitMB} MB";
             output.WriteLine();
-            output.Line(CliSpan.Plain("  "), CliSpan.Info($"Log level: {settings.MinimumLevel} ({origin}). Retention: {settings.RetainedFileCount} files per log. Roll: {roll}."));
+            output.Line(CliSpan.Plain("  "), CliSpan.Info($"Log level: {LogLevelPolicy.Describe(levels, origin)}. Retention: {settings.RetainedFileCount} files per log. Roll: {roll}."));
+            if (note is not null)
+            {
+                output.Line(CliSpan.Plain("  "), CliSpan.Dim(note));
+            }
         }
+    }
+
+    /// <summary>
+    /// The service's effective level on this host: agent.json's, unless the shared cluster.json's <c>LogLevels</c> sets
+    /// one (read from the file, as every agent applies it). With no VHDX root or no cluster.json, agent.json's; with a
+    /// cluster.json that can't be read or is invalid, agent.json's and a note.
+    /// </summary>
+    private static (EffectiveLevels Levels, string? Note) ServiceLevels(LoggingOptions logging, LogsCommandContext context)
+    {
+        var bootstrap = LogLevelPolicy.Bootstrap(logging.MinimumLevel);
+        if (SettingsLoader.Load(context.SettingsPath).Value is not SettingsLoaded { Settings.Agent.VhdRootOrNull: { } root })
+        {
+            return (bootstrap, null);
+        }
+
+        var path = ClusterConfigManager.SharedPath(root);
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return (bootstrap, null);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (bootstrap, null);
+        }
+
+        return ClusterSettingsLoader.Load(path).Value switch
+        {
+            ClusterSettingsLoaded loaded => (LogLevelPolicy.Resolve(logging.MinimumLevel, ResolvedLogLevels.FromValidated(loaded.Settings.LogLevels), context.HostName, context.Time.GetUtcNow()), null),
+            _ => (bootstrap, $"cluster.json ({path}) can't be read or is invalid, so its LogLevels aren't shown; run elevated, or 'config validate' it."),
+        };
     }
 
     /// <summary>
@@ -378,7 +422,10 @@ public static class LogsCommand
         writer.UsageLine("      New lines are merged by time within each half-second poll; a line flushed late can appear after a");
         writer.UsageLine("      newer one. Lines that continue an entry follow that entry's filter result.");
         writer.UsageLine("  HyperVolume.Agent.exe logs list");
-        writer.UsageLine("      The log folder and every log file (kind, size, first and last entry).");
+        writer.UsageLine("      The log folder and every log file (kind, size, first and last entry), and the service's log level.");
+        writer.UsageLine($"  HyperVolume.Agent.exe logs {LogLevelCommand.Verb} [<level> | {LogLevelCommand.Reset}] [options]");
+        writer.UsageLine("      Show or set the service log level for the cluster or one host, applied live (no restart). Needs");
+        writer.UsageLine($"      elevation and is audited; see 'logs {LogLevelCommand.Verb} --help'.");
         writer.UsageLine("");
         writer.UsageLine("Filters (logs and logs tail):");
         writer.UsageLine($"  {LogFilters.SinceFlag} <t>, {LogFilters.UntilFlag} <t>   30m, 2h, 3d back from now; a date (2026-12-04); or a local time (2026-12-04T13:00).");

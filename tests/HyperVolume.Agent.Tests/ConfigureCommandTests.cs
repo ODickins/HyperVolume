@@ -40,7 +40,7 @@ public sealed class ConfigureCommandTests : IDisposable
         Assert.Equal(14, (int)json["Logging"]!["RetainedFileCount"]!);
         Assert.Equal(30, (int)json["Agent"]!["ClusterConfigPollSeconds"]!);
         // Cluster settings live in <VhdRoot>\_config\cluster.json, never in the local file.
-        foreach (var section in ClusterSettings.SectionNames)
+        foreach (var section in ClusterSettings.LegacyLocalSectionNames.Append(LogLevelsOptions.SectionName))
         {
             Assert.Null(json[section]);
         }

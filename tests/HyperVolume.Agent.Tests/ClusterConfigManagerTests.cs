@@ -272,6 +272,35 @@ public sealed class ClusterConfigManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task LogLevels_AreAppliedLive_AndAnInvalidChangeKeepsTheOldLevel()
+    {
+        using var agent = NewAgent();
+        WriteShared(Cluster());
+        await agent.StartAsync();
+        var state = Hosting.LogLevelState.ForBootstrap(Serilog.Events.LogEventLevel.Information);
+        var logs = new ListLogger<Hosting.LogLevelController>();
+        using var controller = new Hosting.LogLevelController(agent.Monitor<LogLevelsOptions>(), new LoggingOptions(),
+            new Hosting.HostIdentity("hv01", "hv01.example.test"), state, _time, logs);
+        await controller.StartAsync(CancellationToken.None);
+        Assert.Equal(Serilog.Events.LogEventLevel.Information, state.Current.Default);
+
+        WriteShared(Cluster(extra: """, "LogLevels": { "MinimumLevel": "Debug", "Hosts": { "hv01": { "Sources": { "HyperVolume.Agent.Leases": "Verbose" } } } }"""));
+        await agent.PollAsync();
+
+        Assert.Equal(Serilog.Events.LogEventLevel.Debug, state.Current.Default);
+        Assert.Equal(Serilog.Events.LogEventLevel.Verbose, state.Switch.MinimumLevel);
+        Assert.Equal(Serilog.Events.LogEventLevel.Verbose, state.Current.MinimumFor("HyperVolume.Agent.Leases.LeaseStore"));
+        Assert.Contains(agent.Logged(LogLevel.Information), e => e.Message.Contains("LogLevels", StringComparison.Ordinal)); // changed sections
+
+        WriteShared(Cluster(extra: """, "LogLevels": { "MinimumLevel": "Loud" }"""));
+        await agent.PollAsync();
+
+        Assert.Equal(Serilog.Events.LogEventLevel.Debug, state.Current.Default);
+        var error = Assert.Single(agent.Logged(LogLevel.Error));
+        Assert.Contains("LogLevels:MinimumLevel 'Loud' is not a valid level", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task InvalidChange_KeepsCurrentConfig_WithOneError_UntilFixed()
     {
         WriteShared(Cluster(ttl: 120));

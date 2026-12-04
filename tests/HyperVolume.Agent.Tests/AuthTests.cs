@@ -1,6 +1,7 @@
 using System.Text.Json;
 using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Handlers;
+using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Reconciliation;
 using HyperVolume.Agent.Volumes;
@@ -1434,71 +1435,47 @@ public sealed class RequestAuthorisationTests : IDisposable
     [Fact]
     public async Task NoKey_EverAppearsInTheLogs()
     {
-        var pool = AuthTestFixture.Pool("cluster-a");
-        var vm = _f.AddVm("node-1", pool);
-        var old = _f.KeyFor(pool);
-        var current = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(_f.PoolPath(pool), _f.Clock.GetUtcNow(), TimeSpan.FromMinutes(60)).Value).Key.AuthKey;
-        _f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
-        var nearMiss = current[..^1] + (current[^1] == '0' ? '1' : '0');
-
-        await _f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm);                       // previous key (Information)
-        await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm);
-        for (var i = 0; i < 7; i++)
-        {
-            await _f.SendAsync(AuthTestFixture.WithKey("capacity", nearMiss), vm);              // failures
-        }
-
-        await _f.SendAsync("{\"type\":\"capacity\",\"authKey\":" + JsonSerializer.Serialize(current) + ",\"bogus\":", vm); // invalid JSON
-        await _f.SendAsync("{\"type\":\"createVolume\",\"authKey\":" + JsonSerializer.Serialize(current) + ",\"name\":7}", vm); // invalid message
-
-        // An unreadable key file holding a key-like value.
-        var broken = AuthTestFixture.Pool("broken");
-        var brokenVm = _f.AddVm("node-2", broken);
-        Directory.CreateDirectory(_f.PoolPath(broken));
-        File.WriteAllText(PoolKeyFiles.PathFor(_f.PoolPath(broken)), "{ \"authKey\": \"" + current + "\" ");
-        await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), brokenVm);
-
-        // Through the listener (admission, evictions, sessions) and a handler that logs (create).
-        var (listener, _) = _f.Listener(maxConnectionsPerVm: 1);
-        using var stop = new CancellationTokenSource();
-        var create = new FakeClient(vm, AuthTestFixture.WithKey("createVolume", current, ",\"name\":\"pvc-a\",\"sizeBytes\":1073741824") + "\n");
-        listener.Accept(create, stop.Token);
-        Assert.Equal("volume", FakeClient.TypeOf(await create.FirstLine.WaitAsync(TimeSpan.FromSeconds(10))));
-        var otherVm = _f.AddVm("node-3", pool);
-        foreach (var guess in new[] { nearMiss, old, current[..8] })
-        {
-            listener.Accept(new FakeClient(otherVm, AuthTestFixture.WithKey("handshake", guess) + "\n"), stop.Token); // each evicts the one before, or is refused while it is fresh (R5-002)
-        }
-
-        await stop.CancelAsync();
-        await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.NotEmpty(_f.VolumesLog.Entries);
-        Assert.NotEmpty(_f.AdmissionLog.Entries);
-        Assert.NotEmpty(_f.SessionLog.Entries);
-        Assert.Contains(_f.VolumesLog, _f.AllLoggers);
-        Assert.Contains(_f.FoldersLog, _f.AllLoggers);
-        Assert.Contains(_f.LeasesLog, _f.AllLoggers);
-        Assert.Contains(_f.QuotaLockLog, _f.AllLoggers);
-        Assert.Contains(_f.PoolsLog, _f.AllLoggers);
-        Assert.Contains(_f.ListenerLog, _f.AllLoggers);
-
-        // A legacy _pool.json holding a key (never read; one Warning) and an untrusted _keys (an Error naming principals).
-        var legacy = AuthTestFixture.Pool("legacy");
-        var legacyVm = _f.AddVm("node-4", legacy);
-        Directory.CreateDirectory(_f.PoolPath(legacy));
-        File.WriteAllText(Path.Combine(_f.PoolPath(legacy), "_pool.json"), PoolKeyFiles.Serialise(new PoolKey(current, _f.Clock.GetUtcNow(), old, _f.Clock.GetUtcNow())));
-        await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), legacyVm);
-        _f.Acl.FolderResult = new PoolKeyAclUnsafe(["CONTOSO\\mallory (owner)"]);
-        _f.Clock.Advance(PoolKeyStore.RefreshInterval);
-        await _f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm);
-        Assert.Contains(_f.KeyLog.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("_pool.json", StringComparison.Ordinal));
-        Assert.Contains(_f.KeyLog.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("mallory", StringComparison.Ordinal));
+        var secrets = await DriveKeyScenarioAsync(_f);
 
         var logs = _f.AllLogMessages.ToList();
-        Assert.NotEmpty(logs);
         Assert.Contains(_f.VolumesLog.Entries[0].Message, logs);   // the handlers' and admission's logs are checked too
         Assert.Contains(_f.AdmissionLog.Entries[0].Message, logs);
-        foreach (var secret in new[] { old, current, nearMiss })
+        AssertNoKeyIn(logs, secrets);
+    }
+
+    /// <summary>
+    /// The same scenario through the real service logger (live levels: switch + filter, key redaction) at Verbose, as
+    /// 'logs level verbose' would set it: every event the pipeline writes, rendered with the file template and with every
+    /// property, holds no key. (<see cref="ListLogger{T}"/> enables every level by itself, so it can't show this.)
+    /// </summary>
+    [Fact]
+    public async Task NoKey_EverAppearsInTheLogs_ThroughTheServiceLoggerAtVerbose()
+    {
+        var sink = new ListLogSink();
+        var levels = LogLevelState.ForBootstrap(Serilog.Events.LogEventLevel.Verbose);
+        using var logger = LoggingSetup.ServiceConfiguration(levels).WriteTo.Sink(sink).CreateLogger();
+        using var factory = new Serilog.Extensions.Logging.SerilogLoggerFactory(logger);
+        using var fixture = new AuthTestFixture(logsTo: factory);
+        Assert.True(factory.CreateLogger<VolumeRequestHandler>().IsEnabled(LogLevel.Trace));
+
+        var secrets = await DriveKeyScenarioAsync(fixture);
+
+        var template = new Serilog.Formatting.Display.MessageTemplateTextFormatter(LoggingSetup.FileTemplate, System.Globalization.CultureInfo.InvariantCulture);
+        var written = sink.Events.Select(e =>
+        {
+            using var text = new StringWriter();
+            template.Format(e, text);
+            return text + " " + string.Join(" ", e.Properties.Select(p => $"{p.Key}={p.Value}"));
+        }).ToList();
+        Assert.True(written.Count >= fixture.AllLogMessages.Count(), "every captured entry reached the real pipeline");
+        Assert.Contains(sink.Events, e => e.Level == Serilog.Events.LogEventLevel.Debug);
+        AssertNoKeyIn(written, secrets);
+    }
+
+    private static void AssertNoKeyIn(IReadOnlyList<string> logs, IEnumerable<string> secrets)
+    {
+        Assert.NotEmpty(logs);
+        foreach (var secret in secrets)
         {
             for (var i = 0; i + 8 <= secret.Length; i++)
             {
@@ -1506,6 +1483,72 @@ public sealed class RequestAuthorisationTests : IDisposable
                 Assert.DoesNotContain(logs, m => m.Contains(part, StringComparison.OrdinalIgnoreCase));
             }
         }
+    }
+
+    /// <summary>Every path that logs near a key: good, old, wrong and malformed keys, listener, key files. Returns the keys.</summary>
+    private static async Task<string[]> DriveKeyScenarioAsync(AuthTestFixture f)
+    {
+        var pool = AuthTestFixture.Pool("cluster-a");
+        var vm = f.AddVm("node-1", pool);
+        var old = f.KeyFor(pool);
+        var current = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Rotate(f.PoolPath(pool), f.Clock.GetUtcNow(), TimeSpan.FromMinutes(60)).Value).Key.AuthKey;
+        f.Clock.Advance(PoolKeyStore.FreshWindow); // the next reload sees it
+        var nearMiss = current[..^1] + (current[^1] == '0' ? '1' : '0');
+
+        await f.SendAsync(AuthTestFixture.WithKey("capacity", old), vm);                       // previous key (Information)
+        await f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm);
+        for (var i = 0; i < 7; i++)
+        {
+            await f.SendAsync(AuthTestFixture.WithKey("capacity", nearMiss), vm);              // failures
+        }
+
+        await f.SendAsync("{\"type\":\"capacity\",\"authKey\":" + JsonSerializer.Serialize(current) + ",\"bogus\":", vm); // invalid JSON
+        await f.SendAsync("{\"type\":\"createVolume\",\"authKey\":" + JsonSerializer.Serialize(current) + ",\"name\":7}", vm); // invalid message
+
+        // An unreadable key file holding a key-like value.
+        var broken = AuthTestFixture.Pool("broken");
+        var brokenVm = f.AddVm("node-2", broken);
+        Directory.CreateDirectory(f.PoolPath(broken));
+        File.WriteAllText(PoolKeyFiles.PathFor(f.PoolPath(broken)), "{ \"authKey\": \"" + current + "\" ");
+        await f.SendAsync(AuthTestFixture.WithKey("capacity", current), brokenVm);
+
+        // Through the listener (admission, evictions, sessions) and a handler that logs (create).
+        var (listener, _) = f.Listener(maxConnectionsPerVm: 1);
+        using var stop = new CancellationTokenSource();
+        var create = new FakeClient(vm, AuthTestFixture.WithKey("createVolume", current, ",\"name\":\"pvc-a\",\"sizeBytes\":1073741824") + "\n");
+        listener.Accept(create, stop.Token);
+        Assert.Equal("volume", FakeClient.TypeOf(await create.FirstLine.WaitAsync(TimeSpan.FromSeconds(10))));
+        var otherVm = f.AddVm("node-3", pool);
+        foreach (var guess in new[] { nearMiss, old, current[..8] })
+        {
+            listener.Accept(new FakeClient(otherVm, AuthTestFixture.WithKey("handshake", guess) + "\n"), stop.Token); // each evicts the one before, or is refused while it is fresh (R5-002)
+        }
+
+        await stop.CancelAsync();
+        await listener.WhenAllServed().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.NotEmpty(f.VolumesLog.Entries);
+        Assert.NotEmpty(f.AdmissionLog.Entries);
+        Assert.NotEmpty(f.SessionLog.Entries);
+        Assert.Contains(f.VolumesLog, f.AllLoggers);
+        Assert.Contains(f.FoldersLog, f.AllLoggers);
+        Assert.Contains(f.LeasesLog, f.AllLoggers);
+        Assert.Contains(f.QuotaLockLog, f.AllLoggers);
+        Assert.Contains(f.PoolsLog, f.AllLoggers);
+        Assert.Contains(f.ListenerLog, f.AllLoggers);
+
+        // A legacy _pool.json holding a key (never read; one Warning) and an untrusted _keys (an Error naming principals).
+        var legacy = AuthTestFixture.Pool("legacy");
+        var legacyVm = f.AddVm("node-4", legacy);
+        Directory.CreateDirectory(f.PoolPath(legacy));
+        File.WriteAllText(Path.Combine(f.PoolPath(legacy), "_pool.json"), PoolKeyFiles.Serialise(new PoolKey(current, f.Clock.GetUtcNow(), old, f.Clock.GetUtcNow())));
+        await f.SendAsync(AuthTestFixture.WithKey("capacity", current), legacyVm);
+        f.Acl.FolderResult = new PoolKeyAclUnsafe(["CONTOSO\\mallory (owner)"]);
+        f.Clock.Advance(PoolKeyStore.RefreshInterval);
+        await f.SendAsync(AuthTestFixture.WithKey("capacity", current), vm);
+        Assert.Contains(f.KeyLog.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("_pool.json", StringComparison.Ordinal));
+        Assert.Contains(f.KeyLog.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("mallory", StringComparison.Ordinal));
+
+        return [old, current, nearMiss];
     }
 
     [Fact]
@@ -1663,22 +1706,29 @@ public class KeyComparerTests
 /// <summary>AUTH-010: keys must not reach the log through structured destructuring either, only <c>ToString</c> was covered.</summary>
 public sealed class KeyLoggingTests
 {
-    private static (Serilog.ILogger Logger, ListLogSink Sink) RealLogger()
+    /// <summary>Both real pipelines at Verbose: the service logger (live levels) and the commands' audit logger.</summary>
+    public static TheoryData<string> Pipelines => ["service", "command"];
+
+    private static (Serilog.ILogger Logger, ListLogSink Sink) RealLogger(string pipeline)
     {
         var sink = new ListLogSink();
-        var options = new Configuration.LoggingOptions { MinimumLevel = Serilog.Events.LogEventLevel.Verbose };
-        var logger = Hosting.LoggingSetup.CoreConfiguration(options).WriteTo.Sink(sink).CreateLogger();
+        var configuration = pipeline == "service"
+            ? Hosting.LoggingSetup.ServiceConfiguration(Hosting.LogLevelState.ForBootstrap(Serilog.Events.LogEventLevel.Verbose))
+            : Hosting.LoggingSetup.CommandConfiguration(new Configuration.LoggingOptions { MinimumLevel = Serilog.Events.LogEventLevel.Verbose });
+        var logger = configuration.WriteTo.Sink(sink).CreateLogger();
+        Assert.True(logger.IsEnabled(Serilog.Events.LogEventLevel.Verbose));
         return (logger, sink);
     }
 
     private static string Everything(ListLogSink sink) => string.Join("\n", sink.Events.Select(e =>
         e.RenderMessage() + " " + string.Join(" ", e.Properties.Select(p => $"{p.Key}={p.Value}"))));
 
-    [Fact]
-    public void DestructuredRequestsAndKeyRecords_NeverContainTheKey()
+    [Theory]
+    [MemberData(nameof(Pipelines))]
+    public void DestructuredRequestsAndKeyRecords_NeverContainTheKey(string pipeline)
     {
         var secret = PoolKeyFiles.NewKey();
-        var (logger, sink) = RealLogger();
+        var (logger, sink) = RealLogger(pipeline);
 
         logger.Information("{@Request}", new CreateVolumeRequest { Name = "pvc-a", SizeBytes = 1, AuthKey = new AuthKey(secret) });
         logger.Information("{@Request}", new AgentRequest(new HandshakeRequest { AuthKey = new AuthKey(secret) }));
@@ -1691,11 +1741,12 @@ public sealed class KeyLoggingTests
         Assert.DoesNotContain(secret[..8], text, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public void DestructuringThroughMicrosoftLogging_NeverContainsTheKey()
+    [Theory]
+    [MemberData(nameof(Pipelines))]
+    public void DestructuringThroughMicrosoftLogging_NeverContainsTheKey(string pipeline)
     {
         var secret = PoolKeyFiles.NewKey();
-        var (logger, sink) = RealLogger();
+        var (logger, sink) = RealLogger(pipeline);
         using var factory = new Serilog.Extensions.Logging.SerilogLoggerFactory(logger);
 
         factory.CreateLogger("test").LogWarning("Request {@Request}", new AttachVolumeRequest { Name = "pvc-a", AuthKey = new AuthKey(secret) });

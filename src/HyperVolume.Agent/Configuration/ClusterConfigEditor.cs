@@ -37,7 +37,7 @@ public sealed record ClusterConfigSaveFailed(string Reason);
 public union ClusterConfigSaveResult(ClusterConfigSaved, ClusterConfigSaveRefused, ClusterConfigSaveFailed);
 
 /// <summary>
-/// Edits the shared <c>&lt;VhdRoot&gt;\_config\cluster.json</c> for the <c>pool</c> commands, safely while agents on
+/// Edits the shared <c>&lt;VhdRoot&gt;\_config\cluster.json</c> for the <c>pool</c> and <c>logs level</c> commands, safely while agents on
 /// every host poll it:
 /// <list type="bullet">
 /// <item>one editor at a time, cluster-wide: an open handle on <c>_config\cluster.json.lock</c> with
@@ -105,7 +105,7 @@ public static class ClusterConfigEditor
             {
                 deniedSince = null;
                 lastDenied = null;
-                reason = "another pool command (on this or another host) is editing cluster.json";
+                reason = "another pool or logs level command (on this or another host) is editing cluster.json";
             }
             catch (UnauthorizedAccessException ex) when (LockFileExists(path))
             {
@@ -169,7 +169,7 @@ public static class ClusterConfigEditor
         if (HasComments(json.Span))
         {
             return new ClusterConfigNotEditable(
-                $"'{path}' contains comments (// or /* */). A pool command rewrites the whole file and would drop them, so it refuses. "
+                $"'{path}' contains comments (// or /* */). The pool and logs level commands rewrite the whole file and would drop them, so they refuse. "
                 + "Remove the comments (keep notes in a pool's Description instead), or make this change by hand and check it with 'HyperVolume.Agent.exe config validate'.");
         }
 
@@ -272,6 +272,19 @@ public static class ClusterConfigEditor
         ArgumentNullException.ThrowIfNull(parent);
         var existing = parent.FirstOrDefault(p => string.Equals(p.Key, name, StringComparison.OrdinalIgnoreCase)).Key;
         parent[existing ?? name] = value;
+    }
+
+    /// <summary>Removes every key of <paramref name="parent"/> equal to <paramref name="name"/> ignoring case. True if any was there.</summary>
+    public static bool Remove(JsonObject parent, string name)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        var keys = parent.Where(p => string.Equals(p.Key, name, StringComparison.OrdinalIgnoreCase)).Select(p => p.Key).ToList();
+        foreach (var key in keys)
+        {
+            parent.Remove(key);
+        }
+
+        return keys.Count > 0;
     }
 
     /// <summary>

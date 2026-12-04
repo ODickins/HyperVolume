@@ -493,10 +493,20 @@ public static class TestPools
 
 public sealed record LogEntry(LogLevel Level, string Message, Exception? Exception = null);
 
-/// <summary>Captures log output for assertions.</summary>
-public sealed class ListLogger<T> : ILogger<T>
+/// <summary>A <see cref="ListLogger{T}"/> that can also pass everything on to a real logger.</summary>
+public interface IForwardingListLogger
+{
+    /// <summary>From now on, every entry also goes to <paramref name="factory"/>'s logger for the same category.</summary>
+    void ForwardTo(ILoggerFactory factory);
+}
+
+/// <summary>Captures log output for assertions (and, after <see cref="ForwardTo"/>, also writes it to a real logger).</summary>
+public sealed class ListLogger<T> : ILogger<T>, IForwardingListLogger
 {
     private readonly List<LogEntry> _entries = [];
+    private ILogger? _forward;
+
+    public void ForwardTo(ILoggerFactory factory) => _forward = factory.CreateLogger<T>();
 
     public IReadOnlyList<LogEntry> Entries
     {
@@ -510,7 +520,7 @@ public sealed class ListLogger<T> : ILogger<T>
     }
 
     public IDisposable? BeginScope<TState>(TState state)
-        where TState : notnull => null;
+        where TState : notnull => _forward?.BeginScope(state);
 
     public bool IsEnabled(LogLevel logLevel) => true;
 
@@ -520,6 +530,8 @@ public sealed class ListLogger<T> : ILogger<T>
         {
             _entries.Add(new LogEntry(logLevel, formatter(state, exception), exception));
         }
+
+        _forward?.Log(logLevel, eventId, state, exception, formatter);
     }
 }
 

@@ -99,7 +99,8 @@ public static class AgentHost
             case SettingsInvalid invalid:
                 // The only reason the agent refuses to start: running on settings it cannot read would be guessing.
                 // The instance lock is held, so no other agent has the log file open.
-                using (var bootstrap = LoggingSetup.CreateLogger(new LoggingOptions(), interactive, plain))
+                var defaults = new LoggingOptions();
+                using (var bootstrap = LoggingSetup.CreateLogger(defaults, LogLevelState.ForBootstrap(defaults.MinimumLevel), interactive, plain))
                 {
                     bootstrap.Fatal(
                         "HyperVolume Agent cannot start: settings file {SettingsPath} is invalid. {Errors} Fix the file or run 'HyperVolume.Agent.exe configure'.",
@@ -116,7 +117,10 @@ public static class AgentHost
 
     private static async Task<int> RunHostAsync(SettingsLoaded loaded, bool interactive, bool plain, bool lockWasAbandoned)
     {
-        await using var logger = LoggingSetup.CreateLogger(loaded.Settings.Logging, interactive, plain);
+        // The logger exists (at agent.json's level) before the host and cluster.json; LogLevelController applies
+        // cluster.json's LogLevels to these levels live.
+        var levels = LogLevelState.ForBootstrap(loaded.Settings.Logging.MinimumLevel);
+        await using var logger = LoggingSetup.CreateLogger(loaded.Settings.Logging, levels, interactive, plain);
         try
         {
             if (lockWasAbandoned)
@@ -144,7 +148,7 @@ public static class AgentHost
                 options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore;
                 options.ShutdownTimeout = TimeSpan.FromSeconds(15);
             });
-            AddAgentServices(builder.Services, loaded);
+            AddAgentServices(builder.Services, loaded, levels);
 
             using var host = builder.Build();
             await host.RunAsync().ConfigureAwait(false);
@@ -166,13 +170,15 @@ public static class AgentHost
         }
     }
 
-    internal static void AddAgentServices(IServiceCollection services, SettingsLoaded loaded)
+    /// <param name="levels">The service logger's live levels (null: agent.json's level, for tests).</param>
+    internal static void AddAgentServices(IServiceCollection services, SettingsLoaded loaded, LogLevelState? levels = null)
     {
         services.AddSingleton(loaded);
         services.AddSingleton(loaded.Settings.Agent);
         services.AddSingleton(loaded.Settings.Logging);
+        services.AddSingleton(levels ?? LogLevelState.ForBootstrap(loaded.Settings.Logging.MinimumLevel));
 
-        // Cluster settings (Pools, Leases, Reconciler, Capacity) come from <VhdRoot>\_config\cluster.json through this
+        // Cluster settings (Pools, Leases, Reconciler, Capacity, LogLevels) come from <VhdRoot>\_config\cluster.json through this
         // provider; ClusterConfigManager polls the file and pushes each validated version into it (IOptionsMonitor).
         services.AddClusterOptions(new ClusterConfigurationProvider());
         services.AddSingleton(ClusterConfigFiles.BesideSettings(loaded.Path));
@@ -180,6 +186,7 @@ public static class AgentHost
         services.AddSingleton<HostIdentity>();
 
         services.AddHostedService<AgentLifecycle>();
+        services.AddHostedService<LogLevelController>();
 
         services.AddSingleton<IVhdRootProbe, VhdRootProbe>();
         services.AddSingleton<VhdRootMonitor>();

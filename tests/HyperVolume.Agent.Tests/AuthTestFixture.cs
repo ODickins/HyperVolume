@@ -29,8 +29,17 @@ public sealed class AuthTestFixture : IDisposable
     /// The clock also drives timers (the key store's load timeout included), so a timeout fires only when a test
     /// advances the clock past it, never by real time.
     /// </param>
-    public AuthTestFixture(bool controlsTimers = false)
+    /// <param name="logsTo">Every logger of the fixture also writes to this factory's loggers (the real service pipeline).</param>
+    public AuthTestFixture(bool controlsTimers = false, Microsoft.Extensions.Logging.ILoggerFactory? logsTo = null)
     {
+        if (logsTo is not null)
+        {
+            foreach (var logger in AllLoggers.Cast<IForwardingListLogger>())
+            {
+                logger.ForwardTo(logsTo);
+            }
+        }
+
         Clock = new ManualTimeProvider(ManualTimeProvider.AtDefaultStart().GetUtcNow()) { ControlsTimers = controlsTimers };
         Root = _temp.Path;
         File.WriteAllText(VhdRootMarker.PathFor(Root), "");
@@ -46,7 +55,7 @@ public sealed class AuthTestFixture : IDisposable
         var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(new CapacityOptions()), sizes);
         var handshake = new HandshakeHandler(RootState, Reads, Folders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
         var volumes = new VolumeRequestHandler(RootState, Reads, Folders, hyperV, leases, new VolumeLocks(), new PoolLocks(), new PoolQuotaLock(QuotaLockLog),
-            new LivePoolSettings(TestPools.Catalog(new PoolsOptions(), new ReconcilerOptions()), TestCluster.Configured, new ListLogger<LivePoolSettings>()), new VmLocks(),
+            new LivePoolSettings(TestPools.Catalog(new PoolsOptions(), new ReconcilerOptions()), TestCluster.Configured, LiveSettingsLog), new VmLocks(),
             capacity, Opt.Of(new CapacityOptions()), TestCluster.Configured, Clock, VolumesLog);
         var pools = new PoolRequestHandler(new CallerPools(Reads, RootState, Folders), capacity, leases, sizes, new CheckpointInspector(hyperV), hyperV, Clock, PoolsLog);
         Dispatcher = new RequestDispatcher(Authoriser, handshake, volumes, pools, new ProtocolErrorLog(Clock), DispatcherLog);
@@ -94,6 +103,8 @@ public sealed class AuthTestFixture : IDisposable
     public ListLogger<PoolRequestHandler> PoolsLog { get; } = new();
 
     public ListLogger<HyperVSocketListener> ListenerLog { get; } = new();
+
+    public ListLogger<LivePoolSettings> LiveSettingsLog { get; } = new();
 
     public PoolKeyStore Keys { get; }
 

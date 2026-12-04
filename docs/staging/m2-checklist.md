@@ -180,6 +180,19 @@ agent log show, and that the data written before the fault is intact afterwards.
 - [ ] While the service writes, `logs list` sizes and `logs tail` keep up although `Get-ChildItem` shows a stale size
   for the open `agent-*.log` (NTFS updates the listed size lazily): the command uses the open handle's length.
 
+## 5d. Agent log levels in cluster.json (plan 04; elevated PowerShell on a host, `$agent` as in M1)
+- [ ] Two hosts: `& $agent logs level debug` on host A; within `ClusterConfigPollSeconds` both agents log
+  `Log level now Debug (cluster.json, until …)` and then Debug lines, with no restart (service PID unchanged:
+  `(Get-CimInstance Win32_Service -Filter "Name='HyperVolumeAgent'").ProcessId` before and after).
+- [ ] `& $agent logs level verbose --host hv02 --for 5m`: only hv02 goes Verbose; after 5 minutes (and up to 30 s more)
+  it logs `Log level back to … the cluster.json setting expired at …` and stops writing Verbose lines.
+- [ ] `& $agent logs level reset --all`: both hosts back to their `agent.json` level (`logs level` and `logs list` show
+  `(agent.json)`).
+- [ ] While at Verbose, run a full PVC lifecycle from a guest and search every log for the pool key and its first 8
+  characters (`& $agent logs --grep <first 8>`, and `Select-String` over the log folder): nothing.
+- [ ] `& $agent logs level` right after a change: hosts that haven't polled yet show `not applied yet on <host>`; the
+  guests' handshakes report `configOutOfSync` meanwhile (at most one `AgentWarning` Node event per 30 min).
+
 ## 6. Results
 Record per item: date, Kubernetes version, kernel, host build, image digest, pass/fail, notes. Failures become issues
 or plan items before Stage 11.

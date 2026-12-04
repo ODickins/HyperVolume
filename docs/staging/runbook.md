@@ -77,6 +77,11 @@ Upgrading from a build that kept keys in `<pool folder>\_pool.json`: that file i
 per pool, and won't create a new key for that pool on its own). Run `auth init [--pool <name>]`, put the new key into
 the cluster's Secret (below), then delete the old `_pool.json` and `_pool.lock` by hand.
 
+Before upgrading the agent on any host, run `HyperVolume.Agent.exe config validate <VhdRoot>\_config\cluster.json`.
+Newer agents reject wrongly shaped values that older ones silently ignored (e.g. `"AllowedVmNamePatterns": "prod-*"`
+instead of a list, which an older agent read as "allow no VM"). An upgraded agent that finds such a value in both
+`cluster.json` and its last-known-good copy starts with no cluster settings and answers `notReady` until it is fixed.
+
 On a machine with `kubectl` (bash), paste the key at the hidden prompt:
 
 ```bash
@@ -386,6 +391,15 @@ kubectl get events -n default --field-selector involvedObject.kind=Node,source=c
 One more reason goes on the **PVC**, not the Node (`kubectl describe pvc <pvc>`, in the PVC's namespace): `ExpansionRefused`, a
 NodeExpand the agent refused for the pool's quota, per-volume cap or volume count, the CSV's free space, or a suspended
 pool (§7). If the PV can't be read, it goes on the PV in `default` instead.
+
+**More detail from the agent (Debug for an hour).** From any host, elevated: `& $agent logs level debug` turns on
+Debug on every host; `--host <name>` limits it to one host, `--source HyperVolume.Agent.Leases` (a namespace or type) to
+one component, `--for 4h` makes it last longer. It is stored in the shared `cluster.json` (`LogLevels`), so every agent
+applies it within `Agent:ClusterConfigPollSeconds` without a restart, and Debug/Verbose expire after an hour on their
+own. Watch with `& $agent logs tail --level dbg`; `& $agent logs level` shows what every host runs (and which hasn't
+applied it yet); `& $agent logs level reset` (or `reset --all`) ends it early. Each change alters `cluster.json`, so
+until every host has polled, guests' handshakes report `configOutOfSync` and nodes may get one `AgentWarning` event
+(throttled, one per 30 minutes); it clears by itself. A host's base level stays `configure --log-level`.
 
 **Volume health.** `NodeGetVolumeHealth` (CSI v1.14, alpha) reports per volume: `Inaccessible` `DeviceMissing` or
 `FilesystemIoError`, `Degraded` `FilesystemReadOnly`, `StorageIdChanged` or `InCheckpointChain` (from local facts and

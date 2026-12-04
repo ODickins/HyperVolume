@@ -40,6 +40,7 @@ public static class ClusterSettingsLoader
         [LeasesOptions.SectionName] = typeof(LeasesOptions),
         [ReconcilerOptions.SectionName] = typeof(ReconcilerOptions),
         [CapacityOptions.SectionName] = typeof(CapacityOptions),
+        [LogLevelsOptions.SectionName] = typeof(LogLevelsOptions),
     };
 
     public static string HashOf(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
@@ -96,6 +97,10 @@ public static class ClusterSettingsLoader
             return new ClusterSettingsInvalid(path, hash, [$"The file is not valid JSON: {ex.InnerException?.Message ?? ex.Message}"]);
         }
 
+        // Wrongly shaped values (an object where a value belongs, or the reverse) are errors: the binder would skip them.
+        var unknownKeys = new List<string>();
+        errors.AddRange(Inspect(root, unknownKeys));
+
         // Only the sections this agent knows (plus schemaVersion) reach the options system.
         var data = configuration.AsEnumerable()
             .Where(pair => IsKnownKey(pair.Key))
@@ -119,7 +124,7 @@ public static class ClusterSettingsLoader
 
         return errors.Count > 0 || settings is null
             ? new ClusterSettingsInvalid(path, hash, errors)
-            : new ClusterSettingsLoaded(path, settings, hash, data, UnknownKeys(root));
+            : new ClusterSettingsLoaded(path, settings, hash, data, unknownKeys);
     }
 
     /// <summary>
@@ -133,7 +138,8 @@ public static class ClusterSettingsLoader
             configuration.GetSection(LeasesOptions.SectionName).Get<LeasesOptions>() ?? new LeasesOptions(),
             configuration.GetSection(ReconcilerOptions.SectionName).Get<ReconcilerOptions>() ?? new ReconcilerOptions(),
             configuration.GetSection(PoolsOptions.SectionName).Get<PoolsOptions>() ?? new PoolsOptions(),
-            configuration.GetSection(CapacityOptions.SectionName).Get<CapacityOptions>() ?? new CapacityOptions());
+            configuration.GetSection(CapacityOptions.SectionName).Get<CapacityOptions>() ?? new CapacityOptions(),
+            configuration.GetSection(LogLevelsOptions.SectionName).Get<LogLevelsOptions>() ?? new LogLevelsOptions());
         FixEmptyPatterns(configuration, settings.Reconciler);
         return settings;
     }
@@ -202,10 +208,15 @@ public static class ClusterSettingsLoader
         return string.Equals(top, ClusterSettings.SchemaVersionKey, StringComparison.OrdinalIgnoreCase) || SectionTypes.ContainsKey(top);
     }
 
-    /// <summary>Keys the agent doesn't know (ignored), as configuration paths, e.g. <c>Pools:Overrides[0]:Colour</c>.</summary>
-    private static List<string> UnknownKeys(JsonObject root)
+    /// <summary>
+    /// Walks the known sections against the option types: keys the agent doesn't know (ignored) go to
+    /// <paramref name="unknown"/> as configuration paths (<c>Pools:Overrides[0]:Colour</c>); values of the wrong shape (an
+    /// object or array where a single value belongs, or a single value where an object or array belongs) are returned
+    /// as errors with their path. Null is never wrong (it means absent).
+    /// </summary>
+    private static List<string> Inspect(JsonObject root, List<string> unknown)
     {
-        var unknown = new List<string>();
+        var shape = new List<string>();
         foreach (var (key, value) in root)
         {
             if (string.Equals(key, ClusterSettings.SchemaVersionKey, StringComparison.OrdinalIgnoreCase))
@@ -215,7 +226,7 @@ public static class ClusterSettingsLoader
 
             if (SectionTypes.TryGetValue(key, out var type))
             {
-                Walk(value, type, key, unknown);
+                Walk(value, type, key, unknown, shape);
             }
             else
             {
@@ -223,14 +234,59 @@ public static class ClusterSettingsLoader
             }
         }
 
-        return unknown;
+        return shape;
     }
 
-    private static void Walk(JsonNode? node, Type type, string path, List<string> unknown)
+    private enum Shape
     {
+        Value,
+        Object,
+        Array,
+    }
+
+    private static Shape Expected(Type type) =>
+        IsComplex(type) || DictionaryValueType(type) is not null ? Shape.Object
+        : type != typeof(string) && ElementType(type) is not null ? Shape.Array
+        : Shape.Value;
+
+    private static string Describe(Shape shape, bool expected) => shape switch
+    {
+        Shape.Object => expected ? "a JSON object ({ … })" : "an object",
+        Shape.Array => expected ? "a JSON array ([ … ])" : "an array",
+        _ => expected ? "a single value (a string, number, true/false or null)" : "a single value",
+    };
+
+    private static void Walk(JsonNode? node, Type type, string path, List<string> unknown, List<string> shape)
+    {
+        if (node is null)
+        {
+            return;
+        }
+
+        var actual = node switch
+        {
+            JsonObject => Shape.Object,
+            JsonArray => Shape.Array,
+            _ => Shape.Value,
+        };
+        var expected = Expected(type);
+        if (actual != expected)
+        {
+            shape.Add($"{path} must be {Describe(expected, expected: true)} (got {Describe(actual, expected: false)}).");
+            return;
+        }
+
         switch (node)
         {
-            case JsonObject obj when IsComplex(type):
+            case JsonObject obj when DictionaryValueType(type) is { } valueType:
+                // A dictionary's keys are data (LogLevels:Hosts:hv01), not properties; each value is walked.
+                foreach (var (key, value) in obj)
+                {
+                    Walk(value, valueType, $"{path}:{key}", unknown, shape);
+                }
+
+                break;
+            case JsonObject obj:
                 foreach (var (key, value) in obj)
                 {
                     var property = type.GetProperty(key, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
@@ -240,15 +296,15 @@ public static class ClusterSettingsLoader
                     }
                     else
                     {
-                        Walk(value, property.PropertyType, $"{path}:{key}", unknown);
+                        Walk(value, property.PropertyType, $"{path}:{key}", unknown, shape);
                     }
                 }
 
                 break;
-            case JsonArray array when ElementType(type) is { } element && IsComplex(element):
+            case JsonArray array:
                 for (var i = 0; i < array.Count; i++)
                 {
-                    Walk(array[i], element, $"{path}[{i}]", unknown);
+                    Walk(array[i], ElementType(type)!, $"{path}[{i}]", unknown, shape);
                 }
 
                 break;
@@ -257,6 +313,10 @@ public static class ClusterSettingsLoader
 
     private static bool IsComplex(Type type) =>
         type.IsClass && type != typeof(string) && !typeof(IEnumerable).IsAssignableFrom(type);
+
+    /// <summary>TValue of a <c>Dictionary&lt;string, TValue&gt;</c> (or another generic dictionary), else null.</summary>
+    private static Type? DictionaryValueType(Type type) =>
+        type.IsGenericType && typeof(IDictionary).IsAssignableFrom(type) && type.GetGenericArguments() is [_, var value] ? value : null;
 
     private static Type? ElementType(Type type) =>
         type.IsGenericType && typeof(IEnumerable).IsAssignableFrom(type) ? type.GetGenericArguments()[0] : null;

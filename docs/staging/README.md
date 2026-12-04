@@ -119,7 +119,7 @@ The agent reads two files:
 | File | Where | What | When changes apply |
 | --- | --- | --- | --- |
 | `agent.json` | `C:\ProgramData\HyperVolume\` on **each host** | This host only: the VHDX root folder, the socket port, poll intervals, logging | After restarting the agent |
-| `cluster.json` | `<VHDX root>\_config\` on the **shared CSV** | Everything the hosts must agree on: pools and quotas, leases, the reconciler, the capacity reserve | Within about 30 seconds, on every host |
+| `cluster.json` | `<VHDX root>\_config\` on the **shared CSV** | Everything the hosts must agree on: pools and quotas, leases, the reconciler, the capacity reserve; optionally the agents' log levels | Within about 30 seconds, on every host |
 
 **Edit `cluster.json` once, on the CSV**, and every agent picks it up. You don't need to touch each host. The agent creates it with defaults on first start (or from the cluster settings an older `agent.json` still holds), so a default install needs no editing at all.
 
@@ -136,6 +136,8 @@ The agent reads two files:
   "Capacity": { "ReservePercent": 10 }
 }
 ```
+
+An optional `LogLevels` section raises or lowers the agents' log level for the whole cluster or one host, applied live and normally with an expiry; set it with `HyperVolume.Agent.exe logs level debug` (see the runbook, §8) rather than by hand.
 
 Each pool (`Pools:Default` and every override) can also have `MaxVolumeGB` (the largest one volume may be), `MaxVolumes` (how many volumes it may hold), `Suspended` (`true` refuses new volumes and expansions, while attach, detach and delete still work) and a `Description`. Sizes are GiB of virtual (maximum) disk size; leave a key out, or set it to `null`, for no limit.
 

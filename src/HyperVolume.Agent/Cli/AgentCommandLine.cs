@@ -135,6 +135,7 @@ public static class AgentCommandLine
         Entry(writer, LogsCommand.Name, $"Page through every log in the agent's log folder, merged by time.{NoElevation}");
         Entry(writer, $"{LogsCommand.Name} {LogFilters.Tail}", $"Follow every log live.{NoElevation}");
         Entry(writer, $"{LogsCommand.Name} {LogFilters.List}", $"Show the log folder and its files.{NoElevation}");
+        Entry(writer, $"{LogsCommand.Name} {LogLevelCommand.Verb}", "Show or set the service log level, cluster-wide or per host, applied live.");
         writer.WriteLine();
         Entry(writer, RunVerb, "Run the agent in this console instead of as the service (for debugging).");
         Continue(writer, $"Stop the service first ('Stop-Service {service}'): only one agent can run on a host.");
