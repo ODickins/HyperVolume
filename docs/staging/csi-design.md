@@ -209,17 +209,17 @@ Agent code always in the gRPC message (`agent: volumeInUse: …`). Node-RPC erro
 | `alreadyExists` | AlreadyExists | — | — | — | — |
 | `invalidArgument` | InvalidArgument | InvalidArgument | Aborted | InvalidArgument | InvalidArgument |
 | `notFound` (confirmed) | — | OK | NotFound | OK | NotFound |
-| `volumeInUse` | — | FailedPrecondition | FailedPrecondition (agent message names the lease owner VM and host) | — | FailedPrecondition |
+| `volumeInUse` | — | FailedPrecondition | FailedPrecondition (agent message names the lease owner VM and host) | — | Unavailable |
 | `leaseConflict` (attached to caller, lease conflict) | — | — | **Aborted** | — | Aborted |
 | `noFreeSlot` | — | — | ResourceExhausted (non-final in kubelet; harmless) | — | — |
 | `storageIdMismatch` | FailedPrecondition | FailedPrecondition | **Aborted** | Aborted | FailedPrecondition |
-| `inCheckpointChain`, `vmHasCheckpoints` | — | FailedPrecondition | **Aborted** | FailedPrecondition | FailedPrecondition |
-| `poolSuspended` (an admin suspended the pool: creates and expansions refused until resumed) | FailedPrecondition | — | — | — | FailedPrecondition |
+| `inCheckpointChain`, `vmHasCheckpoints` | — | FailedPrecondition | **Aborted** | FailedPrecondition | Unavailable |
+| `poolSuspended` (an admin suspended the pool: creates and expansions refused until resumed) | FailedPrecondition | — | — | — | Unavailable |
 | `controllerUnresolved`, `hyperVError`, other agent errors | Internal | Internal | **Aborted** | Internal | Internal |
 | `unauthorized` (`missingKey`, `invalidKey`) | Unauthenticated | Unauthenticated | **Aborted** | Unauthenticated | Unauthenticated |
 | `poolRefused` / `handshakeRefused` | FailedPrecondition | FailedPrecondition | **Aborted** | FailedPrecondition | FailedPrecondition |
 
-NodeStage column follows §7's final-code rule; any post-attach failure is `Aborted`/`Unavailable` regardless of this table unless a detach succeeded in the same call.
+NodeExpand never answers FailedPrecondition for a condition that clears by itself (`volumeInUse`, checkpoints, `poolSuspended`): kubelet reads it as "not expandable on this node until mounted again" and stops retrying until the pod restarts (found on a real host 2026-12-04); `Unavailable` is retried with back-off. NodeStage column follows §7's final-code rule; any post-attach failure is `Aborted`/`Unavailable` regardless of this table unless a detach succeeded in the same call.
 
 A "—" cell (a result the RPC shouldn't see) maps like "other agent errors". Connection failures include an unreadable key file and an undecodable or unexpected reply. Two columns aren't shown. ValidateVolumeCapabilities (`getVolume`): first row `Unavailable`, timeout `DeadlineExceeded`, `invalidArgument` `InvalidArgument`, `notFound` `NotFound`, `storageIdMismatch` and `poolRefused` `FailedPrecondition`, `unauthorized` `Unauthenticated`, anything else `Internal`. NodeGetInfo (`handshake`): first row `Unavailable`, timeout `DeadlineExceeded`, `unauthorized` `Unauthenticated`, `poolRefused`/`handshakeRefused` `FailedPrecondition`, anything else `Internal`. The table as code: `Rules/ErrorMapping.cs`.
 

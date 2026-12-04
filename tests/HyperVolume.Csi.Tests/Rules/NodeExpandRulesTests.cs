@@ -70,8 +70,8 @@ public sealed class NodeExpandRulesTests
     {
         // why, getVolume, expected (null = placement accepted)
         { "attached here directly, placed", Info(vmbus: Vmbus), null },
-        { "in a checkpoint chain", Info(vmbus: Vmbus, chain: true), StatusCode.FailedPrecondition },
-        { "attached here through a chain", Info(vmbus: Vmbus, throughChain: true), StatusCode.FailedPrecondition },
+        { "in a checkpoint chain", Info(vmbus: Vmbus, chain: true), StatusCode.Unavailable },
+        { "attached here through a chain", Info(vmbus: Vmbus, throughChain: true), StatusCode.Unavailable },
         { "not attached to this VM", Info(toCaller: false), StatusCode.FailedPrecondition },
         { "attached here, no VMBus ID", Info(vmbus: null), StatusCode.Aborted },
         { "attached here, no LUN", Info(vmbus: Vmbus, lun: null), StatusCode.Aborted },

@@ -69,14 +69,15 @@ public static class NodeExpandRules
 
     /// <summary>
     /// The agent's fresh view must show the volume attached to this VM directly, at a known controller and LUN. A chained
-    /// volume (checkpoint) is <c>FailedPrecondition</c> (the agent refuses to resize it anyway); not attached here →
+    /// volume (checkpoint) is <c>Unavailable</c> (the agent refuses to resize it; kubelet retries until the checkpoint is
+    /// merged, where FailedPrecondition would stop it until the pod restarts); not attached here →
     /// <c>FailedPrecondition</c> (kubelet expands only staged volumes); no placement → <c>Aborted</c> (retry).
     /// </summary>
     public static ExpandPlacementDecision CheckPlacement(VolumeInfoResponse info)
     {
         if (info.InCheckpointChain || info.AttachedThroughChain)
         {
-            return new CsiStatus(StatusCode.FailedPrecondition,
+            return new CsiStatus(StatusCode.Unavailable,
                 $"agent: inCheckpointChain: volume {info.Name} is in a checkpoint chain; it can't be resized until the checkpoint is merged (runbook: checkpoints)");
         }
 

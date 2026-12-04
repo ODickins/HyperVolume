@@ -91,6 +91,13 @@ public static class ErrorMapping
     private const StatusCode Unauthenticated = StatusCode.Unauthenticated;
 
     /// <summary>One row per failure class; columns in <see cref="CsiRpc"/> order.</summary>
+    /// <remarks>
+    /// NodeExpand never answers FailedPrecondition for a condition that clears by itself (volumeInUse, checkpoints,
+    /// poolSuspended): kubelet reads FailedPrecondition from NodeExpandVolume as "not expandable on this node until it is
+    /// mounted again" and stops retrying until the pod restarts (seen on a real host: a resumed pool's expansion stayed
+    /// NodeResizeInProgress). Unavailable is retried with back-off. storageIdMismatch stays FailedPrecondition: only a
+    /// restage clears it.
+    /// </remarks>
     private static readonly FrozenDictionary<FailureClass, StatusCode[]> Table = new Dictionary<FailureClass, StatusCode[]>
     {
         //                                  Create        Delete        Validate      NodeStage  NodeUnstage   NodeExpand    NodeGetInfo
@@ -100,12 +107,12 @@ public static class ErrorMapping
         [FailureClass.AlreadyExists] =   [Exists,       Internal,     Internal,     Aborted,   Internal,      Internal,     Internal],
         [FailureClass.InvalidArgument] = [Invalid,      Invalid,      Invalid,      Aborted,   Invalid,       Invalid,      Internal],
         [FailureClass.NotFound] =        [Internal,     Ok,           NotFound,     NotFound,  Ok,            NotFound,     Internal],
-        [FailureClass.VolumeInUse] =     [Internal,     Precondition, Internal,     Precondition, Internal,   Precondition, Internal],
+        [FailureClass.VolumeInUse] =     [Internal,     Precondition, Internal,     Precondition, Internal,   Unavailable,  Internal],
         [FailureClass.LeaseConflict] =   [Internal,     Internal,     Internal,     Aborted,   Internal,      Aborted,      Internal],
         [FailureClass.NoFreeSlot] =      [Internal,     Internal,     Internal,     Exhausted, Internal,      Internal,     Internal],
         [FailureClass.StorageIdMismatch] = [Precondition, Precondition, Precondition, Aborted, Aborted,       Precondition, Internal],
-        [FailureClass.Checkpoints] =     [Internal,     Precondition, Internal,     Aborted,   Precondition,  Precondition, Internal],
-        [FailureClass.PoolSuspended] =   [Precondition, Internal,     Internal,     Aborted,   Internal,      Precondition, Internal],
+        [FailureClass.Checkpoints] =     [Internal,     Precondition, Internal,     Aborted,   Precondition,  Unavailable,  Internal],
+        [FailureClass.PoolSuspended] =   [Precondition, Internal,     Internal,     Aborted,   Internal,      Unavailable,  Internal],
         [FailureClass.Unauthorized] =    [Unauthenticated, Unauthenticated, Unauthenticated, Aborted, Unauthenticated, Unauthenticated, Unauthenticated],
         [FailureClass.PoolRefused] =     [Precondition, Precondition, Precondition, Aborted,   Precondition,  Precondition, Precondition],
         [FailureClass.Other] =           [Internal,     Internal,     Internal,     Aborted,   Internal,      Internal,     Internal],

@@ -158,12 +158,12 @@ public sealed class NodeExpanderTests : IAsyncLifetime
     }
 
     [LinuxFact]
-    public async Task InACheckpointChain_IsFailedPrecondition_WithoutAResize()
+    public async Task InACheckpointChain_IsUnavailable_WithoutAResize()
     {
         await Staged();
         _h.Model.Volume(PoolName, "pvc-a")!.InCheckpointChain = true;
 
-        Assert.Equal(StatusCode.FailedPrecondition, Failed(await Expand(2 * GiB)).Code);
+        Assert.Equal(StatusCode.Unavailable, Failed(await Expand(2 * GiB)).Code);
         Assert.Equal(0, _h.Requests(ResizeVolumeRequest.TypeName));
     }
 
