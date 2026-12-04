@@ -297,6 +297,22 @@ Kubernetes events:
       touching another VM's attachment (seen once on k3s after a power-off; repeat on the cluster)
 
 ## 8c. Follow-ups found in testing (2026-12-04 evening)
+Fixed on `rc2-followups` (1cdefcf, 3761c24) and verified on the host with agent `0.1.3-followups` (MSI upgrades
+0.1.1 → 0.1.2 → 0.1.3, each exit 0) and a locally built driver image `0.1.3-followups` loaded into k3s:
+- [x] **Not ready while Hyper-V doesn't answer** — VMMS suspended 22:45:38, agent restarted: both drivers' `/readyz`
+      read "The agent answered NotReady: Hyper-V on this VM's host isn't answering, so the agent can't confirm this VM
+      yet; …" from 22:46:00/22:46:04 (never the old "inventory doesn't include this VM yet"), back to `ok` 22:48:02
+      after the resume at 22:47:39. With 0.1.2 the switch waited for the alarm, so the drivers saw only the old text
+- [x] **Hold-only wording** — "holding … taken from the lease files", Error "… taken from the lease files (no listing
+      since the agent started)"
+- [x] **Stop-action advice and one-copy Node events** — `AgentWarning` on `setup2` with the new driver: the agent's
+      message only, "Hyper-V changes the stop action only while the VM is off: drain this node, shut the VM down, run
+      Set-VM … on the host, then start it and uncordon the node." (older events still show the doubled text)
+- [x] **`logs --since 22:30`** accepted (was a usage error)
+- [ ] Size-read retry: no trigger on demand; watch for "Cannot read the virtual size" with writers running (seen twice
+      in 8 minutes on 0.1.1)
+
+Found:
 - [ ] **Virtual size read fails intermittently on busy volumes**: "Cannot read the virtual size … GetVirtualHardDiskSettingData
       … returned 32768" (Hyper-V's generic Failed) at 22:12:43 and again at 22:20:41, both times for the two volumes
       with a writer appending every second (New Virtual Machine), never for the idle one; `Get-VHD` and `pool list`
