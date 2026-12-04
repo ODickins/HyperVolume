@@ -1,0 +1,106 @@
+# Evidence
+
+Facts established on real hosts (or real CI runners) that the design and code rely on. Each entry says what was seen,
+where, and what it changed. Test results themselves are in [test-progress.md](test-progress.md).
+
+## Hyper-V and the host
+
+### SCSI controller numbering (2026-12-03)
+- Synthetic SCSI controllers have an **empty `Address`** in WMI. `Get-VMScsiController` numbers them in WMI's
+  **enumeration order**.
+- The first implementation sorted controllers by `InstanceID`, whose GUID part is random: on a VM with two controllers
+  it **reversed controllers 0 and 1**, so new disks went to controller 1.
+- Fixed (dc1b5ab): controller number = numeric `Address` if present, else enumeration order. Still to confirm on more
+  hosts, e.g. after adding/removing controllers.
+
+### Host → guest disk mapping
+Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhdx` on SCSI controller 0, location 2:
+- Drive RASD InstanceID `Microsoft:9FB76E3E-…\160A801E-3AAD-4A5A-91A2-854B1EDE8044\0\2\D`; its controller is the
+  `Microsoft:Hyper-V:Synthetic SCSI Controller` RASD whose InstanceID is the drive's without the last two segments.
+- The controller's `VirtualSystemIdentifiers` (`{39163581-238B-4DDC-BFF0-8769639443FE}`) is the guest's **VMBus device
+  GUID**: `/sys/bus/vmbus/devices/39163581-…` exists in the guest with class `{ba6163d9-04a1-4d29-b605-72e2ffb1dc7f}`
+  (synthetic SCSI), and the disk is `0:0:0:2`. Controller location = SCSI LUN.
+- The GUID inside the drive InstanceID is **not** guest-visible. `/dev/disk/by-path` names and SCSI host numbers depend
+  on probe order and are never used.
+
+### Disk identity (2026-12-03)
+- Real sysfs capture committed as a test fixture
+  (`tests/HyperVolume.Csi.Tests/Fixtures/sysfs-captured/hypervolume-sysfs-capture.tar.gz`).
+- The VHDX's virtual disk ID appears in the guest as **VPD page 0x83, T10 designator `MSFT` + GUID**, the GUID in
+  **mixed-endian** binary form. NAA designator and `wwid` carry only 12 of the 16 bytes. So `--disk-identity` defaults
+  to `strict`, matching on the T10 designator.
+- Storvsc addresses are `N:0:0:<lun>` (channel and target 0) on each controller.
+
+### Hyper-V rewrites a pool folder's ACL on first attach (2026-12-03)
+- After the first VHDX from a pool folder is attached, `icacls` on the folder shows `CREATOR OWNER:(OI)(CI)(IO)(F)`, a
+  capability SID `S-1-15-3-1024-2268835264-3721307629-241982045-173645152-1490879176-104643441-2915960892-1612460704`
+  with `(F)` and `(OI)(CI)(IO)(F)`, `NT VIRTUAL MACHINE\Virtual Machines:(R,WD,AD)` and `(CI)(IO)(GR,WD,AD)`.
+- A key file in the pool folder then inherited full control for that SID; the key ACL check correctly called it unsafe
+  and the pool locked itself out ~30 s after its first attach. Fix: keys live in `<VhdRoot>\_keys` (5c4fd92).
+- The VHDX root inherits from the CSV root `BUILTIN\Users:(RX)` and `NT AUTHORITY\Authenticated Users:(M)`: any
+  authenticated user can write under the root. This shaped the support-snapshot trust rules (planted files, junctions).
+- `_keys` created by the service: only `SYSTEM:(OI)(CI)(F)` and `Administrators:(OI)(CI)(F)`, no inherited entries; key
+  file after `auth init`: explicit `SYSTEM:(F)`, `Administrators:(F)`; `auth list` "ACL ok; key folder ACL ok".
+
+### File locks on VHDX files (2026-12-04, owner)
+- Running VM with a checkpoint: attaching its `.vhdx` to another VM on the same host fails, "used by another process".
+- **Saved VM: attaching its `.vhdx` to another VM succeeded.** A Saved VM's worker process has exited, so nothing holds
+  the file, while the VM's memory still holds a mounted filesystem. The lease is the only protection → plan 06 pins
+  Saved VMs' leases.
+- Not yet checked across two hosts on a CSV.
+
+### Lease behaviour under a partition and a power-off (2026-12-04)
+- Leases are renewed by the host's agent whatever the guest's health: during a network partition the lease of the cut
+  off VM was renewed (e.g. renewed 14:31:23, expiry +120 s) and the disk stayed attached to it only.
+- `Stop-VM -TurnOff`: the reconciler removed the disk "because the VM is off" and released the lease at 14:33:23.6,
+  about 3 s after the power-off.
+- Agent log lines for the whole sequence (attach, detach on unstage, release, reconciler removal) are in the agent log
+  of that day; key lines quoted in the test record.
+
+## Kubernetes and the CSI driver
+
+### Kestrel closes idle gRPC connections (2026-12-04)
+- Kestrel Trace logs on k3s: each sidecar's long-lived connection got `is closing` → GOAWAY → FIN **exactly 130 s**
+  after its last stream (Kestrel's default `Limits.KeepAliveTimeout`). The sidecar noticed on its next call and exited
+  ("Lost connection to CSI driver, exiting"), so the first volume operation after a quiet spell restarted it.
+- `Timeout.InfiniteTimeSpan` is stored as `TimeSpan.MaxValue`, and Kestrel's HTTP/2 idle check then closed the
+  connection on the next heartbeat (~1 s after the last stream).
+- Fix: 365 days. Re-test: connection kept across a 160 s gap (trace), 3 rounds with 150 s gaps, 0 restarts.
+
+### kubelet and NodeExpandVolume error codes (2026-12-04)
+- `OutOfRange` from NodeExpand: kubelet retries with back-off (PVC `NodeResizePending`).
+- `FailedPrecondition` from NodeExpand: kubelet logs "Waiting for volume to be expandable on the node" and **stops
+  retrying until the volume is mounted again** (pod restart). Conditions that clear by themselves (suspended pool,
+  checkpoints, volume in use) therefore answer `Unavailable` at NodeExpand.
+- kubelet records a refused NodeExpand only in its journal, not as an event → the driver posts `ExpansionRefused` on
+  the PVC. Kubernetes' `describe` matches events on `involvedObject.namespace` too: an event without it never shows.
+
+### No VolumeAttachments
+- The driver has no ControllerPublish ("CSI driver does not support PUBLISH_UNPUBLISH_VOLUME, not watching
+  VolumeAttachments"); attach happens in NodeStage through the agent. `kubectl get volumeattachments` shows nothing;
+  `node.kubernetes.io/out-of-service` taints have no effect.
+
+### Timings on the test cluster (k3s, one host)
+- Create + attach + mkfs.xfs + mount (1 GiB): 6 s
+- Online expansion 1 → 2 GiB: 58 s (mostly resizer and kubelet sync)
+- Pod move between nodes: 32 s; PVC delete → PV gone: 33 s
+- Partition: NotReady after ~40 s; eviction after the 30 s toleration used in the test (default 300 s)
+- Power-off → replacement Running: 86 s, storage free after ~3 s
+
+### Other guest facts (2026-12-03)
+- `O_EXCL` open of a staged disk → `EBUSY` (`OSError: [Errno 16]`), also for a disk mounted only in the host namespace
+- `blockdev --getsize64` = the VHDX virtual size exactly
+- Targeted rescan `0 0 <lun>` brings a deleted device back (NodeUnstage recovery)
+- multipathd and LVM active on the node: no holders on HyperVolume disks
+- No `permission denied` in any sidecar log under the chart's RBAC
+- k3s kubelet root is `/var/lib/kubelet` (no `--root-dir` change needed)
+
+## Windows CI runner facts
+- NTFS updates a file's **directory-listing size lazily** while another process holds it open for writing: the size
+  from `EnumerateFiles` was **0** for a log file being written (Windows CI, 2026-12-04). The `logs` command sizes files
+  from the open handle.
+- Golden tests written on Linux failed on Windows when they pinned a hash of text with platform line endings or the
+  Linux default settings path.
+- A non-elevated `build.ps1` fails the key-file tests: key files are SYSTEM + Administrators only.
+- The support snapshot's host collectors (OS, hardware, storage, network, time, .NET) return `ok` on `windows-2025`
+  (smoke test); `MSFT_NetAdapter`'s `LinkSpeed`/`DriverVersion` are PowerShell-only properties, not CIM properties.
