@@ -196,6 +196,27 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [ ] Cross-host lock: leases lapsed, VM Running → Hyper-V refuses the attach on the other host as "in use"
 - [ ] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
+## 8b. Physical failover cluster with an iSCSI-backed CSV (waiting for hardware)
+Reviewer suggestion (2026-12-04). One pod appends a sequence number and fsyncs every record; the app logs each
+**acknowledged** write (number + time). Run each fault separately; on recovery check data integrity, not just
+Kubernetes events:
+- [ ] **Host loss** (power off the Hyper-V host holding the node VM mid-write): on recovery the volume holds a
+      **contiguous prefix** of the acknowledged writes (no gaps, no duplicates, nothing acknowledged missing);
+      correlate the last successful write with the lease transition (expiry/takeover in the agent logs and lease file
+      generation) and with the next attach on the surviving host
+- [ ] **iSCSI path loss** (cut one host's storage path to the CSV; CSV redirected I/O or loss): same contiguous-prefix
+      check; record whether the VM pauses (paused-critical), what the agent's root check and leases do, and when the
+      volume is usable again
+- [ ] For both: timeline of last acknowledged write → lease expiry or release → attach elsewhere → first new write;
+      no window where two VMs could write
+- [ ] **Lost attach response** (code walkthrough, then a fault test): the agent attaches the disk but the reply never
+      reaches the CSI (connection drop / driver killed after the attach, before the reply). The retry must be safe:
+      today attach decides "attached to the caller" first from a fresh listing and answers `alreadyAttached: true`
+      with the same placement (V3-001); NodeStage then finds the device and doesn't format a disk that has data.
+      Walk the code path, then test it by killing the driver right after the agent logs the attach
+- [ ] Same for a lost **detach** response (NodeUnstage retried after the agent detached): must succeed without
+      touching another VM's attachment (seen once on k3s after a power-off; repeat on the cluster)
+
 ## 9. Not yet tested (M2 and later stages)
 - [ ] Online expansion ext4; offline expansion; read-only publish during expansion
 - [ ] `stats/summary` volume stats; `NodeGetVolumeHealth`; Prometheus scrape of every series
