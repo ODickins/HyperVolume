@@ -229,6 +229,13 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       and the pool key intact, no errors, no rollback. On the cluster: the writer wrote every second through it (no gap
       over 3 s), no driver restart, no readiness drop logged (the 6 s gap fell between handshakes). rc MSIs share
       ProductVersion 0.1.0, so rc → rc isn't an upgrade: uninstall first, as documented
+- [ ] **Silent fresh install without `VHDROOT`** uses `C:\ClusterStorage\Volume1\HyperVolume`. FAILED on a `rc4-followups`
+      build (2026-12-05): after an uninstall, `msiexec /i … /qn` (no `VHDROOT`) wrote `"VhdRoot": "C:\\HyperVolume"`; the
+      install log shows `SetVHDROOT` (copying `VHDROOTDIR`, still MSI's `TARGETDIR\HyperVolume`) running before
+      `SetVhdRootDirDefault`, which was then skipped. The agent started on a new empty root (fresh `cluster.json`, new
+      `_default` key), so the kubeadm VMs fell into the default pool and their key was refused (`InvalidKey`, `/readyz`
+      503). Nothing on the real root was touched; `configure --vhd-root` + restart recovered it. Fixed in `Package.wxs`
+      (`VHDROOT`'s default spelled out); re-test pending
 - [x] **Plan 02 colour per console** — PASS on rc.3 (2026-12-05, owner): `pool list` and a `volume show` error readable in
       Windows Terminal (dark and light), classic conhost, the blue Windows PowerShell 5.1 console and `Enter-PSSession`;
       the PowerShell ISE console pane gets plain white text (no VT, so colour is off; no raw escape codes)
