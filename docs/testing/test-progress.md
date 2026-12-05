@@ -51,7 +51,13 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       attached once, at its first NodeStage, and resumed from the last fsync'd value; power-off → Running 86 s (almost
       all Kubernetes node detection + toleration); on `setup2`'s return its NodeUnpublish/NodeUnstage succeeded without
       touching the disk now on `setup`
-- [ ] Force-deleted **node** (`kubectl delete node`) during a partition
+- [x] **Force-deleted node (`kubectl delete node`) during a partition** — PASS on rc.3 (2026-12-05): `part-writer` on `setup2`;
+      `Disconnect-VMNetworkAdapter` 07:02:34, `kubectl delete node setup2` 07:02:46 → its pod was garbage-collected and the
+      replacement on `setup` refused on every retry: "volumeInUse: … is attached to VM Test VM 2 on this host" (the
+      partitioned VM kept running and its agent kept the lease); `Stop-VM -TurnOff` 07:04:15 → disk removed and lease
+      released 07:04:20, replacement Running and continued from line 114 (old pod's last synced line 113); network
+      reconnected + `Start-VM` → `setup2` re-registered by itself (Ready), CSINode with the driver, its VM ID and
+      allocatable 62, topology label `csi.hypervolume.io/storage` restored
 - [x] **Hung guest** — PASS on 0.1.1-upgradetest (2026-12-04): a Deployment writer (30 s not-ready/unreachable
       tolerations) on `setup2`; `kernel.panic=0` and `sysrq c` at 21:51:02: Hyper-V kept the VM Running (heartbeat
       `LostCommunication`); NotReady 21:51:43; evicted 21:52:08; the replacement on `setup` was refused on every retry
