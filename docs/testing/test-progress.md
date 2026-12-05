@@ -136,8 +136,10 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       Pending and nothing was provisioned (no PV, no VHDX). Controller added back (VM off): the driver registered (63)
       and the waiting pod provisioned, attached at **LUN 0**, formatted and started by itself. The agent never added a
       controller. That node pod's `/readyz` said `ok` throughout (agent reachable; only registration failed): fixed on
-      `rc4-followups`, `/readyz` now fails with `node registration: NodeGetInfo refuses it: …` (unit-tested; real-host
-      check pending)
+      `rc4-followups`, `/readyz` now fails with `node registration: NodeGetInfo refuses it: …`. **Verified** with a local
+      `:readyz-dev` image (7bff829, imported into each node's containerd): controller removed → `/readyz` 503 "node
+      registration: NodeGetInfo refuses it: no free SCSI slots on this VM (0 usable, headroom 1); add a SCSI
+      controller" and the driver container not Ready; controller added back → 4/4 Ready, `/readyz` ok, allocatable 63
 - [x] **Device removed under a staged volume** — PASS on rc.3 (2026-12-05): `Remove-VMHardDiskDrive` of `pin-writer`'s disk
       from New Virtual Machine at 06:21:27; the guest logged the device gone ("Synchronize Cache failed: DID_NO_CONNECT")
       and the writer got `Input/output error`; the agent released the lease at 06:21:30 ("owner VM … is on this host but
