@@ -528,6 +528,17 @@ Found:
       Driver config: `docs/testing/e2e-testdriver-xfs.yaml` / `-ext4.yaml`. k3s still to do
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
+- [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):
+      **old driver, new agent**: `helm upgrade` rc.4 → rc.3 chart: all node pods on the rc.3 image and `/readyz` ok; a new
+      volume created, staged, grown online 1 → 2 GiB and deleted cleanly (side effect: rc.3's chart has ext4 off by
+      default, so the downgrade removed `hypervolume-ext4`). **rc → rc upgrade with a volume mounted**: rc.3 → rc.4,
+      `hypervolume-ext4` back, every driver ready, writer unaffected. **Uninstall/reinstall with a volume mounted**:
+      `helm uninstall` removed the pods and StorageClasses, kept the CSIDriver and the Secret; the writer kept writing
+      with no driver at all; `helm install` → ready, both classes back; the reinstalled driver unpublished, unstaged and
+      detached the volume it had never staged, and the PVC deleted (the agent refuses a delete while attached).
+      (Deleting a RWO pod directly lets its replacement on the same node mount the volume while the old pod is still
+      terminating: both wrote the counter file for ~5 s. Kubernetes RWO semantics, not a driver fault)
+- [ ] Skew the other way: new driver (rc.4 chart) against an older agent (rc.3 MSI)
 - [ ] MSI signing (SignPath) once approved
 
 ## 10. Clean-up after testing
