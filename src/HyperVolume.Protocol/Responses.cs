@@ -7,8 +7,7 @@ namespace HyperVolume.Protocol;
 /// <see cref="ControllerVmbusId"/> is the SCSI controller's VMBus device ID as the guest sees it
 /// (<c>/sys/bus/vmbus/devices/&lt;id&gt;</c>); null if the agent couldn't read it. In the guest, LUN = <see cref="ControllerLocation"/>.
 /// <see cref="AttachedFile"/> is the file name (no folder) of the file Hyper-V actually has attached: <c>&lt;name&gt;.vhdx</c>,
-/// or a checkpoint <c>.avhdx</c> when <see cref="InCheckpointChain"/> is true. <see cref="Shared"/>: attached with SCSI
-/// persistent reservations (a shared volume).
+/// or a checkpoint <c>.avhdx</c> when <see cref="InCheckpointChain"/> is true.
 /// </summary>
 public sealed record AttachedDisk(
     string Pool,
@@ -17,8 +16,7 @@ public sealed record AttachedDisk(
     int ControllerLocation,
     Guid? ControllerVmbusId,
     string AttachedFile,
-    bool InCheckpointChain,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Shared = false);
+    bool InCheckpointChain);
 
 /// <summary>Machine-readable handshake warnings.</summary>
 public enum HandshakeWarningCode
