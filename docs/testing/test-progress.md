@@ -133,7 +133,10 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
 - [x] Five concurrent edits: none lost
 - [x] Audit log `audit-YYYYMMDD.log` records every change with host and user
 - [x] Comments in `cluster.json` refused, file untouched; `config validate` accepts a BOM and names a repeated key
-- [ ] Remove a pool that still holds volumes (unit-tested only)
+- [x] **Remove a pool that still holds volumes** — PASS on rc.3 (2026-12-05): `pool add remtest` + a dummy `pvc-remtest.vhdx` in
+      its folder → `pool remove remtest` refused, exit 1 ("still holds 1 volume(s) … a pool is removed only when it's empty.
+      Its folder is never deleted"); after deleting the file: removed, exit 0, folder kept, note that a tagged VM still
+      joins it implicitly while `AllowImplicit` is true; both changes audited (the refusal isn't, by design)
 - [ ] Remove a pool while a pattern-assigned VM creates (unit-tested only)
 
 ## 7. Agent command line, logs and diagnostics (plans 01–05)
