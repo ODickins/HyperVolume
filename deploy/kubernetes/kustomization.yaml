@@ -9,7 +9,7 @@ resources:
   - rbac-resizer.yaml
   - deployment-resizer.yaml
   - storageclass-xfs.yaml
-# storageclass-ext4.yaml is optional (xfs is the default filesystem): kubectl apply -f deploy/kubernetes/storageclass-ext4.yaml
+  - storageclass-ext4.yaml
 # The driver image: change newName for your own registry and newTag for another build (./build-csi.ps1 tags
 # <registry>/hypervolume-csi:<Version> and :dev). Sidecar images are pinned by digest in daemonset-node.yaml and
 # deployment-resizer.yaml.

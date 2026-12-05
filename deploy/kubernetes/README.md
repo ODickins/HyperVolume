@@ -16,8 +16,8 @@ Installation, verification and recovery procedures: [`docs/reference/runbook.md`
 | `rbac-resizer.yaml` | ServiceAccount `hypervolume-csi-resizer`, ClusterRole + binding, leader-election Role + binding (the header compares it with external-resizer's upstream `rbac.yaml`) |
 | `deployment-resizer.yaml` | the resizer Deployment: driver `--mode resizer` (key-less) + external-resizer in trivial mode, both non-root |
 | `storageclass-xfs.yaml` | `hypervolume-xfs`: `WaitForFirstConsumer`, xfs, `allowVolumeExpansion: true`, `reclaimPolicy: Delete` |
-| `storageclass-ext4.yaml` | `hypervolume-ext4`: the same with ext4. **Optional, not in the kustomization**: `kubectl apply -f deploy/kubernetes/storageclass-ext4.yaml` |
-| `kustomization.yaml` | all of the above except the ext4 class, plus the driver image setting |
+| `storageclass-ext4.yaml` | `hypervolume-ext4`: the same with ext4 |
+| `kustomization.yaml` | all of the above, plus the driver image setting |
 | `examples/` | a test PVC and pod (not part of the kustomization) |
 
 There is deliberately **no Secret manifest**: the pool key never goes into a file in this repository or onto a

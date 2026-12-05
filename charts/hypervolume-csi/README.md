@@ -202,11 +202,11 @@ under `auth`).
 | `resizer.externalResizer.resources` | 10m / 32Mi, limit 256Mi | |
 
 ### StorageClasses
-`storageClasses.xfs` (enabled) and `storageClasses.ext4` (disabled), each with:
+`storageClasses.xfs` and `storageClasses.ext4`, both enabled by default (a PVC picks one by `storageClassName`; make at most one the cluster default with `isDefault`), each with:
 
 | Value | Default | |
 |---|---|---|
-| `enabled` | xfs `true`, ext4 `false` | |
+| `enabled` | `true` | |
 | `name` | `hypervolume-xfs` / `hypervolume-ext4` | |
 | `isDefault` | `false` | `storageclass.kubernetes.io/is-default-class: "true"` (at most one) |
 | `reclaimPolicy` | `Delete` | or `Retain` |

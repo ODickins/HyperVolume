@@ -124,7 +124,7 @@ helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace 
 # k3s: the same plus the preset
 helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace --set image.registry=<registry/namespace> \
   -f charts/hypervolume-csi/values.k3s.yaml
-# optional ext4 class: add --set storageClasses.ext4.enabled=true
+# both StorageClasses (hypervolume-xfs, hypervolume-ext4) are installed; leave one out with --set storageClasses.<fs>.enabled=false
 kubectl -n "$NS" rollout status ds/"$DS" --timeout=5m
 kubectl -n "$NS" rollout status deploy/hypervolume-csi-resizer --timeout=2m
 ```
@@ -138,7 +138,7 @@ A kubelet root directory other than `/var/lib/kubelet` is `--set kubeletDir=<dir
 kubectl apply -k deploy/kubernetes
 kubectl -n "$NS" rollout status ds/"$DS" --timeout=5m
 kubectl -n "$NS" rollout status deploy/hypervolume-csi-resizer --timeout=2m
-# optional ext4 class: kubectl apply -f deploy/kubernetes/storageclass-ext4.yaml
+# both StorageClasses (hypervolume-xfs, hypervolume-ext4) are in the kustomization
 ```
 
 ### Step 4: verify
@@ -427,8 +427,7 @@ reports at Warning.
 2. Helm: `helm uninstall hypervolume-csi -n hypervolume-system`. It keeps the CSIDriver (`helm.sh/resource-policy:
    keep`); delete it with `kubectl delete csidriver csi.hypervolume.io` once no PV of the driver remains.
    Plain YAML: `kubectl delete -k deploy/kubernetes` (the node DaemonSet, the resizer and the CSIDriver; delete the
-   CSIDriver last if PVs remain, since kubelet needs it to unmount them), and
-   `kubectl delete -f deploy/kubernetes/storageclass-ext4.yaml` if it was applied.
+   CSIDriver last if PVs remain, since kubelet needs it to unmount them), (the StorageClasses too).
 3. Volumes that were `Retain`ed or left behind remain as VHDX files on the CSV (`<VHDX root>\<pool folder>\*.vhdx`);
    delete those only through the agent (`deleteVolume`) or after confirming no VM has them attached.
 4. `kubectl delete secret hypervolume-auth -n hypervolume-system` (if the namespace wasn't deleted with step 2; Helm never
