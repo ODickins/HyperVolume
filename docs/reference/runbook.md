@@ -320,7 +320,8 @@ detached from this VM (`Get-VMHardDiskDrive -VMName <vm>`) and in the guest that
 (`findmnt | grep <pv>`), clear kubelet's record on the node:
 
 ```bash
-findmnt -rn -o TARGET | grep '/csi.hypervolume.io/'         # must not list the old volume's globalmount
+findmnt -rn -o TARGET,SOURCE | grep '/csi.hypervolume.io/'  # the old volume's globalmount, if still listed
+umount /var/lib/kubelet/plugins/kubernetes.io/csi/csi.hypervolume.io/<hash>/globalmount   # only if listed: unstage stops at the storage-ID check before it unmounts, so the mount of the detached disk stays (seen 2026-12-05)
 rm -rf /var/lib/kubelet/plugins/kubernetes.io/csi/csi.hypervolume.io/<hash>/   # the old volume's staging dir (vol_data.json names it)
 systemctl restart kubelet                                      # k3s: systemctl restart k3s (server) or k3s-agent
 ```

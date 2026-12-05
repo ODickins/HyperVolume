@@ -412,7 +412,18 @@ Found:
       lease"); the driver on `setup` raised `OrphanedVolume` ("attached to this node (SCSI 0:4) but nothing uses it: not
       mounted, not locked, not in the Node's volumesInUse …"), `hypervolume_csi_orphan_volumes 1`; drive removed → lease
       released within 30 s, gauge back to 0 on the next check (every 5 minutes)
-- [ ] Storage-ID change via `storage regenerate-id` (disruptive: do last)
+- [x] **Storage-ID change via `storage regenerate-id`, runbook §6, and restore** — PASS on rc.3 (2026-12-05): canary `sid-old`
+      on `setup2`; `regenerate-id` without `--confirm` refused (exit 2); with it a1417ca3-… → 17869c92-… (07:06:34),
+      audited at Warning. Each driver noticed on its next handshake (≤ 30 s): `StorageIdChanged` Node event, `/readyz`
+      "storage ID changed from … to … since the driver started", `storage_id_changed 1`; the canary pod kept running. Pod
+      deleted → NodeUnstage `Aborted` on every retry, old disk stayed attached (as documented). Runbook: cordon + drain,
+      `Remove-VMHardDiskDrive` on the host (lease released), then the staging mount of the detached disk was **still
+      mounted** (unstage stops at the storage-ID check before unmounting): `umount` added to the runbook, staging dir
+      removed, `k3s-agent` restarted (unstage retries stopped); both nodes relabelled, plugin pods deleted, uncordon →
+      `/readyz` ok, metric 0, a new PVC created and mounted on the new ID. Restored: marker copied back from a backup →
+      agent Warning "Storage ID … changed from 17869c92-… to a1417ca3-…", nodes relabelled back, plugin pods restarted,
+      the old canary PVC deleted through the normal path. Cosmetic: the regenerate-id audit line quotes the new ID but
+      not the old
 - [ ] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
       storage e2e suite on kubeadm and k3s
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
