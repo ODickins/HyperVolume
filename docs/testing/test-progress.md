@@ -68,7 +68,15 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       `rc1-test` was restaged (re-attached) by itself
 - [ ] VM Off with a StatefulSet pod; host failure (failover cluster); transient CSV error; Gen1 / no SCSI
       controller; DaemonSet rollout during mkfs; agent stopped for 2 minutes (M2 §5)
-- [ ] Device removed under a staged volume; SCSI slots full (`noFreeSlot`)
+- [x] **Device removed under a staged volume** — PASS on rc.3 (2026-12-05): `Remove-VMHardDiskDrive` of `pin-writer`'s disk
+      from New Virtual Machine at 06:21:27; the guest logged the device gone ("Synchronize Cache failed: DID_NO_CONNECT")
+      and the writer got `Input/output error`; the agent released the lease at 06:21:30 ("owner VM … is on this host but
+      doesn't have the disk attached"). Kubernetes saw nothing: the pod stayed `Running` with no event (kubelet asks for
+      volume health only with the alpha CSIVolumeHealth gate, off on k3s). Pod deleted 06:22:13 → NodeUnpublish and
+      NodeUnstage succeeded 06:22:18 with the device gone, replacement Running on `setup2` 06:22:21 and continued from
+      line 308: every line synced before the removal (307) was on the volume. Follow-up idea: the driver could raise a
+      Pod/Node event itself when a staged volume's device disappears
+- [ ] SCSI slots full (`noFreeSlot`)
 
 ## 3. Hyper-V file-lock safety net
 - [x] Same host, Running VM with a checkpoint: its `.vhdx` can't be attached to another VM ("used by another process")
