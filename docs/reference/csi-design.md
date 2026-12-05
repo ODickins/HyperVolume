@@ -81,8 +81,9 @@ M2 is implemented (Stage 10, `Services/Capabilities.cs`); M3 is not yet.
 
 `VOLUME_CONDITION` (planned for M2) no longer exists: CSI v1.14 (the vendored spec) removed the alpha
 `VolumeCondition` (the capability value and the `NodeGetVolumeStats` field are reserved) in favour of
-`NodeGetVolumeHealth` + `GET_VOLUME_HEALTH` (alpha), which carries the same condition (§5). Whether kubelet calls it is
-to be verified (`docs/testing/test-progress.md`).
+`NodeGetVolumeHealth` + `GET_VOLUME_HEALTH` (alpha), which carries the same condition (§5). Kubelet calls it when its
+alpha `CSIVolumeHealth` feature gate is on (verified on k3s v1.37.2, 2026-12-05: about once a minute per mounted volume, the
+result in the pod's `status.volumeHealth`); with the gate off (the default) nothing calls it.
 
 Never: controller `EXPAND_VOLUME`, `LIST_VOLUMES`, `PUBLISH_UNPUBLISH_VOLUME`.
 

@@ -428,8 +428,13 @@ Found:
       ready, waiting, request and RPC duration histograms, handshake warnings per code, node events, orphan volumes,
       SCSI free slots, volumes attached/max, self-check, storage-ID change, pool used virtual bytes; pool quota is absent
       for a pool without a quota, as documented)
-- [ ] `NodeGetVolumeHealth` end to end: needs kubelet's alpha `CSIVolumeHealth` feature gate (off on k3s; see the device
-      removal test)
+- [x] **`NodeGetVolumeHealth` end to end** — PASS on rc.3 / k3s v1.37.2 (2026-12-05): with `feature-gates=CSIVolumeHealth=true` on
+      kubelet and the API server (`/etc/rancher/k3s/config.yaml`, k3s restarted) kubelet calls `NodeGetVolumeHealth` about
+      once a minute per mounted volume (driver counters, kubelet `csi_operations_seconds`); a healthy volume reports
+      nothing; after `Remove-VMHardDiskDrive` of `snap-test`'s disk, within ~1 minute the pod's `status.volumeHealth` read
+      `Inaccessible / DeviceMissing: the volume's block device no longer exists on this node (detached or removed
+      underneath the mount)`. CSINode status stays empty (the driver reports per volume only). Without the gate (the k3s
+      default) nothing reaches Kubernetes: see the device-removal test
 - [x] **Wrong `kubeletDir`** — on rc.3 (2026-12-05): `helm upgrade --set kubeletDir=/var/lib`: the driver's self-check never
       ran, because kubelet refused the pod first ("hostPath type check failed, /var/lib/plugins_registry is not a
       directory"); the DaemonSet's rolling update stopped after that first node, so `setup2` kept the good driver;
