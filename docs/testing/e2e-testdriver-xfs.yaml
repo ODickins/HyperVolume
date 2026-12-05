@@ -1,0 +1,33 @@
+# Kubernetes external storage e2e driver definition for HyperVolume (xfs). Run (kubeconfig of the test cluster):
+#   e2e.test -storage.testdriver=e2e-testdriver-xfs.yaml --ginkgo.focus='External.Storage' \
+#     --ginkgo.skip='\[Disruptive\]|\[Feature:|immediate binding'
+# Immediate binding is skipped: the provisioner runs with --node-deployment-immediate-binding=false (WaitForFirstConsumer only).
+StorageClass:
+  FromExistingClassName: hypervolume-xfs
+DriverInfo:
+  Name: csi.hypervolume.io
+  SupportedSizeRange:
+    Min: 1Gi
+    Max: 64Ti
+  SupportedFsType:
+    xfs: {}
+  TopologyKeys:
+    - csi.hypervolume.io/storage
+  Capabilities:
+    persistence: true
+    exec: true
+    multipods: true
+    fsGroup: true
+    topology: true
+    controllerExpansion: true
+    nodeExpansion: true
+    onlineExpansion: true
+    volumeLimits: true
+    block: false
+    RWX: false
+    snapshotDataSource: false
+    pvcDataSource: false
+    capacity: false
+    singleNodeVolume: false
+    volumeMountGroup: false
+    offlineExpansion: true

@@ -35,7 +35,8 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       controller); storage label on every node; VMs assigned to pool `kubeadm` by pattern and its key accepted. Smoke
       test: xfs and ext4 PVCs bound and mounted (w1, w2), grown online 1 → 2 GiB (filesystems grew), the xfs pod moved
       w1 → w2 with its data, namespace deleted and both PVs removed
-- [ ] M1 fault tests on kubeadm (2026-12-05, rc.4; ticked items below are marked *kubeadm*)
+- [x] M1 fault tests on kubeadm (2026-12-05, rc.4; the items below marked *kubeadm*; the checkpoint gate, hung guest and
+      force-deleted pod/node are agent-side and stay covered by the k3s runs in §2)
 - [x] *kubeadm* kubelet restarted mid-stage (`systemctl restart kubelet` on kadm-w1 0.5 s after "attached at … LUN 3"):
       pod Running, one staging and one pod mount, writer continuing
 - [x] *kubeadm* kubelet restarted mid-unstage (the same restart landed between NodeUnpublish and NodeUnstage of another
@@ -62,6 +63,13 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       20; no gaps or repeats), 82 s off → Running (node NotReady ~55 s + 30 s toleration); the w2-pinned writer stayed
       Pending, then restaged on w2 after `Start-VM` with a gapless counter; the old pods' Terminating copies went once
       w2 was back
+- [x] *kubeadm* **Partitioned but still writing** (`Disconnect-VMNetworkAdapter kadm-w2` 19:16:08, reconnected 19:20:09;
+      failover Deployment writer): NotReady 19:16:55, evicted 30 s later; the replacement on kadm-w1 refused
+      `FailedPrecondition … volumeInUse … kadm-w2` on every retry for the whole partition; `volume show` at +2.5 min: lease
+      live, renewed seconds before, attached only to kadm-w2 (Running); the old writer kept writing until reconnect
+      (line 282 at 19:20:09); after reconnect kubelet on w2 stopped it (~19:20:44), and the replacement was Running on w1
+      19:21:34 (kubelet back-off) continuing from line 315; counter file: two writers only (1, 315), no gaps, repeats or
+      interleaving
 - [ ] Live migration of a node VM between two hosts on the same CSV (needs a second host)
 
 ## 2. Faults (M1 §5, M2 §5)
@@ -496,7 +504,11 @@ Found:
       the old canary PVC deleted through the normal path. Cosmetic: the regenerate-id audit line quotes the new ID but
       not the old
 - [ ] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
-      storage e2e suite on kubeadm and k3s
+      storage e2e suite on kubeadm and k3s. **kubeadm done (2026-12-05, rc.4, e2e.test v1.37.3):** xfs default set 29/30
+      (the one failure is `Dynamic PV (immediate binding)` topology: by design, Immediate binding is never provisioned,
+      `--node-deployment-immediate-binding=false`); ext4 incl. `[Slow]`, immediate binding skipped: 51/51; xfs `[Serial]`:
+      volume limits and "any volume data source" passed (the two scale tests skip: no performance options, no block).
+      Driver config: `docs/testing/e2e-testdriver-xfs.yaml` / `-ext4.yaml`. k3s still to do
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
 - [ ] MSI signing (SignPath) once approved
