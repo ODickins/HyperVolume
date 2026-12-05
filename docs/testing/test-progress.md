@@ -125,8 +125,17 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       node by itself); `kubectl taint node setup2 node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` 06:56:03 →
       the pod was force-deleted, recreated on `setup`, attached and Running ~20 s later, continued from line 27 (the old
       pod's last synced line). The taint matters only for deleting the pod (no VolumeAttachments to clean up)
-- [ ] Host failure (failover cluster); transient CSV error; Gen1 / no SCSI
-      controller (M2 §5; DaemonSet rollout during mkfs and agent stopped for 2 minutes: done on kubeadm, §1)
+- [ ] Host failure (failover cluster); transient CSV error (M2 §5; DaemonSet rollout during mkfs, agent stopped for 2
+      minutes and Gen1 / no SCSI controller: done on kubeadm)
+- [x] *kubeadm* **Gen1 VM, with and without a SCSI controller** (2026-12-05, `kadm-w3-g1`, OS disk on IDE): with Hyper-V
+      Manager's default SCSI controller it registered with allocatable **63** (all 64 locations free, headroom 1; Gen2
+      nodes show 61). Controller removed (VM off, `Remove-VMScsiController`): the driver refused NodeGetInfo ("no free
+      SCSI slots on this VM (0 usable, headroom 1); add a SCSI controller", `Unavailable`), kubelet's plugin registration
+      failed so the registrar container restarted in a loop (pod 2/4) and CSINode listed no driver; `NoFreeScsiSlots`
+      Node event ("0 SCSI controller(s) … Add a SCSI controller to the VM"); a pod pinned there with a new PVC stayed
+      Pending and nothing was provisioned (no PV, no VHDX). Controller added back (VM off): the driver registered (63)
+      and the waiting pod provisioned, attached at **LUN 0**, formatted and started by itself. The agent never added a
+      controller. Note: that node pod's `/readyz` said `ok` throughout (agent reachable); only registration failed
 - [x] **Device removed under a staged volume** — PASS on rc.3 (2026-12-05): `Remove-VMHardDiskDrive` of `pin-writer`'s disk
       from New Virtual Machine at 06:21:27; the guest logged the device gone ("Synchronize Cache failed: DID_NO_CONNECT")
       and the writer got `Input/output error`; the agent released the lease at 06:21:30 ("owner VM … is on this host but
