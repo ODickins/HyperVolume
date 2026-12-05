@@ -86,8 +86,8 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       doesn't have the disk attached"). Kubernetes saw nothing: the pod stayed `Running` with no event (kubelet asks for
       volume health only with the alpha CSIVolumeHealth gate, off on k3s). Pod deleted 06:22:13 → NodeUnpublish and
       NodeUnstage succeeded 06:22:18 with the device gone, replacement Running on `setup2` 06:22:21 and continued from
-      line 308: every line synced before the removal (307) was on the volume. Follow-up idea: the driver could raise a
-      Pod/Node event itself when a staged volume's device disappears
+      line 308: every line synced before the removal (307) was on the volume. (driver-side event: not wanted, owner
+      decision 2026-12-05; see `NodeGetVolumeHealth` below)
 - [x] **SCSI slots full (`noFreeSlot`)** — PASS on rc.3 (2026-12-05): 62 dummy 8 MB disks (outside the root) filled Test VM 2's
       64 locations; a new pod on `setup2` got `ResourceExhausted … noFreeSlot: VM Test VM 2 has no free SCSI location: 1
       controller(s), 64 device(s) attached. The agent never adds controllers; detach a disk or add a SCSI controller…`,
@@ -434,7 +434,10 @@ Found:
       nothing; after `Remove-VMHardDiskDrive` of `snap-test`'s disk, within ~1 minute the pod's `status.volumeHealth` read
       `Inaccessible / DeviceMissing: the volume's block device no longer exists on this node (detached or removed
       underneath the mount)`. CSINode status stays empty (the driver reports per volume only). Without the gate (the k3s
-      default) nothing reaches Kubernetes: see the device-removal test
+      default) nothing reaches Kubernetes: see the device-removal test. Only `status.volumeHealth` carries it: not `kubectl describe pod`,
+      no event, no kubelet metric (`kubelet_volume_stats_health_status_abnormal` came from the removed `VolumeCondition`),
+      not CSINode. Owner decision (2026-12-05): no driver-side event or metric; it's a limit of the alpha Kubernetes
+      feature, and HyperVolume supports it as it stands
 - [x] **Wrong `kubeletDir`** — on rc.3 (2026-12-05): `helm upgrade --set kubeletDir=/var/lib`: the driver's self-check never
       ran, because kubelet refused the pod first ("hostPath type check failed, /var/lib/plugins_registry is not a
       directory"); the DaemonSet's rolling update stopped after that first node, so `setup2` kept the good driver;
