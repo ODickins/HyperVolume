@@ -416,7 +416,12 @@ Kubernetes events:
       "already attached: True" at the same LUN 3, one disk only, identity confirmed, blank → xfs, staged and published;
       the pod read its file. Not hit: a kill during mkfs (mkfs of 2 GiB takes ~30 ms). Still to repeat on the cluster
       (§8b) with a connection drop rather than a killed driver
-- [ ] **Lost attach response** (code walkthrough, then a fault test): the agent attaches the disk but the reply never
+- [x] **Lost attach response** — PASS on kubeadm (2026-12-05, rc4-followups build): a volume holding a counter file
+      (unstaged and detached), its pod scaled up; `udevadm monitor` on kadm-w1 SIGKILLed the driver the moment `sdb`
+      appeared (19:49:19.8, 0.5 s after the scale-up). The killed driver never logged the attach reply; the restarted
+      driver's NodeStage (19:49:35) got "already attached: True" at the same LUN 2, confirmed the disk identity and
+      mounted the existing xfs (no "blank; making"), counter file continued with no gaps. Original item:
+      (code walkthrough, then a fault test): the agent attaches the disk but the reply never
       reaches the CSI (connection drop / driver killed after the attach, before the reply). The retry must be safe:
       today attach decides "attached to the caller" first from a fresh listing and answers `alreadyAttached: true`
       with the same placement (V3-001); NodeStage then finds the device and doesn't format a disk that has data.
