@@ -195,7 +195,12 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       Information" after `reset`; Ctrl+C stopped it with the console's colours normal
 - [ ] Plan 03 (logs), still to do: pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
       never blocking the service's writes, non-admin access, redirected output, Ctrl+Break, lazy NTFS size kept up with
-- [ ] Plan 04 (log levels): two hosts follow `logs level debug`; per-host level with expiry; reset; no key in any log
+- [x] **Plan 04 per-host level with expiry, single host** — PASS on rc.3 (2026-12-05): `logs level debug --host . --for 10m`
+      → "Log level on host VDGL-CZC40479MP: Debug, until … (the whole host block expires then)", undo hint `logs level reset
+      --host VDGL-CZC40479MP`; `logs level` showed the host block, its expiry and "not applied yet" until the agent
+      applied it ("Log level now Debug (cluster.json (host …), until …)", 3 s later); `reset --host .` → "Information
+      (agent.json)" within 30 s; both changes audited
+- [ ] Plan 04 (log levels), still to do: two hosts follow `logs level debug`; per-host on the other host; no key in any log
       at Verbose through a full lifecycle; "not applied yet" right after a change
 - [x] **Plan 05 single host** — PASS on 0.1.1-upgradetest (2026-12-04): `support snapshot` → `_support\<HOST>_<time>`
       (469 KiB; 26 collectors: 24 ok, 2 skipped, 0 failed, 0 timed out), exit 0; snapshot folder ACL SYSTEM +
@@ -218,7 +223,7 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
       Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`
 - [x] Icon in Add/Remove Programs (rc.2)
-- [ ] Icon on the agent exe in Explorer
+- [x] Icon on the agent exe in Explorer (rc.3, owner 2026-12-05)
 
 ## 8. Stuck VMMS and Saved VMs (plan 06)
 - [x] **Saved hole closed** — PASS on rc.2, 2026-12-04 (one host): `Save-VM` 16:52:44 → lease pinned 16:52:51
