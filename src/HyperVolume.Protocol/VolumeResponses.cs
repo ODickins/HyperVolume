@@ -69,6 +69,10 @@ public sealed record VolumeAttachedResponse
     /// or mounting. Always written (null included).
     /// </summary>
     public string? VirtualDiskId { get; init; }
+
+    /// <summary>The volume is shared (attached with SCSI persistent reservations; other VMs may have it too). Omitted when false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Shared { get; init; }
 }
 
 /// <summary>Reply to <see cref="DetachVolumeRequest"/>.</summary>

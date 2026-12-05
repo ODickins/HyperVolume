@@ -128,6 +128,26 @@ public enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("poolSuspended")]
     PoolSuspended,
+
+    /// <summary>
+    /// <c>attachVolume</c>: the volume's kind (shared or exclusive, fixed at create by its <c>.shared</c> marker) isn't the
+    /// one the request expects (<see cref="AttachVolumeRequest.Shared"/>), or the caller's existing attachment disagrees
+    /// with it. Nothing was touched (an existing attachment stays). Not retryable.
+    /// </summary>
+    [JsonStringEnumMemberName("volumeKindMismatch")]
+    VolumeKindMismatch,
+
+    /// <summary><c>resizeVolume</c>: the volume is shared; shared VHDX can't be resized while in use. Not retryable.</summary>
+    [JsonStringEnumMemberName("sharedVolumeResize")]
+    SharedVolumeResize,
+
+    /// <summary>
+    /// <c>createVolume</c> with <see cref="CreateVolumeRequest.Shared"/>: shared volumes can't be created here (disabled in
+    /// cluster.json, a live host's agent doesn't support them, or the VHDX root isn't on a Cluster Shared Volume or SOFS
+    /// share). The message says which. Not retryable.
+    /// </summary>
+    [JsonStringEnumMemberName("sharedVolumesUnavailable")]
+    SharedVolumesUnavailable,
 }
 
 /// <summary>A message that could not be decoded or processed.</summary>

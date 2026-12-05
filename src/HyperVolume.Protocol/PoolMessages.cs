@@ -61,8 +61,15 @@ public sealed record CapacityResponse
 }
 
 /// <summary>
+/// One holder of a shared volume: a VM with a live holder lease (<c>&lt;name&gt;@&lt;vmId&gt;.lease</c>), on any host.
+/// <see cref="Pinned"/>: its VM is Saved, so the lease never expires on its own (<see cref="ExpiresUtc"/> is a sentinel).
+/// </summary>
+public sealed record VolumeHolder(Guid VmId, string VmName, string HostName, DateTimeOffset ExpiresUtc, bool Pinned);
+
+/// <summary>
 /// One volume in a <see cref="VolumeListResponse"/>. Lease fields come from the lease file on the shared volume (so they
-/// cover every host) and are all null without a lease. <see cref="Attached"/> = an unexpired lease exists.
+/// cover every host) and are all null without a lease (for a shared volume they describe the exclusive lease, normally
+/// absent; its holders are in <see cref="Holders"/>). <see cref="Attached"/> = an unexpired lease exists.
 /// </summary>
 public sealed record VolumeListEntry
 {
@@ -89,7 +96,17 @@ public sealed record VolumeListEntry
     /// <summary>When the lease was pinned; null when it isn't (or the pinning agent didn't record it).</summary>
     public DateTimeOffset? LeasePinnedUtc { get; init; }
 
+    /// <summary>An unexpired lease exists: the exclusive lease, or (shared volume) any holder lease; any VM, any host.</summary>
     public required bool Attached { get; init; }
+
+    /// <summary>The volume is shared (multi-node raw block; its kind is fixed at create). Omitted when false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Shared { get; init; }
+
+    /// <summary>A shared volume's VMs with an unexpired holder lease (any host); null (omitted) for an exclusive volume.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<VolumeHolder>? Holders { get; init; }
+
 
     /// <summary>A Hyper-V checkpoint has chained this volume (attached through an <c>.avhdx</c>, or a child file exists).</summary>
     public required bool InCheckpointChain { get; init; }
@@ -180,8 +197,17 @@ public sealed record VolumeInfoResponse
     /// <summary>When the lease was pinned; null when it isn't (or the pinning agent didn't record it).</summary>
     public DateTimeOffset? LeasePinnedUtc { get; init; }
 
-    /// <summary>An unexpired lease exists (any VM, any host).</summary>
+    /// <summary>An unexpired lease exists: the exclusive lease, or (shared volume) any holder lease; any VM, any host.</summary>
     public required bool Attached { get; init; }
+
+    /// <summary>The volume is shared (multi-node raw block; its kind is fixed at create). Omitted when false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Shared { get; init; }
+
+    /// <summary>A shared volume's VMs with an unexpired holder lease (any host); null (omitted) for an exclusive volume.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<VolumeHolder>? Holders { get; init; }
+
 
     public required bool InCheckpointChain { get; init; }
 
