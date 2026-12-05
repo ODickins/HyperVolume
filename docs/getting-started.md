@@ -106,9 +106,9 @@ Delete `hypervolume-setup.yaml` afterwards, because it contains the key. Anyone 
 helm install hypervolume oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system
 ```
 
-Replace `<version>` with the release you want, for example `0.1.0`. The chart installs the CSI driver on every node and a `hypervolume-xfs` StorageClass.
+Replace `<version>` with the release you want, for example `0.1.0`. The chart installs the CSI driver on every node and two StorageClasses: `hypervolume-xfs` and `hypervolume-ext4`. A PVC picks the filesystem it wants with `storageClassName`. To leave one of them out, add `--set storageClasses.ext4.enabled=false` (or `xfs`).
 
-To make HyperVolume the cluster's default storage, so that a PVC without a `storageClassName` gets a HyperVolume disk, add `--set storageClasses.xfs.isDefault=true`:
+To make HyperVolume the cluster's default storage, so that a PVC without a `storageClassName` gets a HyperVolume disk, make one of the two classes the default, for example with `--set storageClasses.xfs.isDefault=true` (or `storageClasses.ext4.isDefault=true`; only one can be the default):
 
 ```powershell
 helm install hypervolume oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system --set storageClasses.xfs.isDefault=true
