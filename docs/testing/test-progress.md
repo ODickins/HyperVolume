@@ -187,7 +187,11 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       the PowerShell ISE console pane gets plain white text (no VT, so colour is off; no raw escape codes)
 - [ ] Plan 02, still to do: redirected output has no escape codes; `NO_COLOR` / `--no-colour`; Ctrl+C restores the
       console; `run`'s console log
-- [ ] Plan 03 (logs): pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
+- [x] **Plan 03 pager and tail on a large log** — PASS on rc.3 (2026-12-05, owner): `logs` opened at the newest entries;
+      `g`, `/` search with `n` and highlighting, `G` and `q` (screen restored) fine over two days of agent logs; `logs tail`
+      showed the audit line, "Log level now Debug …" and the Debug flow after `logs level debug --for 5m`, then "back to
+      Information" after `reset`; Ctrl+C stopped it with the console's colours normal
+- [ ] Plan 03 (logs), still to do: pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
       never blocking the service's writes, non-admin access, redirected output, Ctrl+Break, lazy NTFS size kept up with
 - [ ] Plan 04 (log levels): two hosts follow `logs level debug`; per-host level with expiry; reset; no key in any log
       at Verbose through a full lifecycle; "not applied yet" right after a change
