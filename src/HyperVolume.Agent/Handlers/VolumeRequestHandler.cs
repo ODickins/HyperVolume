@@ -63,6 +63,8 @@ public sealed class VolumeRequestHandler(
     private readonly VmLogThrottle _statFailureLog = new(timeProvider);
     private readonly VmLogThrottle _leaseLog = new(timeProvider);
     private readonly VmLogThrottle _leaseFileLog = new(timeProvider);
+    private readonly VmLogThrottle _hyperVLog = new(timeProvider);
+    private readonly VmLogThrottle _slotLog = new(timeProvider);
 
     /// <summary>Stats a volume file (found / confirmed not found / can't tell). Tests replace it to inject failures.</summary>
     internal Func<string, VolumeFileStat> StatFile { get; init; } = VolumeFiles.Stat;
@@ -126,6 +128,16 @@ public sealed class VolumeRequestHandler(
             case VirtualDiskCreated:
                 logger.LogInformation("Created volume {Volume} ({SizeBytes} bytes) for VM {VmId}", target.Key, size, caller.VmId);
                 return VolumeOf(target, size, created: true);
+            case HyperVError { TimedOut: true } timedOut:
+                // A stuck VMMS: the provisioner retries every few seconds and the hold-only Error already says why, so
+                // at most one line a minute per VM.
+                if (_hyperVLog.ShouldLog(caller.VmId, out var suppressedCreates))
+                {
+                    logger.LogWarning("Could not create volume {Volume} for VM {VmId}: {Error}. {Suppressed} similar warning(s) were not logged.",
+                        target.Key, caller.VmId, timedOut.Message, suppressedCreates);
+                }
+
+                return HyperVFailure($"Hyper-V could not create volume {target.Key}", timedOut);
             case HyperVError error:
                 logger.LogError("Could not create volume {Volume} for VM {VmId}: {Error}", target.Key, caller.VmId, error.Message);
                 return HyperVFailure($"Hyper-V could not create volume {target.Key}", error);
@@ -228,6 +240,12 @@ public sealed class VolumeRequestHandler(
                 return await ReadBackAttachedAsync(target, me, caller, cancellationToken).ConfigureAwait(false);
 
             case NoFreeScsiSlot noSlot:
+                if (_slotLog.ShouldLog(me.Id, out var suppressedSlots))
+                {
+                    logger.LogWarning("Could not attach volume {Volume} to VM {VmName} ({VmId}): no free SCSI location ({Controllers} controller(s), {Attached} device(s) attached); detach a disk or add a SCSI controller. {Suppressed} similar warning(s) were not logged.",
+                        target.Key, me.Name, me.Id, noSlot.ControllerCount, noSlot.AttachedCount, suppressedSlots);
+                }
+
                 await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
                 return Error(ErrorCode.NoFreeSlot,
                     $"VM {me.Name} has no free SCSI location: {noSlot.ControllerCount} controller(s), {noSlot.AttachedCount} device(s) attached. The agent never adds controllers; detach a disk or add a SCSI controller to the VM.");
@@ -676,7 +694,12 @@ public sealed class VolumeRequestHandler(
                 return Error(ErrorCode.NotReady, "The calling VM isn't visible on this host right now (live migration?); retry.");
             case HyperVError error:
                 // Retryable (plan 06 B): a failing or stuck VMMS clears by itself or is restarted; the leases are held meanwhile.
-                logger.LogError("Could not list VMs for a request from VM {VmId}: {Error}", caller.VmId, error.Message);
+                if (_hyperVLog.ShouldLog(caller.VmId, out var suppressedListings))
+                {
+                    logger.LogWarning("Could not list VMs for a request from VM {VmId}: {Error}. {Suppressed} similar warning(s) were not logged.",
+                        caller.VmId, error.Message, suppressedListings);
+                }
+
                 return Error(ErrorCode.NotReady, HyperVUnavailableMessage);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected VM query result.");
@@ -769,7 +792,7 @@ public sealed class VolumeRequestHandler(
     internal static string Holder(Lease lease, bool withExpiry = true) => lease.IsPinned
         ? lease.PinnedReason == PinReasons.HostShutdownSave
             ? $"VM {lease.OwnerVmName} on host {lease.HostName}, pinned for that host's shutdown (no expiry; freed when the VM is running again on a live host, or turned off)"
-            : $"VM {lease.OwnerVmName} on host {lease.HostName} while that VM is saved (no expiry; resume or turn off the VM to free it)"
+            : $"VM {lease.OwnerVmName} on host {lease.HostName} while that VM is saved (no expiry; resume or turn off the VM to free it, or, if the VM no longer exists, an administrator releases the lease on the host)"
         : withExpiry
             ? $"VM {lease.OwnerVmName} on host {lease.HostName} until {lease.ExpiresUtc:o}"
             : $"VM {lease.OwnerVmName} on host {lease.HostName}";

@@ -45,7 +45,7 @@ public sealed class VolumeVerdictTests
         { "no lease, VMs not listed", VolumeVerdictCode.CantTell, "can't tell (no live lease; this host's VMs couldn't be listed)" },
         { "saved here, pinned", VolumeVerdictCode.Pinned, "held while node-1 is saved (pinned at 2026-12-04 09:00:00Z, no expiry)" },
         { "pinned elsewhere", VolumeVerdictCode.Pinned, "held while node-1 on hv02 is saved (pinned at 2026-12-04 09:00:00Z, no expiry)" },
-        { "pinned here, VM gone", VolumeVerdictCode.Pinned, "held while node-1 on hv01 is saved (pinned at 2026-12-04 09:00:00Z, no expiry)" },
+        { "pinned here, VM gone", VolumeVerdictCode.Pinned, "pinned for node-1, which no longer has it on this host (pinned at 2026-12-04 09:00:00Z, no expiry): release with volume release-lease" },
         { "pinned here, VMs not listed", VolumeVerdictCode.Pinned, "held while node-1 on hv01 is saved (pinned, no expiry)" },
     };
 

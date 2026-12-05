@@ -657,6 +657,46 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task Attach_NoFreeSlot_IsLoggedAsAWarning_AtMostOnceAMinutePerVm()
+    {
+        var log = new ListLogger<VolumeRequestHandler>();
+        var handler = NewHandler(_volumeLocks, new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), log: log);
+        _hyperV.LocationsPerController = 1;
+        await Inventory();
+        await Create("pvc-a", GiB);
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(ErrorCode.NoFreeSlot, ErrorCodeOf(await handler.AttachAsync(new AttachVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None)));
+        }
+
+        Assert.Single(log.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("no free SCSI location", StringComparison.Ordinal));
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await handler.AttachAsync(new AttachVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None);
+        var second = log.Entries.Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("no free SCSI location", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, second.Count);
+        Assert.Contains("2 similar warning(s) were not logged", second[1].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ListingFailures_AreAWarning_AtMostOnceAMinutePerVm()
+    {
+        var log = new ListLogger<VolumeRequestHandler>();
+        var handler = NewHandler(_volumeLocks, new PoolQuotaLock(new ListLogger<PoolQuotaLock>()), log: log);
+        await Inventory();
+        await Create("pvc-a", GiB);
+        _hyperV.QueryError = "WMI down (test)";
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(ErrorCode.NotReady, ErrorCodeOf(await handler.AttachAsync(new AttachVolumeRequest { Name = "pvc-a" }, As(_vm), CancellationToken.None)));
+        }
+
+        Assert.DoesNotContain(log.Entries, e => e.Level >= Microsoft.Extensions.Logging.LogLevel.Error);
+        Assert.Single(log.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("Could not list VMs", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task QuotaLock_HeldElsewhere_MakesResizeNotReady()
     {
         var small = _hyperV.AddVm("small-1", VmState.Running);
