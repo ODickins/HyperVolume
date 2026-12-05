@@ -185,8 +185,10 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [x] **Plan 02 colour per console** — PASS on rc.3 (2026-12-05, owner): `pool list` and a `volume show` error readable in
       Windows Terminal (dark and light), classic conhost, the blue Windows PowerShell 5.1 console and `Enter-PSSession`;
       the PowerShell ISE console pane gets plain white text (no VT, so colour is off; no raw escape codes)
-- [ ] Plan 02, still to do: redirected output has no escape codes; `NO_COLOR` / `--no-colour`; Ctrl+C restores the
-      console; `run`'s console log
+- [x] **Plan 02 plain output** — PASS on rc.3 (2026-12-05, owner): `pool list` redirected to a file has no escape codes;
+      `--no-colour` (before the command) and `NO_COLOR=1` give plain output on a capable console; after Ctrl+C on
+      `logs tail` the console's colours are normal
+- [ ] Plan 02, still to do: `run`'s console log (Serilog colours; plain with `NO_COLOR`)
 - [x] **Plan 03 pager and tail on a large log** — PASS on rc.3 (2026-12-05, owner): `logs` opened at the newest entries;
       `g`, `/` search with `n` and highlighting, `G` and `q` (screen restored) fine over two days of agent logs; `logs tail`
       showed the audit line, "Log level now Debug …" and the Debug flow after `logs level debug --for 5m`, then "back to
