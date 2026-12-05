@@ -377,7 +377,12 @@ Found:
       answered; after a forced release, turn the old VM off or detach the disk once VMMS answers
 
 ## 9. Not yet tested (M2 and later stages)
-- [ ] Online expansion ext4; offline expansion; read-only publish during expansion
+- [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
+      StorageClass with `csi.storage.k8s.io/fstype: ext4`; mounted `ext4 (rw,relatime,errors=remount-ro)`; online 1 → 2 GiB in
+      80 s, writer uninterrupted; offline 2 → 3 GiB with the pod scaled to 0 (disk detached): PVC waited in
+      `FileSystemResizePending`, grown at staging when the pod started (18 s incl. start); a second pod on the node with
+      `readOnly: true` mounted `ro` and got "Read-only file system" on write; 3 → 4 GiB with the ro and rw pods both mounted
+      grew through the rw mount (77 s), both see 3.9 GiB
 - [ ] `stats/summary` volume stats; `NodeGetVolumeHealth`; Prometheus scrape of every series
 - [ ] Self-check failure (wrong `--kubelet-dir`); orphan event end to end; storage-ID change via `storage regenerate-id`
 - [ ] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
