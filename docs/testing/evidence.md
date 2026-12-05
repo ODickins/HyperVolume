@@ -128,6 +128,12 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
   between NodeUnpublish and NodeUnstage leaves the staging mount behind for good (the new kubelet doesn't reconstruct a
   volume whose pod directory is gone), while after a **reboot** kubelet does reconstruct and unstage an evicted pod's
   volume (2026-12-05)
+- Windows Installer does not order two custom actions scheduled `After="CostFinalize"` the way they are written: a
+  `SetProperty` copying a directory property ran before the `SetDirectory` that sets it, so it copied MSI's own
+  resolution (`TARGETDIR\<Name>` = `C:\HyperVolume\`) (2026-12-05)
+- With the agent pointed at a different root (new empty `cluster.json`, new `_default` key), the CSI drivers fail with
+  `InvalidKey` and `/readyz` 503, create nothing, and recover by themselves within a minute once the agent is pointed
+  back (they re-read the key file and retry) (2026-12-05)
 - mkfs.ext4 of a 60 TiB dynamic VHDX with the pinned options takes ~35 s in a guest (4 TiB: < 1 s) (2026-12-05)
 - A pod with `spec.nodeName` set bypasses the scheduler, so a WaitForFirstConsumer PVC is never given a selected node
   and stays Pending; pin test pods with a `kubernetes.io/hostname` nodeSelector instead (2026-12-05)

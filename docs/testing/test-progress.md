@@ -55,9 +55,11 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       18:38:31) with writers on w1 (xfs) and w2 (ext4): writers never paused (counter files gapless); `/readyz` 503 on all
       three nodes 7–40 s after the stop (connect `ETIMEDOUT`, or "Lost the connection to the agent twice"); every driver
       "Connected to the agent … again" and ready 15–26 s after the start; both leases live again, same owner,
-      generation 1, renewed at the agent's first cycles. Follow-up (done on `rc4-followups`, real-host check pending):
-      the agent logged nothing when it renewed a lease that had expired (here lapsed ~60 s); it now logs an Information
-      line with how long it had lapsed
+      generation 1, renewed at the agent's first cycles. Follow-up done on `rc4-followups`: the agent logged nothing
+      when it renewed a lease that had expired (here lapsed ~60 s). Re-run on that build (stop 19:40:20, start
+      19:42:51): "Renewed the lease on volume kubeadm/pvc-77bbbb08-… for VM kadm-w1 (…), which had lapsed for 46 s
+      (expired at 19:42:05, last renewed at 19:40:05 by host VDGL-CZC40479MP): no agent renewed it in time …" at the
+      first cycle; writer gapless
 - [x] *kubeadm* **Powered off, three nodes** (`Stop-VM -TurnOff kadm-w2` 18:40:35, `Start-VM` 18:43:35): the agent removed both disks "because the VM is
       off" and released both leases at 18:40:42 (7 s, the next reconciler cycle; a check at +5 s still saw them); failover writer
       (Deployment, preferred w2) replaced on w1, Running 18:41:57 and continued from line 21 (old pod's last synced line
@@ -229,13 +231,15 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       and the pool key intact, no errors, no rollback. On the cluster: the writer wrote every second through it (no gap
       over 3 s), no driver restart, no readiness drop logged (the 6 s gap fell between handshakes). rc MSIs share
       ProductVersion 0.1.0, so rc → rc isn't an upgrade: uninstall first, as documented
-- [ ] **Silent fresh install without `VHDROOT`** uses `C:\ClusterStorage\Volume1\HyperVolume`. FAILED on a `rc4-followups`
+- [x] **Silent fresh install without `VHDROOT`** uses `C:\ClusterStorage\Volume1\HyperVolume`. FAILED on a `rc4-followups`
       build (2026-12-05): after an uninstall, `msiexec /i … /qn` (no `VHDROOT`) wrote `"VhdRoot": "C:\\HyperVolume"`; the
       install log shows `SetVHDROOT` (copying `VHDROOTDIR`, still MSI's `TARGETDIR\HyperVolume`) running before
       `SetVhdRootDirDefault`, which was then skipped. The agent started on a new empty root (fresh `cluster.json`, new
       `_default` key), so the kubeadm VMs fell into the default pool and their key was refused (`InvalidKey`, `/readyz`
       503). Nothing on the real root was touched; `configure --vhd-root` + restart recovered it. Fixed in `Package.wxs`
-      (`VHDROOT`'s default spelled out); re-test pending
+      (`VHDROOT`'s default spelled out). **Re-test PASS** (0.1.0-rc4.2 build, bbca5a5): uninstall, then `msiexec /i … /qn`
+      without `VHDROOT`: log `VHDROOT = C:\ClusterStorage\Volume1\HyperVolume`, `configure … --vhd-root
+      "C:\ClusterStorage\Volume1\HyperVolume"`, agent.json the same, service Running
 - [x] **Plan 02 colour per console** — PASS on rc.3 (2026-12-05, owner): `pool list` and a `volume show` error readable in
       Windows Terminal (dark and light), classic conhost, the blue Windows PowerShell 5.1 console and `Enter-PSSession`;
       the PowerShell ISE console pane gets plain white text (no VT, so colour is off; no raw escape codes)
