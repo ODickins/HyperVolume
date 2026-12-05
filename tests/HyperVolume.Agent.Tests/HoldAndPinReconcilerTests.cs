@@ -159,6 +159,42 @@ public sealed class HoldAndPinReconcilerTests : IDisposable
     }
 
     [Fact]
+    public async Task RunningVm_LeaseLapsedWhileTheAgentWasStopped_RenewedAndTheLapseLogged()
+    {
+        var volume = NewVolume();
+        _hyperV.AddVm("node-1", VmState.Running, DiskFor(volume));
+        await Cycle();
+        var before = await LeaseOf(volume);
+
+        // The agent is stopped for 150 s, longer than the 120 s TTL; a new agent starts and runs its first cycle.
+        _time.Advance(TimeSpan.FromSeconds(150));
+        Reconciler = NewReconciler(_hyperV);
+        await Cycle();
+
+        var lease = await LeaseOf(volume);
+        Assert.Equal(before.Generation, lease.Generation);
+        Assert.Equal(_time.GetUtcNow() + _leaseOptions.Ttl, lease.ExpiresUtc);
+        var line = Assert.Single(Logged(LogLevel.Information), e => Says(e, "which had lapsed for"));
+        Assert.True(Says(line, "lapsed for 30 s"), line.Message);
+        Assert.True(Says(line, "by host hv01"), line.Message);
+    }
+
+    [Fact]
+    public async Task RunningVm_OrdinaryRenewal_NotLoggedAtInformation()
+    {
+        var volume = NewVolume();
+        _hyperV.AddVm("node-1", VmState.Running, DiskFor(volume));
+        await Cycle();
+
+        _time.Advance(TimeSpan.FromSeconds(35));
+        await Cycle();
+
+        Assert.Equal(_time.GetUtcNow(), (await LeaseOf(volume)).RenewedUtc);
+        Assert.DoesNotContain(Logged(LogLevel.Information), e => Says(e, "lapsed"));
+        Assert.Contains(Logged(LogLevel.Debug), e => Says(e, "Renewed the lease on volume"));
+    }
+
+    [Fact]
     public async Task SavedThenTurnedOff_DetachesAndReleases()
     {
         var volume = NewVolume();

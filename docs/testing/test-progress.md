@@ -55,8 +55,9 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       18:38:31) with writers on w1 (xfs) and w2 (ext4): writers never paused (counter files gapless); `/readyz` 503 on all
       three nodes 7–40 s after the stop (connect `ETIMEDOUT`, or "Lost the connection to the agent twice"); every driver
       "Connected to the agent … again" and ready 15–26 s after the start; both leases live again, same owner,
-      generation 1, renewed at the agent's first cycles. Follow-up: the agent logs nothing when it renews a lease that
-      had expired (here lapsed ~60 s); add an Information line with how long it had lapsed
+      generation 1, renewed at the agent's first cycles. Follow-up (done on `rc4-followups`, real-host check pending):
+      the agent logged nothing when it renewed a lease that had expired (here lapsed ~60 s); it now logs an Information
+      line with how long it had lapsed
 - [x] *kubeadm* **Powered off, three nodes** (`Stop-VM -TurnOff kadm-w2` 18:40:35, `Start-VM` 18:43:35): the agent removed both disks "because the VM is
       off" and released both leases at 18:40:42 (7 s, the next reconciler cycle; a check at +5 s still saw them); failover writer
       (Deployment, preferred w2) replaced on w1, Running 18:41:57 and continued from line 21 (old pod's last synced line
