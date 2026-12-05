@@ -229,7 +229,10 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       line a second with no gap over 3 s; `hyperVUnavailable` `AgentWarning` events on both nodes; "Hyper-V answers
       again" 21:31:27. Follow-up: both `AgentWarning` events repeat their advice (the agent's message plus the driver's
       own sentence saying the same)
-- [ ] One slow or unreadable VHDX: the cycle still pins a newly Saved VM; no Hyper-V alarm
+- [x] **One unreadable VHDX** — PASS on rc.3 (2026-12-05): a 4 MB random file `_default\pvc-corrupt-test.vhdx` → one Warning
+      (06:37:50) with Hyper-V's own text ("job ended in state 10, error 32768 … The file or directory is corrupted and
+      unreadable"), not repeated; no Hyper-V alarm; the cycle kept working: `Save-VM` 06:38:11 → pinned 06:38:20, resumed
+      → normal TTL 06:38:30. (A slow VHDX wasn't produced)
 - [x] **Request while VMMS is stuck** — PASS on rc.2: a new PVC's CreateVolume answered `Unavailable` (retried 9 times),
       nothing hung; created and mounted on its own 48 s after recovery. Follow-up: after an agent restart during the
       outage the message says "the agent's inventory doesn't include this VM yet" — should say Hyper-V isn't answering;
