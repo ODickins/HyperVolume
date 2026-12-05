@@ -66,7 +66,13 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       (21:56:09) staged with "already attached: True" at the same LUN 2, published, and the pod (restart 3, 21:56:11)
       read the marker. Also: after the hung-guest power-off, `Start-VM` brought `setup2` Ready in < 1 min and
       `rc1-test` was restaged (re-attached) by itself
-- [ ] VM Off with a StatefulSet pod; host failure (failover cluster); transient CSV error; Gen1 / no SCSI
+- [x] **VM Off with a StatefulSet pod** — PASS on rc.3 (2026-12-05): `sts-writer-0` (StatefulSet, volumeClaimTemplate) on
+      `setup2`; `Stop-VM -TurnOff` 06:54:04 → the agent removed the disk and released the lease 06:54:10; the node went
+      NotReady and the pod stayed `Terminating` with no replacement (a StatefulSet never replaces a pod on an unreachable
+      node by itself); `kubectl taint node setup2 node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` 06:56:03 →
+      the pod was force-deleted, recreated on `setup`, attached and Running ~20 s later, continued from line 27 (the old
+      pod's last synced line). The taint matters only for deleting the pod (no VolumeAttachments to clean up)
+- [ ] Host failure (failover cluster); transient CSV error; Gen1 / no SCSI
       controller; DaemonSet rollout during mkfs; agent stopped for 2 minutes (M2 §5)
 - [x] **Device removed under a staged volume** — PASS on rc.3 (2026-12-05): `Remove-VMHardDiskDrive` of `pin-writer`'s disk
       from New Virtual Machine at 06:21:27; the guest logged the device gone ("Synchronize Cache failed: DID_NO_CONNECT")
