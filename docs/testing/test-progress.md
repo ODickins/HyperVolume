@@ -391,7 +391,16 @@ Found:
       for a pool without a quota, as documented)
 - [ ] `NodeGetVolumeHealth` end to end: needs kubelet's alpha `CSIVolumeHealth` feature gate (off on k3s; see the device
       removal test)
-- [ ] Self-check failure (wrong `--kubelet-dir`); orphan event end to end; storage-ID change via `storage regenerate-id`
+- [x] **Wrong `kubeletDir`** — on rc.3 (2026-12-05): `helm upgrade --set kubeletDir=/var/lib`: the driver's self-check never
+      ran, because kubelet refused the pod first ("hostPath type check failed, /var/lib/plugins_registry is not a
+      directory"); the DaemonSet's rolling update stopped after that first node, so `setup2` kept the good driver;
+      `helm rollback` restored both. The self-check stays a second line of defence (a wrong path that exists)
+- [x] **Orphan event end to end** — PASS on rc.3 (2026-12-05): the free `stuck-test` volume attached to New Virtual Machine by
+      hand (`Add-VMHardDiskDrive`) → the agent acquired a lease for the running VM within 3 s ("the volume had no
+      lease"); the driver on `setup` raised `OrphanedVolume` ("attached to this node (SCSI 0:4) but nothing uses it: not
+      mounted, not locked, not in the Node's volumesInUse …"), `hypervolume_csi_orphan_volumes 1`; drive removed → lease
+      released within 30 s, gauge back to 0 on the next check (every 5 minutes)
+- [ ] Storage-ID change via `storage regenerate-id` (disruptive: do last)
 - [ ] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
       storage e2e suite on kubeadm and k3s
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
