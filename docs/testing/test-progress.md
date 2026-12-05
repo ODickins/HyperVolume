@@ -538,7 +538,10 @@ Found:
       detached the volume it had never staged, and the PVC deleted (the agent refuses a delete while attached).
       (Deleting a RWO pod directly lets its replacement on the same node mount the volume while the old pod is still
       terminating: both wrote the counter file for ~5 s. Kubernetes RWO semantics, not a driver fault)
-- [ ] Skew the other way: new driver (rc.4 chart) against an older agent (rc.3 MSI)
+- [x] *kubeadm* **new driver, old agent** (2026-12-05): rc.3 MSI installed (with `VHDROOT=` explicit: rc.3 has the
+      silent-install default bug), rc.4 chart: drivers reconnected after the MSI swap (`ETIMEDOUT` while the agent was
+      being reinstalled, then ready on all nodes); a new ext4 volume created, staged, grown online 1 → 2 GiB and deleted
+      (one `volumeInUse` while the lease was being released, deleted on the provisioner's retry)
 - [ ] MSI signing (SignPath) once approved
 
 ## 10. Clean-up after testing
