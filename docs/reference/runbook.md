@@ -239,6 +239,10 @@ named in the log (`kubectl -n "$NS" get pod -o wide` maps the pod to the node):
 
 If the volume **is** in use after all (the check's view was stale), stop: kubelet will unstage it normally.
 
+Simpler, when the claim still exists: start a pod on **that** node that mounts the claim (any image, `sleep`), wait for
+it to be Running, then delete it. kubelet stages it again (the driver finds it already attached and formatted) and
+unstages and detaches it normally when the pod goes. Verified on kubeadm (2026-12-05).
+
 ## 4. Key rotation
 Normal rotation (old key accepted for 60 minutes):
 

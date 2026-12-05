@@ -124,6 +124,11 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
 - k3s kubelet root is `/var/lib/kubelet` (no `--root-dir` change needed)
 - kubeadm (v1.37.3) kubelet root is `/var/lib/kubelet` too; the chart's defaults work unchanged, and the node DaemonSet
   runs on the control-plane node as well (2026-12-05)
+- kubeadm node lifecycle on this cluster: a powered-off node goes NotReady ~55 s after power-off; a kubelet restart
+  between NodeUnpublish and NodeUnstage leaves the staging mount behind for good (the new kubelet doesn't reconstruct a
+  volume whose pod directory is gone), while after a **reboot** kubelet does reconstruct and unstage an evicted pod's
+  volume (2026-12-05)
+- mkfs.ext4 of a 60 TiB dynamic VHDX with the pinned options takes ~35 s in a guest (4 TiB: < 1 s) (2026-12-05)
 - A pod with `spec.nodeName` set bypasses the scheduler, so a WaitForFirstConsumer PVC is never given a selected node
   and stays Pending; pin test pods with a `kubernetes.io/hostname` nodeSelector instead (2026-12-05)
 

@@ -35,7 +35,33 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       controller); storage label on every node; VMs assigned to pool `kubeadm` by pattern and its key accepted. Smoke
       test: xfs and ext4 PVCs bound and mounted (w1, w2), grown online 1 → 2 GiB (filesystems grew), the xfs pod moved
       w1 → w2 with its data, namespace deleted and both PVs removed
-- [ ] M1 fault tests on kubeadm
+- [ ] M1 fault tests on kubeadm (2026-12-05, rc.4; ticked items below are marked *kubeadm*)
+- [x] *kubeadm* kubelet restarted mid-stage (`systemctl restart kubelet` on kadm-w1 0.5 s after "attached at … LUN 3"):
+      pod Running, one staging and one pod mount, writer continuing
+- [x] *kubeadm* kubelet restarted mid-unstage (the same restart landed between NodeUnpublish and NodeUnstage of another
+      pod's volume): the new kubelet never unstaged it (kubelet loses a staged volume whose pod directory is gone; known,
+      runbook §3). The orphan check reported it 1 min after the driver's start ("attached to this VM (SCSI 0:2) but
+      nothing uses it"). Recovery without the host: a pod using the same claim on that node restaged it (data intact,
+      "already attached") and kubelet unstaged it normally when that pod was deleted; the PVC then deleted cleanly
+- [x] *kubeadm* **DaemonSet rollout during mkfs**: the w2 node pod deleted 0.2 s after "device /dev/sdc is blank; making
+      ext4" (60 TiB ext4, ~35 s of mkfs): the old pod kept NodeStage open through mkfs (still running 1 s and 20 s after
+      SIGTERM), returned success at 18:23:39 and exited; the new pod published; one staging and one pod mount, clean ext4.
+      (A `rollout restart` 0.25 s after "making ext4" of a 4 TiB volume missed: mkfs finished before w2's pod was replaced)
+- [x] *kubeadm* Guest reboot with the pod evicted (`systemctl reboot` in kadm-w1; the test pod tolerated NotReady for
+      30 s only, so it was deleted): after boot kubelet reconstructed the volume, NodeUnpublish + NodeUnstage succeeded
+      and the disk was detached; the PVC deleted cleanly
+- [x] *kubeadm* **Agent stopped for 2½ minutes** (longer than the 120 s lease TTL; `Stop-Service` 18:36:01, `Start-Service`
+      18:38:31) with writers on w1 (xfs) and w2 (ext4): writers never paused (counter files gapless); `/readyz` 503 on all
+      three nodes 7–40 s after the stop (connect `ETIMEDOUT`, or "Lost the connection to the agent twice"); every driver
+      "Connected to the agent … again" and ready 15–26 s after the start; both leases live again, same owner,
+      generation 1, renewed at the agent's first cycles. Follow-up: the agent logs nothing when it renews a lease that
+      had expired (here lapsed ~60 s); add an Information line with how long it had lapsed
+- [x] *kubeadm* **Powered off, three nodes** (`Stop-VM -TurnOff kadm-w2` 18:40:35, `Start-VM` 18:43:35): the agent removed both disks "because the VM is
+      off" and released both leases at 18:40:42 (7 s, the next reconciler cycle; a check at +5 s still saw them); failover writer
+      (Deployment, preferred w2) replaced on w1, Running 18:41:57 and continued from line 21 (old pod's last synced line
+      20; no gaps or repeats), 82 s off → Running (node NotReady ~55 s + 30 s toleration); the w2-pinned writer stayed
+      Pending, then restaged on w2 after `Start-VM` with a gapless counter; the old pods' Terminating copies went once
+      w2 was back
 - [ ] Live migration of a node VM between two hosts on the same CSV (needs a second host)
 
 ## 2. Faults (M1 §5, M2 §5)
@@ -89,7 +115,7 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       the pod was force-deleted, recreated on `setup`, attached and Running ~20 s later, continued from line 27 (the old
       pod's last synced line). The taint matters only for deleting the pod (no VolumeAttachments to clean up)
 - [ ] Host failure (failover cluster); transient CSV error; Gen1 / no SCSI
-      controller; DaemonSet rollout during mkfs; agent stopped for 2 minutes (M2 §5)
+      controller (M2 §5; DaemonSet rollout during mkfs and agent stopped for 2 minutes: done on kubeadm, §1)
 - [x] **Device removed under a staged volume** — PASS on rc.3 (2026-12-05): `Remove-VMHardDiskDrive` of `pin-writer`'s disk
       from New Virtual Machine at 06:21:27; the guest logged the device gone ("Synchronize Cache failed: DID_NO_CONNECT")
       and the writer got `Input/output error`; the agent released the lease at 06:21:30 ("owner VM … is on this host but
