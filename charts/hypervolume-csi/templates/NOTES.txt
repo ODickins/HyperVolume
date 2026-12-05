@@ -45,7 +45,7 @@ until it does (step 1 below).
        # every node lists csi.hypervolume.io, NODEID = its Hyper-V VM ID, KEYS = csi.hypervolume.io/storage
      kubectl get nodes -L csi.hypervolume.io/storage
      kubectl get --raw "/api/v1/namespaces/{{ .Release.Namespace }}/pods/<node pod>:{{ .Values.driver.httpPort }}/proxy/readyz"
-       # "ok", or one reason per line (agent, self-check, storage ID)
+       # "ok", or one reason per line (agent, self-check, storage ID, SCSI slots)
      kubectl -n {{ .Release.Namespace }} logs ds/hypervolume-csi-node -c hypervolume-csi | head -20
 
    A node pod at 3/4 Ready means its driver isn't ready: read /readyz above. Troubleshooting: docs/reference/runbook.md §1.

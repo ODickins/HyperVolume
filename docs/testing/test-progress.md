@@ -9,6 +9,11 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
 `setup` (control plane, VM "New Virtual Machine", ID `94daa7f0-…`) and `setup2` (agent, VM "Test VM 2", ID
 `08b131d8-…`). Driver: release `0.1.0-rc.1` image or a `:dev` build of `csi-implementation` as noted.
 
+**kubeadm environment** (from 2026-12-05, items marked *kubeadm*): the same host, agent `0.1.0-rc.4`; kubeadm v1.37.3,
+containerd 2.2.2 (systemd cgroups), Calico v3.33.1 (pod CIDR 10.244.0.0/16) on Ubuntu 26.04.1 (kernel 7.0) in three
+node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller each; HyperVolume pool `kubeadm`
+(pattern `kadm-*`, its own key); chart `0.1.0-rc.4` installed with Helm v4.3.2 and the chart defaults.
+
 ## 1. Install, registration and basic lifecycle (M1)
 - [x] Agent installed by MSI; storage ID assigned; `_keys` created SYSTEM + Administrators only; `auth list` "ACL ok;
       key folder ACL ok" (2026-12-03)
@@ -25,7 +30,49 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
 - [x] Alpine (musl) image, then Native AOT image (15.3 MB) on both nodes: self-check, agent ready, `/readyz`; existing
       volumes restaged by the new driver
 - [x] In-house Kubernetes client: Node events (e.g. `OrphanedVolume`) posted with the correct Node UID
-- [ ] Helm on **kubeadm** (and the M1 fault tests once on kubeadm)
+- [x] Helm on **kubeadm** (2026-12-05, rc.4): `helm install` with the chart defaults; startup self-check passed on
+      `/var/lib/kubelet`; all three node pods 4/4, `/readyz` ok; CSINode node ID = VM ID, allocatable 61 (one
+      controller); storage label on every node; VMs assigned to pool `kubeadm` by pattern and its key accepted. Smoke
+      test: xfs and ext4 PVCs bound and mounted (w1, w2), grown online 1 → 2 GiB (filesystems grew), the xfs pod moved
+      w1 → w2 with its data, namespace deleted and both PVs removed
+- [x] M1 fault tests on kubeadm (2026-12-05, rc.4; the items below marked *kubeadm*; the checkpoint gate, hung guest and
+      force-deleted pod/node are agent-side and stay covered by the k3s runs in §2)
+- [x] *kubeadm* kubelet restarted mid-stage (`systemctl restart kubelet` on kadm-w1 0.5 s after "attached at … LUN 3"):
+      pod Running, one staging and one pod mount, writer continuing
+- [x] *kubeadm* kubelet restarted mid-unstage (the same restart landed between NodeUnpublish and NodeUnstage of another
+      pod's volume): the new kubelet never unstaged it (kubelet loses a staged volume whose pod directory is gone; known,
+      runbook §3). The orphan check reported it 1 min after the driver's start ("attached to this VM (SCSI 0:2) but
+      nothing uses it"). Recovery without the host: a pod using the same claim on that node restaged it (data intact,
+      "already attached") and kubelet unstaged it normally when that pod was deleted; the PVC then deleted cleanly
+- [x] *kubeadm* **DaemonSet rollout during mkfs**: the w2 node pod deleted 0.2 s after "device /dev/sdc is blank; making
+      ext4" (60 TiB ext4, ~35 s of mkfs): the old pod kept NodeStage open through mkfs (still running 1 s and 20 s after
+      SIGTERM), returned success at 18:23:39 and exited; the new pod published; one staging and one pod mount, clean ext4.
+      (A `rollout restart` 0.25 s after "making ext4" of a 4 TiB volume missed: mkfs finished before w2's pod was replaced)
+- [x] *kubeadm* Guest reboot with the pod evicted (`systemctl reboot` in kadm-w1; the test pod tolerated NotReady for
+      30 s only, so it was deleted): after boot kubelet reconstructed the volume, NodeUnpublish + NodeUnstage succeeded
+      and the disk was detached; the PVC deleted cleanly
+- [x] *kubeadm* **Agent stopped for 2½ minutes** (longer than the 120 s lease TTL; `Stop-Service` 18:36:01, `Start-Service`
+      18:38:31) with writers on w1 (xfs) and w2 (ext4): writers never paused (counter files gapless); `/readyz` 503 on all
+      three nodes 7–40 s after the stop (connect `ETIMEDOUT`, or "Lost the connection to the agent twice"); every driver
+      "Connected to the agent … again" and ready 15–26 s after the start; both leases live again, same owner,
+      generation 1, renewed at the agent's first cycles. Follow-up done on `rc4-followups`: the agent logged nothing
+      when it renewed a lease that had expired (here lapsed ~60 s). Re-run on that build (stop 19:40:20, start
+      19:42:51): "Renewed the lease on volume kubeadm/pvc-77bbbb08-… for VM kadm-w1 (…), which had lapsed for 46 s
+      (expired at 19:42:05, last renewed at 19:40:05 by host VDGL-CZC40479MP): no agent renewed it in time …" at the
+      first cycle; writer gapless
+- [x] *kubeadm* **Powered off, three nodes** (`Stop-VM -TurnOff kadm-w2` 18:40:35, `Start-VM` 18:43:35): the agent removed both disks "because the VM is
+      off" and released both leases at 18:40:42 (7 s, the next reconciler cycle; a check at +5 s still saw them); failover writer
+      (Deployment, preferred w2) replaced on w1, Running 18:41:57 and continued from line 21 (old pod's last synced line
+      20; no gaps or repeats), 82 s off → Running (node NotReady ~55 s + 30 s toleration); the w2-pinned writer stayed
+      Pending, then restaged on w2 after `Start-VM` with a gapless counter; the old pods' Terminating copies went once
+      w2 was back
+- [x] *kubeadm* **Partitioned but still writing** (`Disconnect-VMNetworkAdapter kadm-w2` 19:16:08, reconnected 19:20:09;
+      failover Deployment writer): NotReady 19:16:55, evicted 30 s later; the replacement on kadm-w1 refused
+      `FailedPrecondition … volumeInUse … kadm-w2` on every retry for the whole partition; `volume show` at +2.5 min: lease
+      live, renewed seconds before, attached only to kadm-w2 (Running); the old writer kept writing until reconnect
+      (line 282 at 19:20:09); after reconnect kubelet on w2 stopped it (~19:20:44), and the replacement was Running on w1
+      19:21:34 (kubelet back-off) continuing from line 315; counter file: two writers only (1, 315), no gaps, repeats or
+      interleaving
 - [ ] Live migration of a node VM between two hosts on the same CSV (needs a second host)
 
 ## 2. Faults (M1 §5, M2 §5)
@@ -78,8 +125,21 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       node by itself); `kubectl taint node setup2 node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` 06:56:03 →
       the pod was force-deleted, recreated on `setup`, attached and Running ~20 s later, continued from line 27 (the old
       pod's last synced line). The taint matters only for deleting the pod (no VolumeAttachments to clean up)
-- [ ] Host failure (failover cluster); transient CSV error; Gen1 / no SCSI
-      controller; DaemonSet rollout during mkfs; agent stopped for 2 minutes (M2 §5)
+- [ ] Host failure (failover cluster); transient CSV error (M2 §5; DaemonSet rollout during mkfs, agent stopped for 2
+      minutes and Gen1 / no SCSI controller: done on kubeadm)
+- [x] *kubeadm* **Gen1 VM, with and without a SCSI controller** (2026-12-05, `kadm-w3-g1`, OS disk on IDE): with Hyper-V
+      Manager's default SCSI controller it registered with allocatable **63** (all 64 locations free, headroom 1; Gen2
+      nodes show 61). Controller removed (VM off, `Remove-VMScsiController`): the driver refused NodeGetInfo ("no free
+      SCSI slots on this VM (0 usable, headroom 1); add a SCSI controller", `Unavailable`), kubelet's plugin registration
+      failed so the registrar container restarted in a loop (pod 2/4) and CSINode listed no driver; `NoFreeScsiSlots`
+      Node event ("0 SCSI controller(s) … Add a SCSI controller to the VM"); a pod pinned there with a new PVC stayed
+      Pending and nothing was provisioned (no PV, no VHDX). Controller added back (VM off): the driver registered (63)
+      and the waiting pod provisioned, attached at **LUN 0**, formatted and started by itself. The agent never added a
+      controller. That node pod's `/readyz` said `ok` throughout (agent reachable; only registration failed): fixed on
+      `rc4-followups`, `/readyz` now fails with `node registration: NodeGetInfo refuses it: …`. **Verified** with a local
+      `:readyz-dev` image (7bff829, imported into each node's containerd): controller removed → `/readyz` 503 "node
+      registration: NodeGetInfo refuses it: no free SCSI slots on this VM (0 usable, headroom 1); add a SCSI
+      controller" and the driver container not Ready; controller added back → 4/4 Ready, `/readyz` ok, allocatable 63
 - [x] **Device removed under a staged volume** — PASS on rc.3 (2026-12-05): `Remove-VMHardDiskDrive` of `pin-writer`'s disk
       from New Virtual Machine at 06:21:27; the guest logged the device gone ("Synchronize Cache failed: DID_NO_CONNECT")
       and the writer got `Input/output error`; the agent released the lease at 06:21:30 ("owner VM … is on this host but
@@ -184,6 +244,15 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       and the pool key intact, no errors, no rollback. On the cluster: the writer wrote every second through it (no gap
       over 3 s), no driver restart, no readiness drop logged (the 6 s gap fell between handshakes). rc MSIs share
       ProductVersion 0.1.0, so rc → rc isn't an upgrade: uninstall first, as documented
+- [x] **Silent fresh install without `VHDROOT`** uses `C:\ClusterStorage\Volume1\HyperVolume`. FAILED on a `rc4-followups`
+      build (2026-12-05): after an uninstall, `msiexec /i … /qn` (no `VHDROOT`) wrote `"VhdRoot": "C:\\HyperVolume"`; the
+      install log shows `SetVHDROOT` (copying `VHDROOTDIR`, still MSI's `TARGETDIR\HyperVolume`) running before
+      `SetVhdRootDirDefault`, which was then skipped. The agent started on a new empty root (fresh `cluster.json`, new
+      `_default` key), so the kubeadm VMs fell into the default pool and their key was refused (`InvalidKey`, `/readyz`
+      503). Nothing on the real root was touched; `configure --vhd-root` + restart recovered it. Fixed in `Package.wxs`
+      (`VHDROOT`'s default spelled out). **Re-test PASS** (0.1.0-rc4.2 build, bbca5a5): uninstall, then `msiexec /i … /qn`
+      without `VHDROOT`: log `VHDROOT = C:\ClusterStorage\Volume1\HyperVolume`, `configure … --vhd-root
+      "C:\ClusterStorage\Volume1\HyperVolume"`, agent.json the same, service Running
 - [x] **Plan 02 colour per console** — PASS on rc.3 (2026-12-05, owner): `pool list` and a `volume show` error readable in
       Windows Terminal (dark and light), classic conhost, the blue Windows PowerShell 5.1 console and `Enter-PSSession`;
       the PowerShell ISE console pane gets plain white text (no VT, so colour is off; no raw escape codes)
@@ -360,7 +429,12 @@ Kubernetes events:
       "already attached: True" at the same LUN 3, one disk only, identity confirmed, blank → xfs, staged and published;
       the pod read its file. Not hit: a kill during mkfs (mkfs of 2 GiB takes ~30 ms). Still to repeat on the cluster
       (§8b) with a connection drop rather than a killed driver
-- [ ] **Lost attach response** (code walkthrough, then a fault test): the agent attaches the disk but the reply never
+- [x] **Lost attach response** — PASS on kubeadm (2026-12-05, rc4-followups build): a volume holding a counter file
+      (unstaged and detached), its pod scaled up; `udevadm monitor` on kadm-w1 SIGKILLed the driver the moment `sdb`
+      appeared (19:49:19.8, 0.5 s after the scale-up). The killed driver never logged the attach reply; the restarted
+      driver's NodeStage (19:49:35) got "already attached: True" at the same LUN 2, confirmed the disk identity and
+      mounted the existing xfs (no "blank; making"), counter file continued with no gaps. Original item:
+      (code walkthrough, then a fault test): the agent attaches the disk but the reply never
       reaches the CSI (connection drop / driver killed after the attach, before the reply). The retry must be safe:
       today attach decides "attached to the caller" first from a fresh listing and answers `alreadyAttached: true`
       with the same placement (V3-001); NodeStage then finds the device and doesn't format a disk that has data.
@@ -460,9 +534,27 @@ Found:
       the old canary PVC deleted through the normal path. Cosmetic: the regenerate-id audit line quotes the new ID but
       not the old
 - [ ] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
-      storage e2e suite on kubeadm and k3s
+      storage e2e suite on kubeadm and k3s. **kubeadm done (2026-12-05, rc.4, e2e.test v1.37.3):** xfs default set 29/30
+      (the one failure is `Dynamic PV (immediate binding)` topology: by design, Immediate binding is never provisioned,
+      `--node-deployment-immediate-binding=false`); ext4 incl. `[Slow]`, immediate binding skipped: 51/51; xfs `[Serial]`:
+      volume limits and "any volume data source" passed (the two scale tests skip: no performance options, no block).
+      Driver config: `docs/testing/e2e-testdriver-xfs.yaml` / `-ext4.yaml`. k3s still to do
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
+- [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):
+      **old driver, new agent**: `helm upgrade` rc.4 → rc.3 chart: all node pods on the rc.3 image and `/readyz` ok; a new
+      volume created, staged, grown online 1 → 2 GiB and deleted cleanly (side effect: rc.3's chart has ext4 off by
+      default, so the downgrade removed `hypervolume-ext4`). **rc → rc upgrade with a volume mounted**: rc.3 → rc.4,
+      `hypervolume-ext4` back, every driver ready, writer unaffected. **Uninstall/reinstall with a volume mounted**:
+      `helm uninstall` removed the pods and StorageClasses, kept the CSIDriver and the Secret; the writer kept writing
+      with no driver at all; `helm install` → ready, both classes back; the reinstalled driver unpublished, unstaged and
+      detached the volume it had never staged, and the PVC deleted (the agent refuses a delete while attached).
+      (Deleting a RWO pod directly lets its replacement on the same node mount the volume while the old pod is still
+      terminating: both wrote the counter file for ~5 s. Kubernetes RWO semantics, not a driver fault)
+- [x] *kubeadm* **new driver, old agent** (2026-12-05): rc.3 MSI installed (with `VHDROOT=` explicit: rc.3 has the
+      silent-install default bug), rc.4 chart: drivers reconnected after the MSI swap (`ETIMEDOUT` while the agent was
+      being reinstalled, then ready on all nodes); a new ext4 volume created, staged, grown online 1 → 2 GiB and deleted
+      (one `volumeInUse` while the lease was being released, deleted on the provisioner's retry)
 - [ ] MSI signing (SignPath) once approved
 
 ## 10. Clean-up after testing

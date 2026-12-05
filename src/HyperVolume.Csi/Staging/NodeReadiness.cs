@@ -9,10 +9,16 @@ namespace HyperVolume.Csi.Staging;
 
 /// <summary>
 /// Node mode's <c>/readyz</c> (design §12): ready = the readiness loop's last handshake succeeded (inventory ready, a
-/// storage ID), the startup self-check passed, and the node's storage ID hasn't changed since the driver started. Probe
-/// (liveness) stays process-only.
+/// storage ID), the startup self-check passed, the node's storage ID hasn't changed since the driver started, and
+/// NodeGetInfo wouldn't refuse registration (<see cref="Rules.NodeInfoRules.MaxVolumesPerNode"/>: no free SCSI slots and
+/// nothing attached). Probe (liveness) stays process-only.
 /// </summary>
-public sealed class NodeReadiness(AgentHandshakeCache handshakes, SelfCheckState selfCheck) : IReadinessCheck
+/// <remarks>
+/// The registration check was added after a real host (2026-12-05): a Gen1 node VM with no SCSI controller had
+/// NodeGetInfo refused and its registrar restarting, while <c>/readyz</c> still answered ok because the agent was fine.
+/// </remarks>
+public sealed class NodeReadiness(AgentHandshakeCache handshakes, SelfCheckState selfCheck, int maxVolumesHeadroom = Rules.NodeInfoRules.DefaultHeadroom)
+    : IReadinessCheck
 {
     public ReadinessReport Check()
     {
@@ -31,6 +37,13 @@ public sealed class NodeReadiness(AgentHandshakeCache handshakes, SelfCheckState
             case SelfCheckFailed failed:
                 reasons.AddRange(failed.Problems.Select(p => $"self-check: {p}"));
                 break;
+        }
+
+        if (readiness.IsReady
+            && handshakes.Current is { MaxManagedVolumes: { } max } current
+            && Rules.NodeInfoRules.MaxVolumesPerNode(max, current.ManagedAttachedCount ?? 0, maxVolumesHeadroom).Value is Rules.RegistrationRefused refused)
+        {
+            reasons.Add($"node registration: NodeGetInfo refuses it: {refused.Status.Message}");
         }
 
         if (handshakes.StorageIdChange is { } change)

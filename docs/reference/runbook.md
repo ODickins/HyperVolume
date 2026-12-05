@@ -166,7 +166,7 @@ The driver log (JSON lines) should show, in order: `starting in Node mode`, `Sta
 | provisioner container restarting, log `Failed to get node info` | agent not ready within 60 s of start (e.g. a brand-new VM the agent hasn't inventoried yet) | wait; it settles once the agent's inventory includes the VM |
 | `checkpointsEnabled` / `hasCheckpoints` warnings (and a `CheckpointWarning` Node event) | node VM can take checkpoints | `Set-VM -CheckpointType Disabled`; remove existing checkpoints (README "Backups and checkpoints") |
 | `vmAutomaticStopSaves` warning (and an `AgentWarning` Node event) | the node VM's automatic stop action is Save | `Set-VM -AutomaticStopAction ShutDown` (§12) |
-| node pod 3/4 Ready: the driver container isn't Ready | `/readyz` failing: agent not ready, self-check failed, or storage ID changed | read the reasons (`readyz` above, or the driver log); §8 |
+| node pod 3/4 Ready: the driver container isn't Ready | `/readyz` failing: agent not ready, self-check failed, storage ID changed, or no free SCSI slots (no controller) | read the reasons (`readyz` above, or the driver log); §8 |
 
 ### First PVC
 
@@ -238,6 +238,10 @@ named in the log (`kubectl -n "$NS" get pod -o wide` maps the pod to the node):
    The agent releases the lease within `Reconciler:IntervalSeconds`.
 
 If the volume **is** in use after all (the check's view was stale), stop: kubelet will unstage it normally.
+
+Simpler, when the claim still exists: start a pod on **that** node that mounts the claim (any image, `sleep`), wait for
+it to be Running, then delete it. kubelet stages it again (the driver finds it already attached and formatted) and
+unstages and detaches it normally when the pod goes. Verified on kubeadm (2026-12-05).
 
 ## 4. Key rotation
 Normal rotation (old key accepted for 60 minutes):
@@ -357,9 +361,10 @@ PVC (`kubectl describe pvc <pvc>`; at most one per volume and cause per 30 min) 
 
 ## 8. Readiness, metrics and events
 **Readiness.** The node pod's driver container is Ready when `/readyz` (port 9811) answers `ok`: the agent answered the
-last handshake (inventory ready, a storage ID), the startup self-check passed, and the node's storage ID hasn't changed
-since the driver started. Otherwise it answers 503 with one reason per line (`agent: …`, `self-check: …`,
-`storage ID changed from … to …`). Liveness stays process-only: a not-ready driver is never restarted, and it keeps
+last handshake (inventory ready, a storage ID), the startup self-check passed, the node's storage ID hasn't changed
+since the driver started, and the VM has a free SCSI slot for registration. Otherwise it answers 503 with one reason per
+line (`agent: …`, `self-check: …`, `storage ID changed from … to …`, `node registration: NodeGetInfo refuses it: no free
+SCSI slots …; add a SCSI controller`). Liveness stays process-only: a not-ready driver is never restarted, and it keeps
 serving unpublish/unstage. A DaemonSet rollout waits for each new pod to be Ready.
 
 ```bash

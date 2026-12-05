@@ -1237,6 +1237,14 @@ public sealed class VolumeReconciler(
                             "VM {VmName} ({VmId}) is {State}: the lease on volume {Volume} is back to the normal TTL (was pinned since {PinnedUtc:o}, {PinnedReason})",
                             vm.Name, vm.Id, vm.State, key, owned.PinnedUtc, owned.PinnedReason ?? "no reason recorded");
                     }
+                    else if (owned.IsExpired(now))
+                    {
+                        // Seen on a real host (2026-12-05): an agent stopped for longer than the TTL took its leases back
+                        // silently, so nothing showed the window in which the volumes weren't protected by a live lease.
+                        logger.LogInformation(
+                            "Renewed the lease on volume {Volume} for VM {VmName} ({VmId}), which had lapsed for {LapsedSeconds:0} s (expired at {ExpiredUtc:o}, last renewed at {LastRenewedUtc:o} by host {LastHost}): no agent renewed it in time (stopped, or Hyper-V or the VHDX root not answering)",
+                            key, vm.Name, vm.Id, (now - owned.ExpiresUtc).TotalSeconds, owned.ExpiresUtc, owned.RenewedUtc, owned.HostName);
+                    }
                     else
                     {
                         logger.LogDebug("Renewed the lease on volume {Volume} for VM {VmName} ({VmId}) until {ExpiresUtc:o}", key, vm.Name, vm.Id, renewedLease.ExpiresUtc);

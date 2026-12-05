@@ -30,9 +30,14 @@
     <!-- Public, settable on the command line. Set by the UI dialog on a fresh interactive install. -->
     <Property Id="VHDROOT" Secure="yes" />
 
-    <!-- Fresh silent install with no VHDROOT: use the default. Never on upgrade. -->
+    <!-- Fresh silent install with no VHDROOT: use the default. Never on upgrade.
+         The default is spelled out here, not copied from VHDROOTDIR: both this action and SetVhdRootDirDefault run
+         after CostFinalize, and on a real host (2026-12-05) Windows Installer ran this one first, so it copied MSI's
+         own resolution of VHDROOTDIR (TARGETDIR\HyperVolume = C:\HyperVolume\) and SetVhdRootDirDefault was then
+         skipped. A silent install pointed the agent at a new empty root. The interactive install sets VHDROOT from
+         the dialog (AgentUI.wxs), so this action doesn't run there. -->
     <SetProperty Id="VHDROOT"
-                 Value="[VHDROOTDIR]"
+                 Value="[WindowsVolume]ClusterStorage\Volume1\HyperVolume"
                  After="CostFinalize"
                  Sequence="execute"
                  Condition="NOT VHDROOT AND NOT WIX_UPGRADE_DETECTED AND NOT Installed" />

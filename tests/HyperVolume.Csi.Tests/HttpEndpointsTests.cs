@@ -92,6 +92,28 @@ public sealed class HttpEndpointsTests : IDisposable
     }
 
     [LinuxFact]
+    public void NodeReadiness_FailsWhenNodeGetInfoWouldRefuseRegistration_NoScsiSlotsAndNothingAttached()
+    {
+        var cache = new AgentHandshakeCache();
+        var selfCheck = new SelfCheckState { Result = new SelfCheckPassed() };
+        var readiness = new NodeReadiness(cache, selfCheck, maxVolumesHeadroom: 1);
+        var storage = Guid.NewGuid();
+
+        // A Gen1 VM with no SCSI controller: 0 usable slots, nothing attached (seen on a real host, 2026-12-05).
+        cache.Record(Handshake(storage) with { MaxManagedVolumes = 0, ManagedAttachedCount = 0 }, DateTimeOffset.UtcNow);
+        var reason = Assert.Single(readiness.Check().Reasons);
+        Assert.Equal("node registration: NodeGetInfo refuses it: no free SCSI slots on this VM (0 usable, headroom 1); add a SCSI controller", reason);
+
+        // Disks attached: NodeGetInfo reports 1 so they can be unstaged, so the node is ready (the Node event says why).
+        cache.Record(Handshake(storage) with { MaxManagedVolumes = 1, ManagedAttachedCount = 1 }, DateTimeOffset.UtcNow);
+        Assert.True(readiness.Check().Ready);
+
+        // A controller added back: ready again.
+        cache.Record(Handshake(storage) with { MaxManagedVolumes = 64, ManagedAttachedCount = 0 }, DateTimeOffset.UtcNow);
+        Assert.True(readiness.Check().Ready);
+    }
+
+    [LinuxFact]
     public void StorageIdChange_IsARealChangeOnly_AndClearsWhenTheOriginalReturns()
     {
         var cache = new AgentHandshakeCache();
