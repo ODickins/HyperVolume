@@ -347,8 +347,11 @@ Fixed on `rc2-followups` (1cdefcf, 3761c24) and verified on the host with agent 
       message only, "Hyper-V changes the stop action only while the VM is off: drain this node, shut the VM down, run
       Set-VM … on the host, then start it and uncordon the node." (older events still show the doubled text)
 - [x] **`logs --since 22:30`** accepted (was a usage error)
-- [ ] Repeat the `vmwp` kill with VMMS suspended: does Hyper-V always start the VM again by itself once VMMS answers
-      (seen once, 2026-12-04)? Note the VM's settings (automatic start action, Gen2) either way
+- [x] **Repeat the `vmwp` kill** — confirmed on rc.3 (2026-12-05), VMMS running: killing Test VM 2's worker at 06:39:40 →
+      VMMS-Admin event 14070 "Virtual machine 'Test VM 2' … has quit unexpectedly", the VM started again at 06:39:41 and
+      booted an OS at 06:39:42, no `Start-VM`: Hyper-V restarts a VM whose worker quits unexpectedly (with VMMS suspended
+      the restart waits for VMMS, as on 2026-12-04). The disk stayed attached across it: the driver restaged with
+      "already attached: True" (LUN 1), `pin-writer` restarted once and continued from line 1330, no gaps
 - [x] **Size-read retry soak** — PASS on rc.3 (2026-12-04 23:13 → 2026-12-05 05:47 UTC, ~6.5 h, both writers appending
       every second): no "Cannot read the virtual size" (no Warning at all) in the agent log, where 0.1.1 showed it twice
       in 8 minutes; cluster checks every 30 min: nodes Ready, driver pods 0 restarts, `/readyz` ok, both writers gap-free

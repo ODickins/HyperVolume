@@ -490,8 +490,8 @@ Recover:
    ```
    then, if the agent still can't list the VMs, `& $agent volume release-lease --name <pv name> --confirm --force`
    (`--force` because Hyper-V can't confirm the VM is off; check it first).
-   **Hyper-V may start that VM again by itself** as soon as VMMS answers (seen 2026-12-04: the guest booted a second
-   after VMMS was resumed, with no `Start-VM`). So once VMMS answers, turn the VM off or remove the disk from it
+   **Hyper-V starts that VM again by itself** as soon as VMMS answers: a VM whose worker quits unexpectedly is
+   restarted by Hyper-V within a second (VMMS-Admin event 14070 "has quit unexpectedly"; verified 2026-12-04/05). So once VMMS answers, turn the VM off or remove the disk from it
    (`Stop-VM -TurnOff`, or `Remove-VMHardDiskDrive`) before anything else uses the volume; until then, don't attach it
    anywhere else by hand.
 
