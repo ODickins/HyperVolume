@@ -213,10 +213,19 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       the Error's "from the listing at the lease files" should read "taken from the lease files"
 - [x] **`release-lease` refusals** — PASS on rc.2: no `--confirm` → exit 2; VM running with the disk → refused with the
       reason, exit 1, and `--force` does not override it; lease unchanged
-- [ ] Manual release (full): Saved VM deleted → pinned lease kept with a Warning; `release-lease` refuses while the VM is
-      present with the disk, releases after `Remove-VM`, audit line written; refuses (without `--force`) when the
-      cluster can't be asked or a `_hosts` file is unreadable; on a failover cluster, refuses while the VM resource
-      exists
+- [x] **Saved VM deleted, then `release-lease`** — PASS on rc.3 (2026-12-05): writer `pin-writer` on `setup2`; `Save-VM`
+      06:15:06 → pinned 06:15:10 (writer's last line 43); `Remove-VM -Force` 06:15:20 (OS disk and volume file kept) →
+      Warning 06:15:30 "pinned by this host for VM Test VM 2 …, which is no longer on this host … It stays pinned …
+      release it with: … volume release-lease --name … --confirm"; `volume show` advised the same; the evicted pod's
+      replacement on `setup` refused "volumeInUse: … leased to VM Test VM 2 … while that VM is saved"; `release-lease`
+      without `--confirm` exit 2; with `--confirm` released (exit 0, no `--force` needed on an unclustered host), audited at
+      Warning with the full lease JSON; replacement Running at once and continued from line 44. VM rebuilt on its OS disk
+      with the same MAC (new VM ID): `setup2` Ready, the driver registered the new ID (CSINode nodeID updated).
+      Follow-ups: `volume show`'s Verdict still said "held while Test VM 2 … is saved" for the deleted VM, and the
+      `volumeInUse` message said "resume or turn off the VM" (impossible): both should say the VM is gone and an
+      administrator must release the lease
+- [ ] Manual release, still to do: refuses (without `--force`) when the cluster can't be asked or a `_hosts` file is
+      unreadable; on a failover cluster, refuses while the VM resource exists
 - [x] **Can a disk be removed from a Saved VM?** — No (2026-12-04): `Remove-VMHardDiskDrive` on a Saved VM fails with
       "Cannot remove device 'Virtual Hard Disk' from 'Test VM 2' because it is in a saved state"; `Save-VM` gives
       `EnabledState` 6 (Saved)
