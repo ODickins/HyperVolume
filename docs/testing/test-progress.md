@@ -76,7 +76,12 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       NodeUnstage succeeded 06:22:18 with the device gone, replacement Running on `setup2` 06:22:21 and continued from
       line 308: every line synced before the removal (307) was on the volume. Follow-up idea: the driver could raise a
       Pod/Node event itself when a staged volume's device disappears
-- [ ] SCSI slots full (`noFreeSlot`)
+- [x] **SCSI slots full (`noFreeSlot`)** — PASS on rc.3 (2026-12-05): 62 dummy 8 MB disks (outside the root) filled Test VM 2's
+      64 locations; a new pod on `setup2` got `ResourceExhausted … noFreeSlot: VM Test VM 2 has no free SCSI location: 1
+      controller(s), 64 device(s) attached. The agent never adds controllers; detach a disk or add a SCSI controller…`,
+      kubelet kept retrying; `NoFreeScsiSlots` Node event; nothing left behind (no lease, no empty drive, still 64
+      drives). One slot freed 06:25:47 → the next retry attached at SCSI 0:63 (LUN 63) and the pod started. Follow-up:
+      the agent logs nothing for a `noFreeSlot` refusal (only the Created line); add a throttled Warning per VM
 
 ## 3. Hyper-V file-lock safety net
 - [x] Same host, Running VM with a checkpoint: its `.vhdx` can't be attached to another VM ("used by another process")
