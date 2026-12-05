@@ -211,7 +211,8 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       loaded …, so nothing was scrubbed"; a hand-made `_support` (inherits Authenticated Users: Modify) → local fallback,
       "its permissions are UNSAFE (owned by or writable for NT AUTHORITY\Authenticated Users, BUILTIN\Users) …", its
       permissions left untouched; a junction inside a snapshot → pack written with "… is a reparse point: not followed, not
-      packed", 0 entries from it. Nit: the UNSAFE list names BUILTIN\Users, which had read-only (RX) access only
+      packed", 0 entries from it. (BUILTIN\Users is listed rightly: besides RX, a folder under `C:\` inherits the drive root's `Users:(CI)(AD)` and
+      `(CI)(IO)(WD)`, create-folders and create-files)
 - [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
