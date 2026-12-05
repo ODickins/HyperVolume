@@ -87,7 +87,8 @@ public static class StagingServiceCollectionExtensions
         services.AddHostedService(sp => new SelfCheckService(
             sp.GetRequiredService<StartupSelfCheck>(), options, sp.GetRequiredService<SelfCheckState>(), sp.GetRequiredService<ILogger<SelfCheckService>>(),
             sp.GetRequiredService<NodeEvents>()));
-        services.AddSingleton<NodeReadiness>();
+        services.AddSingleton(sp => new NodeReadiness(
+            sp.GetRequiredService<AgentHandshakeCache>(), sp.GetRequiredService<SelfCheckState>(), options.MaxVolumesHeadroom));
         services.AddSingleton<IReadinessCheck>(sp => sp.GetRequiredService<NodeReadiness>());
         services.AddHostedService<NodeStateMetrics>();
         services.TryAddSingleton(OrphanCheckOptions.Default);

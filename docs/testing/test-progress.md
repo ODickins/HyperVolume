@@ -135,7 +135,9 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       Node event ("0 SCSI controller(s) … Add a SCSI controller to the VM"); a pod pinned there with a new PVC stayed
       Pending and nothing was provisioned (no PV, no VHDX). Controller added back (VM off): the driver registered (63)
       and the waiting pod provisioned, attached at **LUN 0**, formatted and started by itself. The agent never added a
-      controller. Note: that node pod's `/readyz` said `ok` throughout (agent reachable); only registration failed
+      controller. That node pod's `/readyz` said `ok` throughout (agent reachable; only registration failed): fixed on
+      `rc4-followups`, `/readyz` now fails with `node registration: NodeGetInfo refuses it: …` (unit-tested; real-host
+      check pending)
 - [x] **Device removed under a staged volume** — PASS on rc.3 (2026-12-05): `Remove-VMHardDiskDrive` of `pin-writer`'s disk
       from New Virtual Machine at 06:21:27; the guest logged the device gone ("Synchronize Cache failed: DID_NO_CONNECT")
       and the writer got `Input/output error`; the agent released the lease at 06:21:30 ("owner VM … is on this host but
