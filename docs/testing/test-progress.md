@@ -9,6 +9,11 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
 `setup` (control plane, VM "New Virtual Machine", ID `94daa7f0-…`) and `setup2` (agent, VM "Test VM 2", ID
 `08b131d8-…`). Driver: release `0.1.0-rc.1` image or a `:dev` build of `csi-implementation` as noted.
 
+**kubeadm environment** (from 2026-12-05, items marked *kubeadm*): the same host, agent `0.1.0-rc.4`; kubeadm v1.37.3,
+containerd 2.2.2 (systemd cgroups), Calico v3.33.1 (pod CIDR 10.244.0.0/16) on Ubuntu 26.04.1 (kernel 7.0) in three
+node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller each; HyperVolume pool `kubeadm`
+(pattern `kadm-*`, its own key); chart `0.1.0-rc.4` installed with Helm v4.3.2 and the chart defaults.
+
 ## 1. Install, registration and basic lifecycle (M1)
 - [x] Agent installed by MSI; storage ID assigned; `_keys` created SYSTEM + Administrators only; `auth list` "ACL ok;
       key folder ACL ok" (2026-12-03)
@@ -25,7 +30,12 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
 - [x] Alpine (musl) image, then Native AOT image (15.3 MB) on both nodes: self-check, agent ready, `/readyz`; existing
       volumes restaged by the new driver
 - [x] In-house Kubernetes client: Node events (e.g. `OrphanedVolume`) posted with the correct Node UID
-- [ ] Helm on **kubeadm** (and the M1 fault tests once on kubeadm)
+- [x] Helm on **kubeadm** (2026-12-05, rc.4): `helm install` with the chart defaults; startup self-check passed on
+      `/var/lib/kubelet`; all three node pods 4/4, `/readyz` ok; CSINode node ID = VM ID, allocatable 61 (one
+      controller); storage label on every node; VMs assigned to pool `kubeadm` by pattern and its key accepted. Smoke
+      test: xfs and ext4 PVCs bound and mounted (w1, w2), grown online 1 → 2 GiB (filesystems grew), the xfs pod moved
+      w1 → w2 with its data, namespace deleted and both PVs removed
+- [ ] M1 fault tests on kubeadm
 - [ ] Live migration of a node VM between two hosts on the same CSV (needs a second host)
 
 ## 2. Faults (M1 §5, M2 §5)

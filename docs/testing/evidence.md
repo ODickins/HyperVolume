@@ -122,6 +122,10 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
 - multipathd and LVM active on the node: no holders on HyperVolume disks
 - No `permission denied` in any sidecar log under the chart's RBAC
 - k3s kubelet root is `/var/lib/kubelet` (no `--root-dir` change needed)
+- kubeadm (v1.37.3) kubelet root is `/var/lib/kubelet` too; the chart's defaults work unchanged, and the node DaemonSet
+  runs on the control-plane node as well (2026-12-05)
+- A pod with `spec.nodeName` set bypasses the scheduler, so a WaitForFirstConsumer PVC is never given a selected node
+  and stays Pending; pin test pods with a `kubernetes.io/hostname` nodeSelector instead (2026-12-05)
 
 ## Windows CI runner facts
 - NTFS updates a file's **directory-listing size lazily** while another process holds it open for writing: the size
