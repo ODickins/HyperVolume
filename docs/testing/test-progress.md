@@ -204,10 +204,20 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       was abandoned by the guard (17:04:14); "Hyper-V answers again" at 17:05:10.278; the writer on the other VM never
       stalled; 0 container restarts
 - [ ] Stuck VMMS with a second host: attach from the other host `volumeInUse`
-- [ ] Each CIM operation kind under a suspended `vmms` (query, `GetInstance` job poll, `InvokeMethod`) times out within
-      `HyperVTimeoutSeconds` + 5 s (note whether MI or the guard ended it); at most 3 stuck calls, then one probe per
-      5 minutes with the "restart the agent" Error
-- [ ] VMMS resumed while calls are still stuck: the agent recovers within 5 minutes, or the Error says to restart it
+- [x] **Create, resize and the breaker under a suspended `vmms`** — PASS on rc.3 (2026-12-05, VMMS suspended 06:28:25–06:35:25):
+      a new PVC's create (`CreateVirtualHardDisk`, an `InvokeMethod`) failed after 30 s with Windows' own "Timed out" (MI
+      honoured the timeout) → provisioner `Unavailable … notReady: Hyper-V could not create volume …`, retried every ~30 s;
+      a `pin-test` resize 1 → 2 GiB went through NodeExpand, whose `getVolume` needs a listing: `notReady` ("a VM listing
+      has been running for over 30 s"), kubelet backed off. Listings were abandoned by the guard at 35 s; from the first
+      abandoned call, creates failed at once ("1 earlier call(s) are still stuck; not creating … until one call
+      answers"); with 3 stuck the Error "3 Hyper-V calls are still stuck; restart the agent to free them. Probing Hyper-V
+      once now …; the next probe in 5 min" (06:34:15). Leases held throughout, writers gap-free
+- [x] **VMMS resumed while calls are still stuck** — PASS: "Hyper-V answers again" 5 s after the resume (06:35:30), no
+      restart needed; the PVC was created and its pod Running at once; the resize completed on kubelet's next back-off
+      retry (06:36:48), online, 2 GiB in the guest. Not reached: a resize's own `InvokeMethod` and a job poll (`GetInstance`)
+      stuck, since resize and attach stop at the listing first. Follow-up: during the outage every retried request logs an
+      Error ("Could not create volume …", "Could not list VMs for a request from VM …") about every 30 s: throttle them
+      per VM like the auth failures, the hold-only Error already says what's wrong
 - [x] **Agent restarted during a stuck VMMS** — PASS on rc.2 (VMMS suspended 17:14:22–17:18:28): `Restart-Service` took
       2 s; "holding this host's 1 live lease(s) for 1 VM(s), taken from the lease files" (17:15:43); Error at 17:16:24;
       the guard abandoned two hung listings; the writer's lease held throughout (generation 1, renewed after recovery);
