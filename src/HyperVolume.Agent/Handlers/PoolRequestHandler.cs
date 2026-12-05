@@ -44,6 +44,7 @@ public sealed class PoolRequestHandler(
     private union EntryResult(VolumeListEntry, ErrorResponse);
 
     private readonly VmLogThrottle _statFailureLog = new(timeProvider);
+    private readonly VmLogThrottle _hyperVLog = new(timeProvider);
 
     /// <summary>Stats a volume file (found / confirmed not found / can't tell). Tests replace it to inject failures.</summary>
     internal Func<string, VolumeFileStat> StatFile { get; init; } = VolumeFiles.Stat;
@@ -197,7 +198,13 @@ public sealed class PoolRequestHandler(
                 return Error(ErrorCode.NotReady, "The calling VM isn't visible on this host right now (live migration?); retry.");
             case HyperVError error:
                 // Retryable: a stuck or failing VMMS clears by itself (or a human restarts it); the lease is kept meanwhile.
-                logger.LogError("Could not list VMs for a request from VM {VmId}: {Error}", caller.VmId, error.Message);
+                // A stuck VMMS: kubelet retries and the hold-only Error already says why: one line a minute per VM.
+                if (_hyperVLog.ShouldLog(caller.VmId, out var suppressed))
+                {
+                    logger.LogWarning("Could not list VMs for a request from VM {VmId}: {Error}. {Suppressed} similar warning(s) were not logged.",
+                        caller.VmId, error.Message, suppressed);
+                }
+
                 return Error(ErrorCode.NotReady, VolumeRequestHandler.HyperVUnavailableMessage);
             default:
                 return Error(ErrorCode.InternalError, "Unexpected VM query result.");

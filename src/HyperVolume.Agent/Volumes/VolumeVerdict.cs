@@ -114,6 +114,11 @@ public static class VolumeVerdicts
 
         switch (findings.Lease.Value)
         {
+            case LeaseFound { Lease: { IsPinned: true } pinned }
+                when findings.LocalAttachments is not null && string.Equals(pinned.HostName, findings.HostName, StringComparison.OrdinalIgnoreCase):
+                // Pinned by this host, this host's VMs were listed and none has the disk (a Saved VM keeps its disks):
+                // the VM was deleted, moved, or lost the disk. Nothing frees it automatically.
+                return new(VolumeVerdictCode.Pinned, $"pinned for {pinned.OwnerVmName}, which no longer has it on this host ({Pinned(pinned)}): release with volume release-lease");
             case LeaseFound { Lease: { IsPinned: true } pinned }:
                 return ForShutdown(pinned)
                     ? new(VolumeVerdictCode.Pinned, $"pinned for a host shutdown: held for {pinned.OwnerVmName} on {pinned.HostName} ({Pinned(pinned)})")

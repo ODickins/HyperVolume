@@ -51,7 +51,13 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       attached once, at its first NodeStage, and resumed from the last fsync'd value; power-off → Running 86 s (almost
       all Kubernetes node detection + toleration); on `setup2`'s return its NodeUnpublish/NodeUnstage succeeded without
       touching the disk now on `setup`
-- [ ] Force-deleted **node** (`kubectl delete node`) during a partition
+- [x] **Force-deleted node (`kubectl delete node`) during a partition** — PASS on rc.3 (2026-12-05): `part-writer` on `setup2`;
+      `Disconnect-VMNetworkAdapter` 07:02:34, `kubectl delete node setup2` 07:02:46 → its pod was garbage-collected and the
+      replacement on `setup` refused on every retry: "volumeInUse: … is attached to VM Test VM 2 on this host" (the
+      partitioned VM kept running and its agent kept the lease); `Stop-VM -TurnOff` 07:04:15 → disk removed and lease
+      released 07:04:20, replacement Running and continued from line 114 (old pod's last synced line 113); network
+      reconnected + `Start-VM` → `setup2` re-registered by itself (Ready), CSINode with the driver, its VM ID and
+      allocatable 62, topology label `csi.hypervolume.io/storage` restored
 - [x] **Hung guest** — PASS on 0.1.1-upgradetest (2026-12-04): a Deployment writer (30 s not-ready/unreachable
       tolerations) on `setup2`; `kernel.panic=0` and `sysrq c` at 21:51:02: Hyper-V kept the VM Running (heartbeat
       `LostCommunication`); NotReady 21:51:43; evicted 21:52:08; the replacement on `setup` was refused on every retry
@@ -66,9 +72,28 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
       (21:56:09) staged with "already attached: True" at the same LUN 2, published, and the pod (restart 3, 21:56:11)
       read the marker. Also: after the hung-guest power-off, `Start-VM` brought `setup2` Ready in < 1 min and
       `rc1-test` was restaged (re-attached) by itself
-- [ ] VM Off with a StatefulSet pod; host failure (failover cluster); transient CSV error; Gen1 / no SCSI
+- [x] **VM Off with a StatefulSet pod** — PASS on rc.3 (2026-12-05): `sts-writer-0` (StatefulSet, volumeClaimTemplate) on
+      `setup2`; `Stop-VM -TurnOff` 06:54:04 → the agent removed the disk and released the lease 06:54:10; the node went
+      NotReady and the pod stayed `Terminating` with no replacement (a StatefulSet never replaces a pod on an unreachable
+      node by itself); `kubectl taint node setup2 node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` 06:56:03 →
+      the pod was force-deleted, recreated on `setup`, attached and Running ~20 s later, continued from line 27 (the old
+      pod's last synced line). The taint matters only for deleting the pod (no VolumeAttachments to clean up)
+- [ ] Host failure (failover cluster); transient CSV error; Gen1 / no SCSI
       controller; DaemonSet rollout during mkfs; agent stopped for 2 minutes (M2 §5)
-- [ ] Device removed under a staged volume; SCSI slots full (`noFreeSlot`)
+- [x] **Device removed under a staged volume** — PASS on rc.3 (2026-12-05): `Remove-VMHardDiskDrive` of `pin-writer`'s disk
+      from New Virtual Machine at 06:21:27; the guest logged the device gone ("Synchronize Cache failed: DID_NO_CONNECT")
+      and the writer got `Input/output error`; the agent released the lease at 06:21:30 ("owner VM … is on this host but
+      doesn't have the disk attached"). Kubernetes saw nothing: the pod stayed `Running` with no event (kubelet asks for
+      volume health only with the alpha CSIVolumeHealth gate, off on k3s). Pod deleted 06:22:13 → NodeUnpublish and
+      NodeUnstage succeeded 06:22:18 with the device gone, replacement Running on `setup2` 06:22:21 and continued from
+      line 308: every line synced before the removal (307) was on the volume. (driver-side event: not wanted, owner
+      decision 2026-12-05; see `NodeGetVolumeHealth` below)
+- [x] **SCSI slots full (`noFreeSlot`)** — PASS on rc.3 (2026-12-05): 62 dummy 8 MB disks (outside the root) filled Test VM 2's
+      64 locations; a new pod on `setup2` got `ResourceExhausted … noFreeSlot: VM Test VM 2 has no free SCSI location: 1
+      controller(s), 64 device(s) attached. The agent never adds controllers; detach a disk or add a SCSI controller…`,
+      kubelet kept retrying; `NoFreeScsiSlots` Node event; nothing left behind (no lease, no empty drive, still 64
+      drives). One slot freed 06:25:47 → the next retry attached at SCSI 0:63 (LUN 63) and the pod started. Follow-up:
+      the agent logs nothing for a `noFreeSlot` refusal (only the Created line); add a throttled Warning per VM
 
 ## 3. Hyper-V file-lock safety net
 - [x] Same host, Running VM with a checkpoint: its `.vhdx` can't be attached to another VM ("used by another process")
@@ -120,8 +145,13 @@ outputs, identifiers, timings) is in [evidence.md](evidence.md).
 - [x] Five concurrent edits: none lost
 - [x] Audit log `audit-YYYYMMDD.log` records every change with host and user
 - [x] Comments in `cluster.json` refused, file untouched; `config validate` accepts a BOM and names a repeated key
-- [ ] Remove a pool that still holds volumes (unit-tested only)
-- [ ] Remove a pool while a pattern-assigned VM creates (unit-tested only)
+- [x] **Remove a pool that still holds volumes** — PASS on rc.3 (2026-12-05): `pool add remtest` + a dummy `pvc-remtest.vhdx` in
+      its folder → `pool remove remtest` refused, exit 1 ("still holds 1 volume(s) … a pool is removed only when it's empty.
+      Its folder is never deleted"); after deleting the file: removed, exit 0, folder kept, note that a tagged VM still
+      joins it implicitly while `AllowImplicit` is true; both changes audited (the refusal isn't, by design)
+- [ ] Remove a pool while a pattern-assigned VM creates: unit-tested (both interleavings, deterministic); not reproduced by
+      hand: it needs the whole cluster in a named pool (one Secret = one pool key) and the window is ~1 s under
+      `_quota.lock`
 
 ## 7. Agent command line, logs and diagnostics (plans 01–05)
 Real-host checks for the command-line work. Seen so far: the service registered as `"…\HyperVolume.Agent.exe" run`
@@ -154,12 +184,28 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       and the pool key intact, no errors, no rollback. On the cluster: the writer wrote every second through it (no gap
       over 3 s), no driver restart, no readiness drop logged (the 6 s gap fell between handshakes). rc MSIs share
       ProductVersion 0.1.0, so rc → rc isn't an upgrade: uninstall first, as documented
-- [ ] Plan 02 (colour): conhost and Windows Terminal (dark and light); redirected output has no escape codes;
-      `Enter-PSSession` plain; `NO_COLOR` / `--no-colour`; magenta and dim readable on the blue PowerShell 5.1 console;
-      Ctrl+C restores the console; `run`'s console log
-- [ ] Plan 03 (logs): pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
+- [x] **Plan 02 colour per console** — PASS on rc.3 (2026-12-05, owner): `pool list` and a `volume show` error readable in
+      Windows Terminal (dark and light), classic conhost, the blue Windows PowerShell 5.1 console and `Enter-PSSession`;
+      the PowerShell ISE console pane gets plain white text (no VT, so colour is off; no raw escape codes)
+- [x] **Plan 02 plain output** — PASS on rc.3 (2026-12-05, owner): `pool list` redirected to a file has no escape codes;
+      `--no-colour` (before the command) and `NO_COLOR=1` give plain output on a capable console; after Ctrl+C on
+      `logs tail` the console's colours are normal
+- [x] **`run`'s console log** — PASS on rc.3 (2026-12-05, owner): `run` in an elevated console logs in Serilog's colours;
+      `NO_COLOR=1` and `--no-colour` give plain output; redirected to a file it has the log lines and no escape character;
+      Ctrl+C stops it cleanly ("Application is shutting down…", "… stopped"). (PowerShell's Ctrl+C also cancels the rest of
+      the command line, so an `; "exit $LASTEXITCODE"` after `run` doesn't print)
+- [x] **Plan 03 pager and tail on a large log** — PASS on rc.3 (2026-12-05, owner): `logs` opened at the newest entries;
+      `g`, `/` search with `n` and highlighting, `G` and `q` (screen restored) fine over two days of agent logs; `logs tail`
+      showed the audit line, "Log level now Debug …" and the Debug flow after `logs level debug --for 5m`, then "back to
+      Information" after `reset`; Ctrl+C stopped it with the console's colours normal
+- [ ] Plan 03 (logs), still to do: pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
       never blocking the service's writes, non-admin access, redirected output, Ctrl+Break, lazy NTFS size kept up with
-- [ ] Plan 04 (log levels): two hosts follow `logs level debug`; per-host level with expiry; reset; no key in any log
+- [x] **Plan 04 per-host level with expiry, single host** — PASS on rc.3 (2026-12-05): `logs level debug --host . --for 10m`
+      → "Log level on host VDGL-CZC40479MP: Debug, until … (the whole host block expires then)", undo hint `logs level reset
+      --host VDGL-CZC40479MP`; `logs level` showed the host block, its expiry and "not applied yet" until the agent
+      applied it ("Log level now Debug (cluster.json (host …), until …)", 3 s later); `reset --host .` → "Information
+      (agent.json)" within 30 s; both changes audited
+- [ ] Plan 04 (log levels), still to do: two hosts follow `logs level debug`; per-host on the other host; no key in any log
       at Verbose through a full lifecycle; "not applied yet" right after a change
 - [x] **Plan 05 single host** — PASS on 0.1.1-upgradetest (2026-12-04): `support snapshot` → `_support\<HOST>_<time>`
       (469 KiB; 26 collectors: 24 ok, 2 skipped, 0 failed, 0 timed out), exit 0; snapshot folder ACL SYSTEM +
@@ -168,12 +214,21 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       list` (share/local/packs); `support pack --latest` → 64 KiB zip, exit 0; unpacked with the inner zips (46 files):
       the pool key, with and without dashes, in **0** files; `support clean --older-than 1 --confirm` → nothing to
       delete, exit 0
+- [x] **Plan 05 extras** — PASS on rc.3 (2026-12-05): `--volume pvc-14af11c9-…` puts it first under TARGETED VOLUMES (state on one
+      line, its own detail file with log lines); a snapshot taken while logging at Debug has the pool key in 0 of 46
+      files (inner zips included); VHDX root unavailable (marker renamed) → written to `C:\ProgramData\HyperVolume\support\`
+      with the reason ("its marker '.hypervolume' is missing (the cluster volume may be offline)") and "no pool key could be
+      loaded …, so nothing was scrubbed"; a hand-made `_support` (inherits Authenticated Users: Modify) → local fallback,
+      "its permissions are UNSAFE (owned by or writable for NT AUTHORITY\Authenticated Users, BUILTIN\Users) …", its
+      permissions left untouched; a junction inside a snapshot → pack written with "… is a reparse point: not followed, not
+      packed", 0 entries from it. (BUILTIN\Users is listed rightly: besides RX, a folder under `C:\` inherits the drive root's `Users:(CI)(AD)` and
+      `(CI)(IO)(WD)`, create-folders and create-files)
 - [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
       Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`
 - [x] Icon in Add/Remove Programs (rc.2)
-- [ ] Icon on the agent exe in Explorer
+- [x] Icon on the agent exe in Explorer (rc.3, owner 2026-12-05)
 
 ## 8. Stuck VMMS and Saved VMs (plan 06)
 - [x] **Saved hole closed** — PASS on rc.2, 2026-12-04 (one host): `Save-VM` 16:52:44 → lease pinned 16:52:51
@@ -191,10 +246,20 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       was abandoned by the guard (17:04:14); "Hyper-V answers again" at 17:05:10.278; the writer on the other VM never
       stalled; 0 container restarts
 - [ ] Stuck VMMS with a second host: attach from the other host `volumeInUse`
-- [ ] Each CIM operation kind under a suspended `vmms` (query, `GetInstance` job poll, `InvokeMethod`) times out within
-      `HyperVTimeoutSeconds` + 5 s (note whether MI or the guard ended it); at most 3 stuck calls, then one probe per
-      5 minutes with the "restart the agent" Error
-- [ ] VMMS resumed while calls are still stuck: the agent recovers within 5 minutes, or the Error says to restart it
+- [x] **Create, resize and the breaker under a suspended `vmms`** — PASS on rc.3 (2026-12-05, VMMS suspended 06:28:25–06:35:25):
+      a new PVC's create (`CreateVirtualHardDisk`, an `InvokeMethod`) failed after 30 s with Windows' own "Timed out" (MI
+      honoured the timeout) → provisioner `Unavailable … notReady: Hyper-V could not create volume …`, retried every ~30 s;
+      a `pin-test` resize 1 → 2 GiB went through NodeExpand, whose `getVolume` needs a listing: `notReady` ("a VM listing
+      has been running for over 30 s"), kubelet backed off. Listings were abandoned by the guard at 35 s; from the first
+      abandoned call, creates failed at once ("1 earlier call(s) are still stuck; not creating … until one call
+      answers"); with 3 stuck the Error "3 Hyper-V calls are still stuck; restart the agent to free them. Probing Hyper-V
+      once now …; the next probe in 5 min" (06:34:15). Leases held throughout, writers gap-free
+- [x] **VMMS resumed while calls are still stuck** — PASS: "Hyper-V answers again" 5 s after the resume (06:35:30), no
+      restart needed; the PVC was created and its pod Running at once; the resize completed on kubelet's next back-off
+      retry (06:36:48), online, 2 GiB in the guest. Not reached: a resize's own `InvokeMethod` and a job poll (`GetInstance`)
+      stuck, since resize and attach stop at the listing first. Follow-up: during the outage every retried request logs an
+      Error ("Could not create volume …", "Could not list VMs for a request from VM …") about every 30 s: throttle them
+      per VM like the auth failures, the hold-only Error already says what's wrong
 - [x] **Agent restarted during a stuck VMMS** — PASS on rc.2 (VMMS suspended 17:14:22–17:18:28): `Restart-Service` took
       2 s; "holding this host's 1 live lease(s) for 1 VM(s), taken from the lease files" (17:15:43); Error at 17:16:24;
       the guard abandoned two hung listings; the writer's lease held throughout (generation 1, renewed after recovery);
@@ -206,17 +271,29 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       line a second with no gap over 3 s; `hyperVUnavailable` `AgentWarning` events on both nodes; "Hyper-V answers
       again" 21:31:27. Follow-up: both `AgentWarning` events repeat their advice (the agent's message plus the driver's
       own sentence saying the same)
-- [ ] One slow or unreadable VHDX: the cycle still pins a newly Saved VM; no Hyper-V alarm
+- [x] **One unreadable VHDX** — PASS on rc.3 (2026-12-05): a 4 MB random file `_default\pvc-corrupt-test.vhdx` → one Warning
+      (06:37:50) with Hyper-V's own text ("job ended in state 10, error 32768 … The file or directory is corrupted and
+      unreadable"), not repeated; no Hyper-V alarm; the cycle kept working: `Save-VM` 06:38:11 → pinned 06:38:20, resumed
+      → normal TTL 06:38:30. (A slow VHDX wasn't produced)
 - [x] **Request while VMMS is stuck** — PASS on rc.2: a new PVC's CreateVolume answered `Unavailable` (retried 9 times),
       nothing hung; created and mounted on its own 48 s after recovery. Follow-up: after an agent restart during the
       outage the message says "the agent's inventory doesn't include this VM yet" — should say Hyper-V isn't answering;
       the Error's "from the listing at the lease files" should read "taken from the lease files"
 - [x] **`release-lease` refusals** — PASS on rc.2: no `--confirm` → exit 2; VM running with the disk → refused with the
       reason, exit 1, and `--force` does not override it; lease unchanged
-- [ ] Manual release (full): Saved VM deleted → pinned lease kept with a Warning; `release-lease` refuses while the VM is
-      present with the disk, releases after `Remove-VM`, audit line written; refuses (without `--force`) when the
-      cluster can't be asked or a `_hosts` file is unreadable; on a failover cluster, refuses while the VM resource
-      exists
+- [x] **Saved VM deleted, then `release-lease`** — PASS on rc.3 (2026-12-05): writer `pin-writer` on `setup2`; `Save-VM`
+      06:15:06 → pinned 06:15:10 (writer's last line 43); `Remove-VM -Force` 06:15:20 (OS disk and volume file kept) →
+      Warning 06:15:30 "pinned by this host for VM Test VM 2 …, which is no longer on this host … It stays pinned …
+      release it with: … volume release-lease --name … --confirm"; `volume show` advised the same; the evicted pod's
+      replacement on `setup` refused "volumeInUse: … leased to VM Test VM 2 … while that VM is saved"; `release-lease`
+      without `--confirm` exit 2; with `--confirm` released (exit 0, no `--force` needed on an unclustered host), audited at
+      Warning with the full lease JSON; replacement Running at once and continued from line 44. VM rebuilt on its OS disk
+      with the same MAC (new VM ID): `setup2` Ready, the driver registered the new ID (CSINode nodeID updated).
+      Follow-ups: `volume show`'s Verdict still said "held while Test VM 2 … is saved" for the deleted VM, and the
+      `volumeInUse` message said "resume or turn off the VM" (impossible): both should say the VM is gone and an
+      administrator must release the lease
+- [ ] Manual release, still to do: refuses (without `--force`) when the cluster can't be asked or a `_hosts` file is
+      unreadable; on a failover cluster, refuses while the VM resource exists
 - [x] **Can a disk be removed from a Saved VM?** — No (2026-12-04): `Remove-VMHardDiskDrive` on a Saved VM fails with
       "Cannot remove device 'Virtual Hard Disk' from 'Test VM 2' because it is in a saved state"; `Save-VM` gives
       `EnabledState` 6 (Saved)
@@ -309,10 +386,16 @@ Fixed on `rc2-followups` (1cdefcf, 3761c24) and verified on the host with agent 
       message only, "Hyper-V changes the stop action only while the VM is off: drain this node, shut the VM down, run
       Set-VM … on the host, then start it and uncordon the node." (older events still show the doubled text)
 - [x] **`logs --since 22:30`** accepted (was a usage error)
-- [ ] Repeat the `vmwp` kill with VMMS suspended: does Hyper-V always start the VM again by itself once VMMS answers
-      (seen once, 2026-12-04)? Note the VM's settings (automatic start action, Gen2) either way
-- [ ] Size-read retry: no trigger on demand; watch for "Cannot read the virtual size" with writers running (seen twice
-      in 8 minutes on 0.1.1)
+- [x] **Repeat the `vmwp` kill** — confirmed on rc.3 (2026-12-05), VMMS running: killing Test VM 2's worker at 06:39:40 →
+      VMMS-Admin event 14070 "Virtual machine 'Test VM 2' … has quit unexpectedly", the VM started again at 06:39:41 and
+      booted an OS at 06:39:42, no `Start-VM`: Hyper-V restarts a VM whose worker quits unexpectedly (with VMMS suspended
+      the restart waits for VMMS, as on 2026-12-04). The disk stayed attached across it: the driver restaged with
+      "already attached: True" (LUN 1), `pin-writer` restarted once and continued from line 1330, no gaps
+- [x] **Size-read retry soak** — PASS on rc.3 (2026-12-04 23:13 → 2026-12-05 05:47 UTC, ~6.5 h, both writers appending
+      every second): no "Cannot read the virtual size" (no Warning at all) in the agent log, where 0.1.1 showed it twice
+      in 8 minutes; cluster checks every 30 min: nodes Ready, driver pods 0 restarts, `/readyz` ok, both writers gap-free
+      (split-writer 7943 → 31081, hung-writer 4783 → 27921). A successful retry isn't logged, so this shows the failure
+      no longer surfaces rather than how often it occurs
 
 Found:
 - [x] (fixed: one retry; needs a long run to confirm) **Virtual size read fails intermittently on busy volumes**: "Cannot read the virtual size … GetVirtualHardDiskSettingData
@@ -333,9 +416,49 @@ Found:
       answered; after a forced release, turn the old VM off or detach the disk once VMMS answers
 
 ## 9. Not yet tested (M2 and later stages)
-- [ ] Online expansion ext4; offline expansion; read-only publish during expansion
-- [ ] `stats/summary` volume stats; `NodeGetVolumeHealth`; Prometheus scrape of every series
-- [ ] Self-check failure (wrong `--kubelet-dir`); orphan event end to end; storage-ID change via `storage regenerate-id`
+- [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
+      StorageClass with `csi.storage.k8s.io/fstype: ext4`; mounted `ext4 (rw,relatime,errors=remount-ro)`; online 1 → 2 GiB in
+      80 s, writer uninterrupted; offline 2 → 3 GiB with the pod scaled to 0 (disk detached): PVC waited in
+      `FileSystemResizePending`, grown at staging when the pod started (18 s incl. start); a second pod on the node with
+      `readOnly: true` mounted `ro` and got "Read-only file system" on write; 3 → 4 GiB with the ro and rw pods both mounted
+      grew through the rw mount (77 s), both see 3.9 GiB
+- [x] **Volume stats and Prometheus** — PASS on rc.3 (2026-12-05): kubelet `stats/summary` carries capacity, used,
+      available, inodes and inodes used for xfs and ext4 volumes (also for a read-only mount), and
+      `kubelet_volume_stats_*` has them; the driver's `/metrics` exports every documented series (agent connections,
+      ready, waiting, request and RPC duration histograms, handshake warnings per code, node events, orphan volumes,
+      SCSI free slots, volumes attached/max, self-check, storage-ID change, pool used virtual bytes; pool quota is absent
+      for a pool without a quota, as documented)
+- [x] **`NodeGetVolumeHealth` end to end** — PASS on rc.3 / k3s v1.37.2 (2026-12-05): with `feature-gates=CSIVolumeHealth=true` on
+      kubelet and the API server (`/etc/rancher/k3s/config.yaml`, k3s restarted) kubelet calls `NodeGetVolumeHealth` about
+      once a minute per mounted volume (driver counters, kubelet `csi_operations_seconds`); a healthy volume reports
+      nothing; after `Remove-VMHardDiskDrive` of `snap-test`'s disk, within ~1 minute the pod's `status.volumeHealth` read
+      `Inaccessible / DeviceMissing: the volume's block device no longer exists on this node (detached or removed
+      underneath the mount)`. CSINode status stays empty (the driver reports per volume only). Without the gate (the k3s
+      default) nothing reaches Kubernetes: see the device-removal test. Only `status.volumeHealth` carries it: not `kubectl describe pod`,
+      no event, no kubelet metric (`kubelet_volume_stats_health_status_abnormal` came from the removed `VolumeCondition`),
+      not CSINode. Owner decision (2026-12-05): no driver-side event or metric; it's a limit of the alpha Kubernetes
+      feature, and HyperVolume supports it as it stands
+- [x] **Wrong `kubeletDir`** — on rc.3 (2026-12-05): `helm upgrade --set kubeletDir=/var/lib`: the driver's self-check never
+      ran, because kubelet refused the pod first ("hostPath type check failed, /var/lib/plugins_registry is not a
+      directory"); the DaemonSet's rolling update stopped after that first node, so `setup2` kept the good driver;
+      `helm rollback` restored both. The self-check stays a second line of defence (a wrong path that exists)
+- [x] **Orphan event end to end** — PASS on rc.3 (2026-12-05): the free `stuck-test` volume attached to New Virtual Machine by
+      hand (`Add-VMHardDiskDrive`) → the agent acquired a lease for the running VM within 3 s ("the volume had no
+      lease"); the driver on `setup` raised `OrphanedVolume` ("attached to this node (SCSI 0:4) but nothing uses it: not
+      mounted, not locked, not in the Node's volumesInUse …"), `hypervolume_csi_orphan_volumes 1`; drive removed → lease
+      released within 30 s, gauge back to 0 on the next check (every 5 minutes)
+- [x] **Storage-ID change via `storage regenerate-id`, runbook §6, and restore** — PASS on rc.3 (2026-12-05): canary `sid-old`
+      on `setup2`; `regenerate-id` without `--confirm` refused (exit 2); with it a1417ca3-… → 17869c92-… (07:06:34),
+      audited at Warning. Each driver noticed on its next handshake (≤ 30 s): `StorageIdChanged` Node event, `/readyz`
+      "storage ID changed from … to … since the driver started", `storage_id_changed 1`; the canary pod kept running. Pod
+      deleted → NodeUnstage `Aborted` on every retry, old disk stayed attached (as documented). Runbook: cordon + drain,
+      `Remove-VMHardDiskDrive` on the host (lease released), then the staging mount of the detached disk was **still
+      mounted** (unstage stops at the storage-ID check before unmounting): `umount` added to the runbook, staging dir
+      removed, `k3s-agent` restarted (unstage retries stopped); both nodes relabelled, plugin pods deleted, uncordon →
+      `/readyz` ok, metric 0, a new PVC created and mounted on the new ID. Restored: marker copied back from a backup →
+      agent Warning "Storage ID … changed from 17869c92-… to a1417ca3-…", nodes relabelled back, plugin pods restarted,
+      the old canary PVC deleted through the normal path. Cosmetic: the regenerate-id audit line quotes the new ID but
+      not the old
 - [ ] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
       storage e2e suite on kubeadm and k3s
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;

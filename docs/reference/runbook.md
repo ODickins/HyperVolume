@@ -124,7 +124,7 @@ helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace 
 # k3s: the same plus the preset
 helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace --set image.registry=<registry/namespace> \
   -f charts/hypervolume-csi/values.k3s.yaml
-# optional ext4 class: add --set storageClasses.ext4.enabled=true
+# both StorageClasses (hypervolume-xfs, hypervolume-ext4) are installed; leave one out with --set storageClasses.<fs>.enabled=false
 kubectl -n "$NS" rollout status ds/"$DS" --timeout=5m
 kubectl -n "$NS" rollout status deploy/hypervolume-csi-resizer --timeout=2m
 ```
@@ -138,7 +138,7 @@ A kubelet root directory other than `/var/lib/kubelet` is `--set kubeletDir=<dir
 kubectl apply -k deploy/kubernetes
 kubectl -n "$NS" rollout status ds/"$DS" --timeout=5m
 kubectl -n "$NS" rollout status deploy/hypervolume-csi-resizer --timeout=2m
-# optional ext4 class: kubectl apply -f deploy/kubernetes/storageclass-ext4.yaml
+# both StorageClasses (hypervolume-xfs, hypervolume-ext4) are in the kustomization
 ```
 
 ### Step 4: verify
@@ -320,7 +320,8 @@ detached from this VM (`Get-VMHardDiskDrive -VMName <vm>`) and in the guest that
 (`findmnt | grep <pv>`), clear kubelet's record on the node:
 
 ```bash
-findmnt -rn -o TARGET | grep '/csi.hypervolume.io/'         # must not list the old volume's globalmount
+findmnt -rn -o TARGET,SOURCE | grep '/csi.hypervolume.io/'  # the old volume's globalmount, if still listed
+umount /var/lib/kubelet/plugins/kubernetes.io/csi/csi.hypervolume.io/<hash>/globalmount   # only if listed: unstage stops at the storage-ID check before it unmounts, so the mount of the detached disk stays (seen 2026-12-05)
 rm -rf /var/lib/kubelet/plugins/kubernetes.io/csi/csi.hypervolume.io/<hash>/   # the old volume's staging dir (vol_data.json names it)
 systemctl restart kubelet                                      # k3s: systemctl restart k3s (server) or k3s-agent
 ```
@@ -426,8 +427,7 @@ reports at Warning.
 2. Helm: `helm uninstall hypervolume-csi -n hypervolume-system`. It keeps the CSIDriver (`helm.sh/resource-policy:
    keep`); delete it with `kubectl delete csidriver csi.hypervolume.io` once no PV of the driver remains.
    Plain YAML: `kubectl delete -k deploy/kubernetes` (the node DaemonSet, the resizer and the CSIDriver; delete the
-   CSIDriver last if PVs remain, since kubelet needs it to unmount them), and
-   `kubectl delete -f deploy/kubernetes/storageclass-ext4.yaml` if it was applied.
+   CSIDriver last if PVs remain, since kubelet needs it to unmount them), (the StorageClasses too).
 3. Volumes that were `Retain`ed or left behind remain as VHDX files on the CSV (`<VHDX root>\<pool folder>\*.vhdx`);
    delete those only through the agent (`deleteVolume`) or after confirming no VM has them attached.
 4. `kubectl delete secret hypervolume-auth -n hypervolume-system` (if the namespace wasn't deleted with step 2; Helm never
@@ -490,8 +490,8 @@ Recover:
    ```
    then, if the agent still can't list the VMs, `& $agent volume release-lease --name <pv name> --confirm --force`
    (`--force` because Hyper-V can't confirm the VM is off; check it first).
-   **Hyper-V may start that VM again by itself** as soon as VMMS answers (seen 2026-12-04: the guest booted a second
-   after VMMS was resumed, with no `Start-VM`). So once VMMS answers, turn the VM off or remove the disk from it
+   **Hyper-V starts that VM again by itself** as soon as VMMS answers: a VM whose worker quits unexpectedly is
+   restarted by Hyper-V within a second (VMMS-Admin event 14070 "has quit unexpectedly"; verified 2026-12-04/05). So once VMMS answers, turn the VM off or remove the disk from it
    (`Stop-VM -TurnOff`, or `Remove-VMHardDiskDrive`) before anything else uses the volume; until then, don't attach it
    anywhere else by hand.
 

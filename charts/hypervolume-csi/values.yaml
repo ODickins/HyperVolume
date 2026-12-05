@@ -246,6 +246,9 @@ resizer:
 # (16k-256k), logbufs= (2-8), allocsize= (power of two, 4 KiB-1 GiB); ext4 also commit= (1-300),
 # data=ordered|writeback|journal, errors=remount-ro|panic. Conflicting pairs (noatime + relatime, discard + nodiscard,
 # one option twice with different values) and nouuid are refused. The schema checks the names; the driver the values.
+#
+# Both classes are installed by default (ext4 since rc.3 testing): a PVC chooses one by storageClassName, and at most
+# one may be the cluster default (isDefault).
 storageClasses:
   xfs:
     enabled: true
@@ -258,7 +261,7 @@ storageClasses:
     allowVolumeExpansion: true
     mountOptions: []
   ext4:
-    enabled: false
+    enabled: true
     name: hypervolume-ext4
     isDefault: false
     reclaimPolicy: Delete

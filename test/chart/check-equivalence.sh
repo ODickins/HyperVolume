@@ -2,9 +2,9 @@
 # The Helm chart (charts/hypervolume-csi, the source of truth) and the plain manifests (deploy/kubernetes) must
 # describe the same objects. Renders both and compares them object by object with test/chart/ChartCheck.cs.
 #
-#   plain: kubectl kustomize deploy/kubernetes + storageclass-ext4.yaml (the optional class, outside the kustomization)
-#   chart: helm template with the default values plus exactly two switches that turn on what the plain set has and the
-#          chart's defaults leave out: namespace.create=true (Namespace) and storageClasses.ext4.enabled=true.
+#   plain: kubectl kustomize deploy/kubernetes
+#   chart: helm template with the default values plus exactly one switch that turns on what the plain set has and the
+#          chart's defaults leave out: namespace.create=true (Namespace).
 #
 # Whitelisted differences (ChartCheck.cs, Allowed): Helm's labels on every object's metadata (helm.sh/chart,
 # app.kubernetes.io/managed-by, instance, version; never on pod templates or selectors) and
@@ -27,14 +27,10 @@ kustomize() {
     fi
 }
 
-{
-    kustomize
-    echo '---'
-    cat "$repo/deploy/kubernetes/storageclass-ext4.yaml"
-} > "$out/plain.yaml"
+kustomize > "$out/plain.yaml"
 
 helm template hypervolume-csi "$repo/charts/hypervolume-csi" --namespace "$namespace" \
-    --set namespace.create=true --set storageClasses.ext4.enabled=true > "$out/chart.yaml"
+    --set namespace.create=true > "$out/chart.yaml"
 
 echo "==> equivalence: deploy/kubernetes vs charts/hypervolume-csi (rendered in $out)"
 dotnet run --file "$repo/test/chart/ChartCheck.cs" -- equivalence "$out/plain.yaml" "$out/chart.yaml"
