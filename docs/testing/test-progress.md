@@ -204,6 +204,14 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       list` (share/local/packs); `support pack --latest` → 64 KiB zip, exit 0; unpacked with the inner zips (46 files):
       the pool key, with and without dashes, in **0** files; `support clean --older-than 1 --confirm` → nothing to
       delete, exit 0
+- [x] **Plan 05 extras** — PASS on rc.3 (2026-12-05): `--volume pvc-14af11c9-…` puts it first under TARGETED VOLUMES (state on one
+      line, its own detail file with log lines); a snapshot taken while logging at Debug has the pool key in 0 of 46
+      files (inner zips included); VHDX root unavailable (marker renamed) → written to `C:\ProgramData\HyperVolume\support\`
+      with the reason ("its marker '.hypervolume' is missing (the cluster volume may be offline)") and "no pool key could be
+      loaded …, so nothing was scrubbed"; a hand-made `_support` (inherits Authenticated Users: Modify) → local fallback,
+      "its permissions are UNSAFE (owned by or writable for NT AUTHORITY\Authenticated Users, BUILTIN\Users) …", its
+      permissions left untouched; a junction inside a snapshot → pack written with "… is a reparse point: not followed, not
+      packed", 0 entries from it. Nit: the UNSAFE list names BUILTIN\Users, which had read-only (RX) access only
 - [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
