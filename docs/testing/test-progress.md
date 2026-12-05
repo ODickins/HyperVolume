@@ -383,7 +383,14 @@ Found:
       `FileSystemResizePending`, grown at staging when the pod started (18 s incl. start); a second pod on the node with
       `readOnly: true` mounted `ro` and got "Read-only file system" on write; 3 → 4 GiB with the ro and rw pods both mounted
       grew through the rw mount (77 s), both see 3.9 GiB
-- [ ] `stats/summary` volume stats; `NodeGetVolumeHealth`; Prometheus scrape of every series
+- [x] **Volume stats and Prometheus** — PASS on rc.3 (2026-12-05): kubelet `stats/summary` carries capacity, used,
+      available, inodes and inodes used for xfs and ext4 volumes (also for a read-only mount), and
+      `kubelet_volume_stats_*` has them; the driver's `/metrics` exports every documented series (agent connections,
+      ready, waiting, request and RPC duration histograms, handshake warnings per code, node events, orphan volumes,
+      SCSI free slots, volumes attached/max, self-check, storage-ID change, pool used virtual bytes; pool quota is absent
+      for a pool without a quota, as documented)
+- [ ] `NodeGetVolumeHealth` end to end: needs kubelet's alpha `CSIVolumeHealth` feature gate (off on k3s; see the device
+      removal test)
 - [ ] Self-check failure (wrong `--kubelet-dir`); orphan event end to end; storage-ID change via `storage regenerate-id`
 - [ ] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
       storage e2e suite on kubeadm and k3s
