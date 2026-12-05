@@ -311,8 +311,11 @@ Fixed on `rc2-followups` (1cdefcf, 3761c24) and verified on the host with agent 
 - [x] **`logs --since 22:30`** accepted (was a usage error)
 - [ ] Repeat the `vmwp` kill with VMMS suspended: does Hyper-V always start the VM again by itself once VMMS answers
       (seen once, 2026-12-04)? Note the VM's settings (automatic start action, Gen2) either way
-- [ ] Size-read retry: no trigger on demand; watch for "Cannot read the virtual size" with writers running (seen twice
-      in 8 minutes on 0.1.1)
+- [x] **Size-read retry soak** — PASS on rc.3 (2026-12-04 23:13 → 2026-12-05 05:47 UTC, ~6.5 h, both writers appending
+      every second): no "Cannot read the virtual size" (no Warning at all) in the agent log, where 0.1.1 showed it twice
+      in 8 minutes; cluster checks every 30 min: nodes Ready, driver pods 0 restarts, `/readyz` ok, both writers gap-free
+      (split-writer 7943 → 31081, hung-writer 4783 → 27921). A successful retry isn't logged, so this shows the failure
+      no longer surfaces rather than how often it occurs
 
 Found:
 - [x] (fixed: one retry; needs a long run to confirm) **Virtual size read fails intermittently on busy volumes**: "Cannot read the virtual size … GetVirtualHardDiskSettingData
