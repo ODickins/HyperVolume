@@ -114,4 +114,49 @@ public sealed class ReviewRound4Tests
         Assert.Contains("can't be added", first.State.Reason, StringComparison.Ordinal);
         Assert.True(first.Events.Has(Ocfs2.Kubernetes.Ocfs2EventReasons.NotReady));
     }
+
+    // The agent answers detachSharedVolume with notReady while it may not release holder leases (disk removed, lease kept).
+    [Fact]
+    public async Task Unstage_DetachNotReady_IsRetryable_AndARetryWithNothingAttachedSucceeds()
+    {
+        using var node = new NodeHarness(_model, TestIds.Vm1);
+        _model.AddSharedVolume(TestIds.Pool, "pvc-1", 4L << 30).Formatted = true;
+        node.Operations.FsSize = 4L << 30;
+        Assert.True((await node.StageAsync("pvc-1")).IsOk);
+        _model.HolderReleaseBlocked = true;
+
+        var first = await node.Unstager.UnstageAsync(NodeHarness.IdOf("pvc-1"), node.Staging("pvc-1"), default);
+
+        Assert.Contains(first.Code, new[] { Grpc.Core.StatusCode.Unavailable, Grpc.Core.StatusCode.Aborted });
+        var volume = _model.SharedVolume(TestIds.Pool, "pvc-1")!;
+        Assert.Empty(volume.AttachedTo);              // the disk is gone
+        Assert.Contains(TestIds.Vm1, volume.Holders); // the lease stays
+
+        _model.HolderReleaseBlocked = false;          // the agent's window ended
+        var retry = await node.Unstager.UnstageAsync(NodeHarness.IdOf("pvc-1"), node.Staging("pvc-1"), default);
+        Assert.True(retry.IsOk, retry.Message);
+        Assert.Empty(volume.Holders);
+    }
+
+    [Fact]
+    public async Task Leave_HeartbeatDetachNotReady_LeavesTheRest_AndReportsIt()
+    {
+        var agent = new ModelSharedAgent(_model, TestIds.Vm1);
+        await agent.CreateAsync(Agent.SharedVolumeRef.Heartbeat, 1L << 30, 1, TestIds.StorageId, default);
+        await agent.AttachAsync(Agent.SharedVolumeRef.Heartbeat, TestIds.StorageId, default);
+        var configfs = new FakeConfigfs();
+        configfs.AddCluster("hvocfs2", [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true)], "R1", active: true);
+        var host = new FakeNodeHost("vm-0");
+        var events = new FakeEvents();
+        _model.HolderReleaseBlocked = true;
+        var leaver = new ClusterLeaver(new FakeScanner(), configfs, host, agent, events, Log.For<ClusterLeaver>());
+
+        var left = Assert.IsType<LeftCluster>((await leaver.LeaveAsync("hvocfs2", TestIds.StorageId, default)).Value);
+
+        Assert.Contains("notReady", left.Detail, StringComparison.Ordinal);
+        Assert.Contains("harmlessly", left.Detail, StringComparison.Ordinal);
+        Assert.Contains("cluster/hvocfs2", configfs.Removed);   // the rest of the leave happened
+        Assert.Contains("remove unit", host.Calls);
+        Assert.True(events.Has(Ocfs2.Kubernetes.Ocfs2EventReasons.Leave));
+    }
 }

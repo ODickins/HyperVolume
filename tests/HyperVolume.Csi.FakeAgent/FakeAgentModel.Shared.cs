@@ -339,10 +339,21 @@ public sealed partial class FakeAgentModel
     private static bool SameUuid(string a, string? b) =>
         b is not null && Guid.TryParse(a, out var x) && Guid.TryParse(b, out var y) ? x == y : string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// As the agent while it may not release holder leases (the pending window after an agent restart): a shared detach
+    /// still removes the disk but keeps the caller's holder lease and answers <c>notReady</c>.
+    /// </summary>
+    public bool HolderReleaseBlocked { get; set; }
+
     private AgentResponse DetachShared(FakeVm vm, FakePool pool, string name)
     {
         var volume = SharedVolumes.GetValueOrDefault((pool.Name, name));
         var was = volume is not null && volume.AttachedTo.Remove(vm.VmId);
+        if (HolderReleaseBlocked && volume is not null && volume.Holders.Contains(vm.VmId))
+        {
+            return Error(ErrorCode.NotReady, "The disk was removed, but the holder lease can't be released yet (the agent restarted recently); retry later.");
+        }
+
         volume?.Holders.Remove(vm.VmId);
         return new VolumeDetachedResponse { Pool = pool.Name, Name = name, WasAttached = was };
     }
