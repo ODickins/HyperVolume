@@ -73,20 +73,46 @@ public sealed class FakeSharedDiskHost(FakeHyperVHost hyperV) : ISharedDiskHost
     public async Task<DiskAttachResult> AttachSharedDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
     {
         Calls.Add($"attach {vmId}");
+        if (AttachThenFail)
+        {
+            // Hyper-V attached the disk but the call still reported a failure.
+            await hyperV.AttachDiskAsync(vmId, path, cancellationToken);
+            return new HyperVError("job reported failure after adding the disk (test)", "job error 32768");
+        }
+
         return AttachError is { } error ? error : await hyperV.AttachDiskAsync(vmId, path, cancellationToken);
     }
 
-    public async Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken)
+    /// <summary>The next attaches succeed in Hyper-V but answer a (non-timeout) failure.</summary>
+    public bool AttachThenFail { get; set; }
+
+    /// <summary>Runs inside every resize (to observe what is held while the Hyper-V job runs).</summary>
+    public Func<Task>? DuringResize { get; set; }
+
+    public async Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, IReadOnlyCollection<string> recordedMembers, CancellationToken cancellationToken)
     {
         Calls.Add($"remove {vmId}");
+        if (Path.GetExtension(disk.Path).Equals(".avhdx", StringComparison.OrdinalIgnoreCase))
+        {
+            // A VHD Set member (the exclusive fake, like CimHyperVHost, refuses every .avhdx): taken off the VM here.
+            var vm = hyperV.Get(vmId);
+            hyperV.SetDisks(vmId, [.. vm.Disks.Where(d => d != disk)]);
+            return new DiskRemoved();
+        }
+
         return await hyperV.RemoveDiskAsync(vmId, disk, cancellationToken);
     }
 
-    public Task<DiskResizeResult> ResizeVhdSetAsync(string path, long sizeBytes, CancellationToken cancellationToken)
+    public async Task<DiskResizeResult> ResizeVhdSetAsync(string path, long sizeBytes, CancellationToken cancellationToken)
     {
         Calls.Add($"resize {sizeBytes}");
+        if (DuringResize is { } hook)
+        {
+            await hook();
+        }
+
         Sizes[path] = sizeBytes;
-        return Task.FromResult<DiskResizeResult>(new VirtualDiskResized(path, sizeBytes));
+        return new VirtualDiskResized(path, sizeBytes);
     }
 
     public Task<VirtualDiskInfoResult> GetVhdSetInfoAsync(string path, CancellationToken cancellationToken)
@@ -116,10 +142,18 @@ public sealed class FakeClusterVmSettings : IClusterVmSettingsLookup
 
     public int Calls { get; private set; }
 
-    public Task<ClusterVmSettingsResult> GetAsync(Guid vmId, CancellationToken cancellationToken)
+    /// <summary>Runs inside every lookup (to observe what the caller holds while a slow lookup runs).</summary>
+    public Func<Task>? DuringGet { get; set; }
+
+    public async Task<ClusterVmSettingsResult> GetAsync(Guid vmId, CancellationToken cancellationToken)
     {
         Calls++;
-        return Task.FromResult(Results.TryGetValue(vmId, out var result) ? result : new ClusterVmSettingsResult(new VmNotClustered()));
+        if (DuringGet is { } hook)
+        {
+            await hook();
+        }
+
+        return Results.TryGetValue(vmId, out var result) ? result : new ClusterVmSettingsResult(new VmNotClustered());
     }
 }
 

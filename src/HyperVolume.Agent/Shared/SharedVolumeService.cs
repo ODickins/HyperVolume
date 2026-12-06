@@ -70,6 +70,9 @@ public sealed class SharedVolumeService(
     /// <summary>How long a request waits for <c>volume.lock</c> (tests shorten it).</summary>
     internal TimeSpan VolumeLockTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>The three-way file and folder stat (found / confirmed not found / can't tell); tests inject failures.</summary>
+    internal Func<string, VolumeFileStat> StatFile { get; init; } = VolumeFiles.Stat;
+
     private bool Enabled => sharedOptions.CurrentValue.Enabled;
 
     // ---- create ----
@@ -94,6 +97,16 @@ public sealed class SharedVolumeService(
             return error;
         }
 
+        // D9 gates only new volumes: a retried create of an existing volume answers as it always would, whatever the
+        // opt-in says (reads take no lock; an existing record of another size, or a ready one, never changes here).
+        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        {
+            case SharedRecordFound { Record: var existing } when existing.SizeBytes != size:
+                return Error(ErrorCode.AlreadyExists, $"Shared volume {target.Key} already exists with size {existing.SizeBytes} bytes (requested {size}).");
+            case SharedRecordFound { Record: { IsReady: true } existing }:
+                return SharedVolumeOf(target, existing.SizeBytes, created: false);
+        }
+
         using var poolLock = await poolLocks.AcquireAsync(target.Pool.Name, cancellationToken).ConfigureAwait(false);
         IDisposable quotaHandle;
         switch ((await poolQuotaLock.AcquireAsync(target.PoolPath, cancellationToken).ConfigureAwait(false)).Value)
@@ -110,20 +123,47 @@ public sealed class SharedVolumeService(
 
         using var quota = quotaHandle;
         using var volumeLock = await locks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
-
-        // D9: the opt-in gates only new volumes (an existing one of the same size is still a success below only once
-        // the gate passed: a disabled storage creates nothing).
         if (!Enabled)
         {
             logger.LogDebug("Refused to create shared volume {Volume} for VM {VmId}: SharedVolumes.Enabled is false", target.Key, target.VmId);
             return Refused(SharedRefusalReason.SharedVolumesUnavailable, UnavailableMessage);
         }
 
-        if (EnsureFolder(target) is { } folderError)
+        // The limits come before any folder is made, so a refusal leaves nothing behind (an empty folder would keep
+        // 'pool remove' refusing). A volume found 'creating' is completed without them (its size is already counted).
+        var limitsChecked = false;
+        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        {
+            case SharedRecordAbsent:
+                if (await CheckCreateLimitsAsync(target, size, cancellationToken).ConfigureAwait(false) is { } limitError)
+                {
+                    return limitError;
+                }
+
+                limitsChecked = true;
+                break;
+            case SharedRecordUnreadable unreadable:
+                logger.LogWarning("volume.json of shared volume {Volume} is unreadable ({Reason}); createSharedVolume answered notReady", target.Key, unreadable.Reason);
+                return Error(ErrorCode.NotReady, $"The record of shared volume {target.Key} can't be read right now; retry. The agent log on the Hyper-V host has the details.");
+        }
+
+        if (EnsureFolder(target, out var createdFolder) is { } folderError)
         {
             return folderError;
         }
 
+        var response = await CreateInFolderAsync(target, size, request.Slots, limitsChecked, cancellationToken).ConfigureAwait(false);
+        if (createdFolder && response.Value is not SharedVolumeResponse)
+        {
+            RemoveFolderIfEmpty(target.Folder);
+        }
+
+        return response;
+    }
+
+    /// <summary>The create steps under <c>volume.lock</c> (taken and released here, so the caller can remove an empty folder after).</summary>
+    private async Task<AgentResponse> CreateInFolderAsync(Target target, long size, int slots, bool limitsChecked, CancellationToken cancellationToken)
+    {
         using var fileLock = await LockFileAsync(target, cancellationToken).ConfigureAwait(false);
         if (fileLock is null || fileLock == MissingFolder)
         {
@@ -131,7 +171,6 @@ public sealed class SharedVolumeService(
         }
 
         SharedVolumeRecord record;
-        var now = timeProvider.GetUtcNow();
         switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
         {
             case SharedRecordFound { Record: var existing } when existing.SizeBytes != size:
@@ -146,20 +185,19 @@ public sealed class SharedVolumeService(
                 logger.LogWarning("volume.json of shared volume {Volume} is unreadable ({Reason}); createSharedVolume answered notReady", target.Key, unreadable.Reason);
                 return Error(ErrorCode.NotReady, $"The record of shared volume {target.Key} can't be read right now; retry. The agent log on the Hyper-V host has the details.");
             case SharedRecordAbsent:
-                if (File.Exists(target.DiskPath))
+                switch (StatFile(target.DiskPath).Value)
                 {
-                    logger.LogError("Shared volume folder {Folder} holds a {Disk} without a volume.json; not touched", target.Folder, SharedVolumeFiles.DiskFileName);
-                    return Refused(SharedRefusalReason.SharedVolumeUnexpectedFiles, $"Shared volume {target.Key}'s folder holds a disk the agent has no record of; nothing was changed. An administrator checks it ('shared show').");
+                    case VolumeFileFound:
+                        logger.LogError("Shared volume folder {Folder} holds a {Disk} without a volume.json; not touched", target.Folder, SharedVolumeFiles.DiskFileName);
+                        return Refused(SharedRefusalReason.SharedVolumeUnexpectedFiles, $"Shared volume {target.Key}'s folder holds a disk the agent has no record of; nothing was changed. An administrator checks it ('shared show').");
+                    case VolumeFileStatFailed failed:
+                        return CantTell(target, failed.Reason);
                 }
 
-                if (!target.Key.IsHeartbeat && await CheckLimitsAsync(target, size, size, isCreate: true, cancellationToken).ConfigureAwait(false) is { } limitError)
+                // Only when the volume appeared and went between the check above and the lock.
+                if (!limitsChecked && await CheckCreateLimitsAsync(target, size, cancellationToken).ConfigureAwait(false) is { } limitError)
                 {
                     return limitError;
-                }
-
-                if (target.Key.IsHeartbeat && await CheckSpaceOnlyAsync(target, size) is { } spaceError)
-                {
-                    return spaceError;
                 }
 
                 record = new SharedVolumeRecord
@@ -169,8 +207,8 @@ public sealed class SharedVolumeService(
                     Kind = target.Key.IsHeartbeat ? SharedRecordKind.O2hb : SharedRecordKind.Ocfs2,
                     SizeBytes = size,
                     Members = [],
-                    Slots = request.Slots,
-                    CreatedUtc = now,
+                    Slots = slots,
+                    CreatedUtc = timeProvider.GetUtcNow(),
                     AgentVersion = Hosting.AgentInfo.Version,
                     State = SharedRecordState.Creating,
                 };
@@ -186,17 +224,22 @@ public sealed class SharedVolumeService(
         }
 
         var createdNow = false;
-        if (!File.Exists(target.DiskPath))
+        switch (StatFile(target.DiskPath).Value)
         {
-            switch ((await disks.CreateVhdSetAsync(target.DiskPath, size, cancellationToken).ConfigureAwait(false)).Value)
-            {
-                case VhdSetCreated:
-                    createdNow = true;
-                    break;
-                case HyperVError hyperVError:
-                    logger.LogError("Could not create the VHD Set of shared volume {Volume} for VM {VmId}: {Error}", target.Key, target.VmId, hyperVError.Message);
-                    return VolumeRequestHandler.HyperVFailure($"Hyper-V could not create shared volume {target.Key}", hyperVError);
-            }
+            case VolumeFileStatFailed failed:
+                return CantTell(target, failed.Reason);
+            case VolumeFileNotFound:
+                switch ((await disks.CreateVhdSetAsync(target.DiskPath, size, cancellationToken).ConfigureAwait(false)).Value)
+                {
+                    case VhdSetCreated:
+                        createdNow = true;
+                        break;
+                    case HyperVError hyperVError:
+                        logger.LogError("Could not create the VHD Set of shared volume {Volume} for VM {VmId}: {Error}", target.Key, target.VmId, hyperVError.Message);
+                        return VolumeRequestHandler.HyperVFailure($"Hyper-V could not create shared volume {target.Key}", hyperVError);
+                }
+
+                break;
         }
 
         // Members (recorded now: Hyper-V may not tell later while the set is in use on a CSV).
@@ -223,10 +266,17 @@ public sealed class SharedVolumeService(
 
         record = record with { Members = [member] };
 
-        // Persistent reservations: the folder first; if Hyper-V refuses a folder argument, the new .vhds (verify on a host).
+        // Persistent reservations: the folder first. Hyper-V may refuse a folder argument (as a failed call or as a
+        // failed job: verify on a host), so any folder result but "supported" is followed by the new .vhds, and only the
+        // .vhds result decides "unsupported" (and the roll-back).
         var validation = (await disks.ValidateSharedStorageAsync(target.Folder, cancellationToken).ConfigureAwait(false)).Value;
-        if (validation is HyperVError)
+        if (validation is not SharedStorageSupported)
         {
+            if (validation is SharedStorageUnsupported folderAnswer)
+            {
+                logger.LogDebug("Persistent reservation validation of shared volume {Volume}'s folder said unsupported ({Reason}); validating its disk.vhds", target.Key, folderAnswer.Reason);
+            }
+
             validation = (await disks.ValidateSharedStorageAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value;
         }
 
@@ -260,6 +310,36 @@ public sealed class SharedVolumeService(
 
         logger.LogInformation("Created shared volume {Volume} ({SizeBytes} bytes, {Slots} slots, member {Member}) for VM {VmId}", target.Key, size, record.Slots, member, target.VmId);
         return SharedVolumeOf(target, size, created: true);
+    }
+
+    /// <summary>D8 for a new volume: the pool limits for a data volume; only the CSV reserve for the heartbeat volume.</summary>
+    private async Task<ErrorResponse?> CheckCreateLimitsAsync(Target target, long size, CancellationToken cancellationToken) =>
+        target.Key.IsHeartbeat
+            ? await CheckSpaceOnlyAsync(target, size).ConfigureAwait(false)
+            : await CheckLimitsAsync(target, size, size, isCreate: true, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>A stat that can't tell (the reason, which may name paths, is logged): <c>notReady</c>, nothing touched.</summary>
+    private ErrorResponse CantTell(Target target, string reason)
+    {
+        LogThrottled(target.VmId, "Can't tell whether a file of shared volume {Volume} exists ({Reason}); answered notReady", target.Key, reason);
+        return Error(ErrorCode.NotReady, $"Whether shared volume {target.Key}'s files exist can't be told right now (file system error); retry.");
+    }
+
+    /// <summary>Removes a volume folder this request created when it is empty again (best effort).</summary>
+    private void RemoveFolderIfEmpty(string folder)
+    {
+        try
+        {
+            if (!Directory.EnumerateFileSystemEntries(folder).Any())
+            {
+                Directory.Delete(folder, recursive: false);
+                logger.LogDebug("Removed the empty shared volume folder {Folder} this request had created", folder);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug("Could not remove the empty shared volume folder {Folder}: {Error}", folder, ex.Message);
+        }
     }
 
     /// <summary>Removes the files the same create just made (storage can't share): the <c>.vhds</c>, its member and the record.</summary>
@@ -379,7 +459,18 @@ public sealed class SharedVolumeService(
                     return VolumeRequestHandler.HyperVFailure($"Hyper-V could not attach shared volume {target.Key} to VM {me.Name}", timedOut);
                 case HyperVError hyperVError:
                     logger.LogError("Could not attach shared volume {Volume} to VM {VmName} ({VmId}): {Error}", target.Key, me.Name, me.Id, hyperVError.Message);
-                    await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
+
+                    // "Attached ⇒ a holder lease exists": release only when a fresh listing confirms the disk isn't on the
+                    // VM (a failed call can still have attached it); otherwise the reconciler sorts it out.
+                    if (weTookLease && await FindMachinesAsync(target.VmId, cancellationToken).ConfigureAwait(false) is { Me: { } after } && SharedDisksOf(after, target) is null)
+                    {
+                        await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
+                    }
+                    else if (weTookLease)
+                    {
+                        logger.LogWarning("Kept the holder lease of VM {VmName} on shared volume {Volume}: Hyper-V may have attached it after all (or the VMs can't be listed); the reconciler releases it if not", me.Name, target.Key);
+                    }
+
                     return VolumeRequestHandler.HyperVFailure($"Hyper-V could not attach shared volume {target.Key} to VM {me.Name}", hyperVError);
             }
 
@@ -605,10 +696,33 @@ public sealed class SharedVolumeService(
 
         // Only the caller's own attachments; another VM's are never touched.
         var mine = me.Disks.Where(d => SharedVolumeFiles.ParseDisk(target.Root, d.Path)?.Key == target.Key).ToList();
+
+        // A VHD Set member is detached only when volume.json records it (the invariant: never any other .avhdx).
+        IReadOnlyList<string> members = [];
+        if (mine.Any(d => SharedVolumeFiles.ParseDisk(target.Root, d.Path) is { IsMember: true }))
+        {
+            switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+            {
+                case SharedRecordFound found:
+                    members = found.Record.Members;
+                    break;
+                case SharedRecordUnreadable unreadable:
+                    LogThrottled(me.Id, "Shared volume {Volume}: Hyper-V reports a VHD Set member attached to VM {VmName}, but volume.json can't be read ({Reason}); detach answered notReady", target.Key, me.Name, unreadable.Reason);
+                    return Error(ErrorCode.NotReady, $"The record of shared volume {target.Key} can't be read right now; retry.");
+            }
+
+            if (mine.FirstOrDefault(d => !SharedVolumeFiles.IsRemovable(target.Root, d.Path, members)) is { } unrecorded)
+            {
+                logger.LogError("Not detaching {File} of shared volume {Volume} from VM {VmName} ({VmId}): volume.json doesn't record it as the VHD Set's member (a checkpoint or a backup product may have added it); resolve it by hand",
+                    Path.GetFileName(unrecorded.Path), target.Key, me.Name, me.Id);
+                return Error(ErrorCode.HyperVError, $"Shared volume {target.Key} is attached to VM {me.Name} through a file its record doesn't list ({VolumeFiles.FileNameOf(unrecorded.Path)}); nothing was detached. The agent log on the Hyper-V host has the details.");
+            }
+        }
+
         foreach (var disk in mine)
         {
             changeMark.Set();
-            if ((await disks.RemoveSharedDiskAsync(me.Id, disk, cancellationToken).ConfigureAwait(false)).Value is HyperVError hyperVError)
+            if ((await disks.RemoveSharedDiskAsync(me.Id, disk, members, cancellationToken).ConfigureAwait(false)).Value is HyperVError hyperVError)
             {
                 logger.LogError("Could not detach shared volume {Volume} from VM {VmName} ({VmId}): {Error}", target.Key, me.Name, me.Id, hyperVError.Message);
                 return VolumeRequestHandler.HyperVFailure($"Hyper-V could not detach shared volume {target.Key} from VM {me.Name}", hyperVError);
@@ -721,6 +835,10 @@ public sealed class SharedVolumeService(
             return limitError;
         }
 
+        // volume.lock isn't held across the Hyper-V job (other nodes' attaches and claims don't wait on it); the pool
+        // locks, _quota.lock (one resize per pool across hosts) and this volume's SharedVolumeLocks entry still are, and
+        // a delete elsewhere is refused while the caller's holder lease exists.
+        fileLock.Dispose();
         switch ((await disks.ResizeVhdSetAsync(target.DiskPath, size, cancellationToken).ConfigureAwait(false)).Value)
         {
             case VirtualDiskResized:
@@ -730,7 +848,22 @@ public sealed class SharedVolumeService(
                 return VolumeRequestHandler.HyperVFailure($"Hyper-V could not resize shared volume {target.Key}", hyperVError);
         }
 
-        if (SharedFileStore.WriteRecord(target.RecordPath, record with { SizeBytes = size }) is { } sizeError)
+        using var relock = await LockFileAsync(target, cancellationToken).ConfigureAwait(false);
+        if (relock is null || relock == MissingFolder
+            || SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value is not SharedRecordFound { Record: var latest })
+        {
+            // The set is grown; a retry (idempotent: live size = target) records the size.
+            return Error(ErrorCode.NotReady, $"Shared volume {target.Key} was resized, but its record can't be updated right now; retry.");
+        }
+
+        record = latest.SizeBytes >= size ? latest : latest with { SizeBytes = size };
+        if (record.SizeBytes == latest.SizeBytes)
+        {
+            logger.LogInformation("Resized shared volume {Volume} from {OldSizeBytes} to {SizeBytes} bytes for VM {VmId}", target.Key, current, size, target.VmId);
+            return SharedVolumeOf(target, size, resized: true);
+        }
+
+        if (SharedFileStore.WriteRecord(target.RecordPath, record) is { } sizeError)
         {
             logger.LogError("Resized shared volume {Volume}, but could not record its size: {Error}", target.Key, sizeError);
             return Error(ErrorCode.NotReady, $"Shared volume {target.Key} was resized, but its record can't be written right now; retry.");
@@ -762,7 +895,7 @@ public sealed class SharedVolumeService(
 
             var holder = machines.All.FirstOrDefault(vm => SharedDisksOf(vm, target) is not null);
             return new SharedAttachmentCheck(holder is null ? null : $"{holder.Name} ({holder.State})", null);
-        }, cancellationToken, VolumeLockTimeout).ConfigureAwait(false);
+        }, cancellationToken, VolumeLockTimeout, StatFile).ConfigureAwait(false);
 
         switch (outcome.Value)
         {
@@ -996,21 +1129,41 @@ public sealed class SharedVolumeService(
         }
 
         using var volumeLock = await locks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
-        var recordPath = SharedVolumeFiles.ClusterRecordPath(target.Root, target.Pool.Name);
-        if (!Directory.Exists(target.Folder))
+        var createdFolder = false;
+        switch (StatFile(target.Folder).Value)
         {
-            // The folder is created by the first put, never while the opt-in is off.
-            if (!Enabled)
-            {
-                return Refused(SharedRefusalReason.SharedVolumesUnavailable, UnavailableMessage);
-            }
+            case VolumeFileStatFailed failed:
+                return CantTell(target, failed.Reason);
+            case VolumeFileNotFound:
+                // No folder, so no record: the creating put is judged by the rules first (refused while the opt-in is
+                // off, an invalid record, a non-zero generation), and the folder is made only for a put they allow.
+                var creating = SharedClusterRecordRules.Check(null, request.Record, request.ExpectedGeneration, target.VmId, Enabled, timeProvider.GetUtcNow(), _ => true);
+                if (creating.Value is not ClusterRecordPutAllowed)
+                {
+                    return PutAnswer(target, creating);
+                }
 
-            if (EnsureFolder(target) is { } folderError)
-            {
-                return folderError;
-            }
+                if (EnsureFolder(target, out createdFolder) is { } folderError)
+                {
+                    return folderError;
+                }
+
+                break;
         }
 
+        var response = await PutInFolderAsync(target, request, cancellationToken).ConfigureAwait(false);
+        if (createdFolder && response.Value is not SharedClusterRecordResponse)
+        {
+            RemoveFolderIfEmpty(target.Folder);
+        }
+
+        return response;
+    }
+
+    /// <summary>The compare-and-swap under the <c>_o2hb</c> <c>volume.lock</c> (taken and released here).</summary>
+    private async Task<AgentResponse> PutInFolderAsync(Target target, PutSharedClusterRecordRequest request, CancellationToken cancellationToken)
+    {
+        var recordPath = SharedVolumeFiles.ClusterRecordPath(target.Root, target.Pool.Name);
         using var fileLock = await LockFileAsync(target, cancellationToken).ConfigureAwait(false);
         if (fileLock is null || fileLock == MissingFolder)
         {
@@ -1049,18 +1202,27 @@ public sealed class SharedVolumeService(
 
         var decision = SharedClusterRecordRules.Check(stored, request.Record, request.ExpectedGeneration, target.VmId, Enabled, now,
             oldVm => holdsHeartbeat.GetValueOrDefault(oldVm, true));
+        if (decision.Value is ClusterRecordPutAllowed allowed)
+        {
+            if (SharedFileStore.WriteAtomic(recordPath, SharedFileStore.Serialize(allowed.Record)) is { } writeError)
+            {
+                logger.LogError("Could not write the OCFS2 cluster record of pool {Pool}: {Error}", target.Pool.Name, writeError);
+                return Error(ErrorCode.NotReady, "The pool's OCFS2 cluster record can't be written right now; retry.");
+            }
+
+            logger.LogInformation("OCFS2 cluster record of pool {Pool} now at generation {Generation} (put by VM {VmId}{Rebound})",
+                target.Pool.Name, allowed.Record.Generation, target.VmId, allowed.Rebound ? ", a re-bind" : "");
+            return new SharedClusterRecordResponse { Record = allowed.Record };
+        }
+
+        return PutAnswer(target, decision);
+    }
+
+    /// <summary>The reply for a put the rules didn't allow.</summary>
+    private AgentResponse PutAnswer(Target target, ClusterRecordPutDecision decision)
+    {
         switch (decision.Value)
         {
-            case ClusterRecordPutAllowed allowed:
-                if (SharedFileStore.WriteAtomic(recordPath, SharedFileStore.Serialize(allowed.Record)) is { } writeError)
-                {
-                    logger.LogError("Could not write the OCFS2 cluster record of pool {Pool}: {Error}", target.Pool.Name, writeError);
-                    return Error(ErrorCode.NotReady, "The pool's OCFS2 cluster record can't be written right now; retry.");
-                }
-
-                logger.LogInformation("OCFS2 cluster record of pool {Pool} now at generation {Generation} (put by VM {VmId}{Rebound})",
-                    target.Pool.Name, allowed.Record.Generation, target.VmId, allowed.Rebound ? ", a re-bind" : "");
-                return new SharedClusterRecordResponse { Record = allowed.Record };
             case ClusterRecordGenerationConflict conflict:
                 return Error(ErrorCode.LeaseConflict, conflict.Message);
             case ClusterRecordFeatureDisabled disabled:
@@ -1122,8 +1284,10 @@ public sealed class SharedVolumeService(
     }
 
     /// <summary>Creates <c>_shared</c>, <c>_shared\&lt;pool&gt;</c> and the volume folder with the pool-folder ACL, only while the root is available and its marker exists.</summary>
-    private ErrorResponse? EnsureFolder(Target target)
+    /// <param name="createdVolumeFolder">This call created the volume's own folder (the caller removes it again, empty, on a refusal).</param>
+    private ErrorResponse? EnsureFolder(Target target, out bool createdVolumeFolder)
     {
+        createdVolumeFolder = false;
         if (vhdRoot.RequireAvailable().Value is not VhdRootReady)
         {
             return Error(ErrorCode.VhdRootUnavailable, VhdRootUnavailable.WireMessage);
@@ -1133,9 +1297,12 @@ public sealed class SharedVolumeService(
         {
             foreach (var folder in new[] { SharedVolumeFiles.SharedRoot(target.Root), SharedVolumeFiles.PoolFolder(target.Root, target.Key.Pool), target.Folder })
             {
-                if (Directory.Exists(folder))
+                switch (StatFile(folder).Value)
                 {
-                    continue;
+                    case VolumeFileFound:
+                        continue;
+                    case VolumeFileStatFailed failed:
+                        return CantTell(target, failed.Reason);
                 }
 
                 // The monitor's view can be a poll old: re-check the marker right before creating anything.
@@ -1146,6 +1313,7 @@ public sealed class SharedVolumeService(
                 }
 
                 folderCreator.Create(folder);
+                createdVolumeFolder = folder == target.Folder;
                 logger.LogInformation("Created shared volume folder {Folder}", folder);
             }
 

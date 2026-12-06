@@ -38,8 +38,15 @@ public sealed class SharedVolumesCollector : ISupportCollector
         }
 
         var sharedRoot = SharedVolumeFiles.SharedRoot(root);
+        if (SharedVolumeFiles.IsReparsePoint(sharedRoot))
+        {
+            // Never followed (as every folder below): reported, not read.
+            output.Json("hypervolume/shared.json", new JsonObject { ["sharedFolder"] = VolumeFiles.SharedFolder, ["reparsePoint"] = true });
+            return Task.CompletedTask;
+        }
+
         var pools = new JsonArray();
-        foreach (var poolFolder in Directory.EnumerateDirectories(sharedRoot).Order(StringComparer.Ordinal))
+        foreach (var poolFolder in SafeDirectories(sharedRoot))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var pool = Path.GetFileName(poolFolder);

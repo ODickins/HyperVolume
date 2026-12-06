@@ -399,19 +399,20 @@ public static class SharedCommand
 
     private static async Task<int> ResetAsync(string root, SharedVolumeKey key, Args parsed, SharedCommandContext context, CancellationToken cancellationToken)
     {
-        // The guard: no node may still be in the cluster (a holder lease on _o2hb means a node may still heartbeat).
-        switch (HolderLeaseStore.List(SharedVolumeFiles.VolumeFolder(root, key), key, Ttl(root)).Value)
-        {
-            case HolderLeasesListed { Files.Count: > 0 } listed:
-                return RefuseRecord(context, key, "ocfs2-reset-record",
-                    $"the heartbeat volume still has holder leases ({string.Join(", ", listed.Files.Select(f => f.FileName))}): every node must leave first (a VM whose leave couldn't detach the heartbeat volume must be powered off, which frees its lease).");
-            case HolderLeasesUnlisted unlisted:
-                return RefuseRecord(context, key, "ocfs2-reset-record", $"the heartbeat volume's holder leases can't be listed ({unlisted.Reason}).");
-        }
-
         int? Number(string flag) => parsed.Value(flag) is { } text ? int.Parse(text, CultureInfo.InvariantCulture) : null;
+        var ttl = Ttl(root);
         return await EditRecordAsync(root, key, context, "ocfs2-reset-record", record =>
         {
+            // The guard, checked under volume.lock (an attach takes its holder lease under the same lock): no node may
+            // still be in the cluster (a holder lease on _o2hb means a node may still heartbeat).
+            switch (HolderLeaseStore.List(SharedVolumeFiles.VolumeFolder(root, key), key, ttl).Value)
+            {
+                case HolderLeasesListed { Files.Count: > 0 } listed:
+                    return (null, $"the heartbeat volume still has holder leases ({string.Join(", ", listed.Files.Select(f => f.FileName))}): every node must leave first (a VM whose leave couldn't detach the heartbeat volume must be powered off, which frees its lease).");
+                case HolderLeasesUnlisted unlisted:
+                    return (null, $"the heartbeat volume's holder leases can't be listed ({unlisted.Reason}).");
+            }
+
             var reset = record with
             {
                 Nodes = [],

@@ -214,6 +214,17 @@ public sealed class SharedCommandTests : IDisposable
         Assert.Contains("node-0", attached.Error, StringComparison.Ordinal);
         _hyperV.RemoveVm(node.Id);
 
+        // Without a volume.json nothing proves the disk.vhds is the heartbeat volume's: unexpected, nothing deleted.
+        var unrecorded = await Shared("delete-o2hb", "--confirm");
+        Assert.Equal(SharedCommand.ExitFailure, unrecorded.ExitCode);
+        Assert.Contains("didn't record", unrecorded.Error, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(HeartbeatFolder, SharedVolumeFiles.DiskFileName)));
+
+        File.WriteAllBytes(SharedVolumeFiles.RecordPath(Root, Heartbeat), SharedFileStore.Serialize(new SharedVolumeRecord
+        {
+            Pool = "_default", Name = "_o2hb", Kind = SharedRecordKind.O2hb, SizeBytes = 1 << 30, Members = [], Slots = 1,
+            CreatedUtc = Now, AgentVersion = "test", State = SharedRecordState.Ready,
+        }));
         var deleted = await Shared("delete-o2hb", "--confirm");
         Assert.Equal(SharedCommand.ExitSuccess, deleted.ExitCode);
         Assert.False(Directory.Exists(HeartbeatFolder));
