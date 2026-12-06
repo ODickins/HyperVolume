@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Every static check of the Helm chart (charts/hypervolume-csi); CI's chart job runs it, and it runs locally too.
 #   1. chart version and appVersion = the product Version in Directory.Build.props;
-#   2. helm lint --strict with the default values, values.k3s.yaml and ci/all-on-values.yaml;
-#   3. helm template for kubeadm (defaults), k3s and all-on, then kubeconform -strict against Kubernetes 1.35.0 (the
+#   2. helm lint --strict with the default values, values.k3s.yaml, values.microk8s.yaml and ci/all-on-values.yaml;
+#   3. helm template for kubeadm (defaults), k3s, MicroK8s and all-on (MicroK8s: every kubelet host path under the
+#      snap's kubelet dir, none left at /var/lib/kubelet), then kubeconform -strict against Kubernetes 1.35.0 (the
 #      minimum) and 1.37.0 (the latest), with the Prometheus Operator CRD schemas (PodMonitor, PrometheusRule) from
 #      the datreeio/CRDs-catalog, pinned by commit;
 #   4. the render guards: a key value under auth and clashing ports must fail with their messages;
@@ -35,12 +36,26 @@ fi
 echo "==> 2. helm lint --strict"
 helm lint --strict "$chart"
 helm lint --strict "$chart" -f "$chart/values.k3s.yaml"
+helm lint --strict "$chart" -f "$chart/values.microk8s.yaml"
 # (helm lint has no --api-versions: the PodMonitor/PrometheusRule are skipped here and rendered in step 3.)
 helm lint --strict "$chart" -f "$chart/ci/all-on-values.yaml"
 
 echo "==> 3. helm template + kubeconform (1.35.0, 1.37.0)"
 helm template hypervolume-csi "$chart" -n "$namespace" > "$out/kubeadm.yaml"
 helm template hypervolume-csi "$chart" -n "$namespace" -f "$chart/values.k3s.yaml" > "$out/k3s.yaml"
+helm template hypervolume-csi "$chart" -n "$namespace" -f "$chart/values.microk8s.yaml" > "$out/microk8s.yaml"
+microk8s_kubelet=/var/snap/microk8s/common/var/lib/kubelet
+for render in "$out/microk8s.yaml"; do
+    # Every kubelet path must be the snap's: strip it, then no /var/lib/kubelet may remain anywhere in the render.
+    if sed "s#$microk8s_kubelet##g" "$render" | grep -n '/var/lib/kubelet'; then
+        echo "FAILED: $(basename "$render") still has a /var/lib/kubelet host path (above); values.microk8s.yaml must move them all." >&2; exit 1
+    fi
+    for expected in "--kubelet-dir=$microk8s_kubelet" "--kubelet-registration-path=$microk8s_kubelet/plugins/" \
+                    "path: $microk8s_kubelet" "path: $microk8s_kubelet/plugins_registry" "mountPath: $microk8s_kubelet"; do
+        grep -qF -- "$expected" "$render" || { echo "FAILED: $(basename "$render") lacks '$expected'." >&2; exit 1; }
+    done
+done
+echo "    MicroK8s: every kubelet host path is under $microk8s_kubelet"
 helm template hypervolume-csi "$chart" -n "$namespace" -f "$chart/ci/all-on-values.yaml" "${monitoring_apis[@]}" > "$out/all-on.yaml"
 grep -q '^kind: PodMonitor' "$out/all-on.yaml" && grep -q '^kind: PrometheusRule' "$out/all-on.yaml" \
     || { echo "FAILED: the all-on render has no PodMonitor/PrometheusRule." >&2; exit 1; }
@@ -51,7 +66,7 @@ for version in 1.35.0 1.37.0; do
     echo "    Kubernetes $version"
     kubeconform -strict -summary -kubernetes-version "$version" \
         -schema-location default -schema-location "$crds_catalog" \
-        "$out/kubeadm.yaml" "$out/k3s.yaml" "$out/all-on.yaml"
+        "$out/kubeadm.yaml" "$out/k3s.yaml" "$out/microk8s.yaml" "$out/all-on.yaml"
 done
 
 echo "==> 4. render guards"

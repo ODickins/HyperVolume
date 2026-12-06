@@ -75,6 +75,26 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       interleaving
 - [ ] Live migration of a node VM between two hosts on the same CSV (needs a second host)
 
+## 1b. MicroK8s (Ubuntu snap; kubelet root `/var/snap/microk8s/common/var/lib/kubelet`)
+MicroK8s keeps kubelet's `pods/`, `plugins/` and `plugins_registry/` under the snap's directory, so every kubelet host
+path moves (chart preset `values.microk8s.yaml`; `test/chart/check-chart.sh` checks the render has none left at
+`/var/lib/kubelet`). Environment to record when run: snap channel (≥ 1.35), node VMs, pool (own key).
+- [ ] Driver install with `microk8s helm … -f values.microk8s.yaml`: startup self-check passes (kubelet dir is a shared
+      mount with `pods/` and `plugins/`); the registrar registers (`microk8s kubectl get csinode` shows the driver, node
+      ID = VM ID, topology key); `/readyz` ok
+- [ ] Negative: the chart defaults (`kubeletDir: /var/lib/kubelet`) on MicroK8s: the self-check refuses (not ready +
+      Node event), so a wrong preset is visible at once, not a stuck NodeStage
+- [ ] WaitForFirstConsumer PVC (xfs, then ext4) binds; staging and pod mounts appear under the snap's kubelet dir in
+      `findmnt --task 1`; the pod writes and reads
+- [ ] Pod moves to another node, data intact; PVC delete removes the VHDX
+- [ ] Online expand (xfs and ext4) grows the filesystem in the running pod
+- [ ] DaemonSet rollout (`helm upgrade` with a changed value) with a staged volume: stays mounted, pod keeps I/O
+      (Bidirectional propagation under `/var/snap`)
+- [ ] `sudo snap restart microk8s` (kubelet restart) with a mounted volume: the pod keeps running; after it, unstage and
+      re-stage work (kubelet reconstruction under the snap's kubelet dir)
+- [ ] Node VM reboot with a mounted volume: the pod comes back with its data
+- [ ] Orphan check names the volume by kubelet's `volumesInUse` (`kubernetes.io/csi/csi.hypervolume.io^…`) as on kubeadm
+
 ## 2. Faults (M1 §5, M2 §5)
 - [x] kubelet restarted mid-stage: pod Running, data intact, one staging and one pod mount
 - [x] Driver stopped between `device/delete` and `detachVolume` (manual variant): retry rescanned the LUN, removed the
