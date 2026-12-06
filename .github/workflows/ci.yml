@@ -168,6 +168,10 @@ jobs:
     name: OCFS2 topology (kind)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      KIND_VERSION: v0.31.0
+      # The release's kind-linux-amd64.sha256sum (checked 2026-12-06 against the downloaded binary).
+      KIND_SHA256: eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -175,7 +179,8 @@ jobs:
           global-json-file: global.json
       - name: Install kind
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/kind" https://kind.sigs.k8s.io/dl/v0.31.0/kind-linux-amd64
+          curl -sSfL -o "$RUNNER_TEMP/kind" "https://kind.sigs.k8s.io/dl/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  $RUNNER_TEMP/kind" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/kind" && echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Topology check
         run: test/topology/run-topology.sh

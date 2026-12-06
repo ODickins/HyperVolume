@@ -40,6 +40,16 @@ public sealed partial class ReleaseWorkflowTests
         Assert.Contains("dist/hypervolume-ocfs2-$VERSION-linux-amd64.dbg", job, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TheOcfs2TopologyJob_ChecksTheKindDownload()
+    {
+        var job = Job(File.ReadAllText(Path.Combine(Workflows, "ci.yml")), "ocfs2-topology");
+        Assert.Matches(@"KIND_SHA256: [0-9a-f]{64}", job);
+        Assert.Contains("echo \"$KIND_SHA256  $RUNNER_TEMP/kind\" | sha256sum -c -", job, StringComparison.Ordinal);
+        var check = job.IndexOf("sha256sum -c -", StringComparison.Ordinal);
+        Assert.True(check > 0 && check < job.IndexOf("chmod +x", StringComparison.Ordinal), "checked before it is made executable");
+    }
+
     /// <summary>A top-level job's text: from <c>  name:</c> to the next two-space-indented key.</summary>
     private static string Job(string workflow, string name)
     {
