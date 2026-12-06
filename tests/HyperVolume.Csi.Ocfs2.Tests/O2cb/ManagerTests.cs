@@ -312,6 +312,8 @@ public sealed class ManagerTests
     {
         var node = Node(0, TestIds.Vm1);
         Assert.Null(await node.BringUpAsync());
+        _model.AddSharedVolume(TestIds.Pool, "pvc-1", 4L << 30).Formatted = true;
+        await node.Agent.AttachAsync(Agent.SharedVolumeRef.Data("pvc-1"), TestIds.StorageId, CancellationToken.None); // Grow's size counts only while attached
         await node.Manager.ReportSizeAsync("pvc-1", 5L << 30, CancellationToken.None);
         Assert.Equal(5L << 30, _leases.ByNodeName["node-0"].Sizes["pvc-1"]);
     }

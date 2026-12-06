@@ -556,7 +556,9 @@ public sealed class O2cbManager(
     /// <c>num</c> with EINVAL until the address and port are set), then <c>local</c> for this node only. Every write is
     /// checked; on a failure the half-made node directory is removed again, so a retry starts clean. o2nm accepts each of
     /// <c>ipv4_port</c>, <c>ipv4_address</c> and <c>num</c> once (EBUSY on a second write), so a node directory left
-    /// half-made (one of them already set: a crash, or a failed cleanup) is removed and made again before writing.
+    /// half-made (no <c>num</c> yet, but the port or address set: a crash, or a failed cleanup) is removed and made again
+    /// before writing. A complete directory (its <c>num</c> set) that disagrees with the record is never touched online:
+    /// not ready, with an event.
     /// </summary>
     internal string? ApplyAdditions(SharedClusterRecord record, IReadOnlyList<SharedClusterNode> additions, string? localHostname = null)
     {
@@ -564,7 +566,15 @@ public sealed class O2cbManager(
         foreach (var node in additions)
         {
             var dir = $"cluster/{record.ClusterName}/node/{node.Hostname}";
-            if (live.FirstOrDefault(n => n.Name == node.Hostname) is { } existing && (existing.Number >= 0 || existing.Ip.Length > 0 || existing.Port != 0))
+            var existing = live.FirstOrDefault(n => n.Name == node.Hostname);
+            if (existing is { Number: >= 0 })
+            {
+                var text = $"configfs has node {node.Hostname} as number {existing.Number} ({existing.Ip}:{existing.Port}), but the cluster record has it as number {node.Number} ({node.Ip}:{record.Port}): a live node entry is never changed online (offline reset, runbook §OCFS2)";
+                events.Report(Ocfs2EventReasons.NotReady, "OCFS2 isn't ready on this node: " + text);
+                return text;
+            }
+
+            if (existing is not null && (existing.Ip.Length > 0 || existing.Port != 0))
             {
                 if (configfs.Rmdir(dir).Value is ConfigfsFailed stale)
                 {
@@ -921,6 +931,16 @@ public sealed class O2cbManager(
         var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
         if (state.StorageId is { } storageId && (await NodeStatusAsync(storageId, force: false, ct).ConfigureAwait(false)).Value is SharedNodeStatusResponse status)
         {
+            // Grow's own sizes only while the disk is still attached here.
+            var attached = status.SharedDisks.Where(d => d.Name is not null).Select(d => d.Name!).ToHashSet(StringComparer.Ordinal);
+            lock (_gate)
+            {
+                foreach (var gone in _sizeOverrides.Keys.Where(k => !attached.Contains(k)).ToList())
+                {
+                    _sizeOverrides.Remove(gone);
+                }
+            }
+
             foreach (var disk in status.SharedDisks.Where(d => d.Kind is null or SharedVolumeKind.Ocfs2 && d.Name is not null && d.ControllerVmbusId is not null))
             {
                 if (locator.Locate(disk.ControllerVmbusId!.Value, disk.ControllerLocation).Value is BlockDevice device && locator.ReadSize(device).Value is DeviceSize size)
@@ -951,6 +971,15 @@ public sealed class O2cbManager(
         }
 
         await PublishLeaseAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Forgets Grow's size for <paramref name="volume"/> (after it was unstaged here).</summary>
+    public void ForgetSize(string volume)
+    {
+        lock (_gate)
+        {
+            _sizeOverrides.Remove(volume);
+        }
     }
 
     /// <summary>Drops the cached node status (after a stage or unstage changed the attached disks).</summary>
@@ -1039,6 +1068,9 @@ public interface INodeSizeReporter
 
     /// <summary>Publishes this node's size for <paramref name="volume"/> in its Lease now (Grow's own entry).</summary>
     Task ReportSizeAsync(string volume, long bytes, CancellationToken ct);
+
+    /// <summary>Forgets that size (the volume was unstaged here).</summary>
+    void ForgetSize(string volume);
 }
 
 /// <summary>

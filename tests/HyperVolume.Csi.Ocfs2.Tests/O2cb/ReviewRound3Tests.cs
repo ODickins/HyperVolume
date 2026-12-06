@@ -204,4 +204,68 @@ public sealed class ReviewRound3Tests : IDisposable
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    // 7. A complete node dir (num set) that disagrees with the record is never remade online: not ready, with an event.
+    [Fact]
+    public void ApplyAdditions_ACompleteNodeDirThatDisagrees_IsNotReady_AndUntouched()
+    {
+        var node = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1");
+        node.Configfs.AddCluster("hvocfs2", [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true), new ConfigfsNode("vm-1", 5, "10.0.0.9", 7777, false)], "R", active: true);
+        var added = new SharedClusterNode("vm-1", "node-1", TestIds.Vm2, "10.0.0.2", 1);
+        var record = ClusterRecordRules.NewRecord(Configuration.O2cbSeed.Default) with { Generation = 4, Nodes = [added], NextNodeNumber = 2 };
+
+        var problem = node.Manager.ApplyAdditions(record, [added]);
+
+        Assert.Contains("never changed online", problem, StringComparison.Ordinal);
+        Assert.Empty(node.Configfs.Removed);
+        Assert.Equal("5", node.Configfs.Values["cluster/hvocfs2/node/vm-1/num"]);
+        Assert.True(node.Events.Has(Ocfs2.Kubernetes.Ocfs2EventReasons.NotReady));
+    }
+
+    // 8. Grow's own size entry goes when the disk leaves this node's status, or when the volume is unstaged.
+    [Fact]
+    public async Task SizeOverride_IsDropped_WhenTheDiskIsNoLongerAttached_OrForgotten()
+    {
+        var leases = new FakeLeases();
+        var node = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1", leases);
+        Assert.Null(await node.BringUpAsync());
+        _model.AddSharedVolume(TestIds.Pool, "pvc-1", 2 * GiB).Formatted = true;
+        await node.Agent.AttachAsync(SharedVolumeRef.Data("pvc-1"), TestIds.StorageId, default);
+
+        await node.Manager.ReportSizeAsync("pvc-1", 7 * GiB, default);
+        await node.Manager.ReportSizeAsync("pvc-gone", 9 * GiB, default);   // not attached here
+        var sizes = await node.Manager.SizesAsync(default);
+        Assert.Equal(7 * GiB, sizes["pvc-1"]);
+        Assert.False(sizes.ContainsKey("pvc-gone"));
+
+        node.Manager.ForgetSize("pvc-1");
+        Assert.NotEqual(7 * GiB, (await node.Manager.SizesAsync(default)).GetValueOrDefault("pvc-1"));
+    }
+
+    [Fact]
+    public async Task Unstage_ForgetsGrowsSizeForTheVolume()
+    {
+        using var node = new NodeHarness(_model, TestIds.Vm1);
+        _model.AddSharedVolume(TestIds.Pool, "pvc-1", 4 * GiB).Formatted = true;
+        node.Operations.FsSize = 4 * GiB;
+        Assert.True((await node.StageAsync("pvc-1")).IsOk);
+        var reporter = new RecordingSizes();
+        var unstager = new HyperVolume.Csi.Ocfs2.Staging.Ocfs2Unstager(node.Agent, node.Locator, node.Inspector, node.Mounter, node.VolumeOperations, reporter, node.Time, Log.For<HyperVolume.Csi.Ocfs2.Staging.Ocfs2Unstager>());
+
+        Assert.True((await unstager.UnstageAsync(NodeHarness.IdOf("pvc-1"), node.Staging("pvc-1"), default)).IsOk);
+        Assert.Equal(["pvc-1"], reporter.Forgotten);
+    }
+
+    private sealed class RecordingSizes : INodeSizeReporter
+    {
+        public List<string> Forgotten { get; } = [];
+
+        public void InvalidateNodeStatus()
+        {
+        }
+
+        public Task ReportSizeAsync(string volume, long bytes, CancellationToken ct) => Task.CompletedTask;
+
+        public void ForgetSize(string volume) => Forgotten.Add(volume);
+    }
 }

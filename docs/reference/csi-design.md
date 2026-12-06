@@ -322,7 +322,9 @@ the release that ships the shared-volume requests (agent and driver are installe
   2 s + 10 s, then refuses) → `o2cb
   start-heartbeat` → the record re-read and late joiners added (two nodes passing the barrier together) → ready. Online
   additions write `ipv4_port`, `ipv4_address`, then `num` (o2nm refuses `num` first, and any of the three a second time
-  with EBUSY), a half-made node dir removed on failure and removed and made again when found with one of them set.
+  with EBUSY), a half-made node dir removed on failure, and one found without `num` but with the port or address set removed and made
+  again; a complete dir (its `num` set) that disagrees with the record → not ready + event, never changed online. Grow's
+  own size in the Lease is dropped on unstage or once the disk leaves `getSharedNodeStatus`.
   Steady state: the record polled every 5 s (additions applied online, changes to live entries →
   not ready), the per-node Lease `hypervolume-ocfs2-<node>-<hash>` renewed every 10 s (`appliedGeneration`, `vmId`,
   `ready`, `sizes`, `nodeName`), devices rescanned when a peer's `sizes` or `getSharedVolumeSize` (60 s fallback) show a
