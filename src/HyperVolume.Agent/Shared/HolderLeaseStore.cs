@@ -114,11 +114,15 @@ public sealed class HolderLeaseStore(
             CorruptFile corrupt => Keep<LeaseReleaseResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
         }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
 
-    /// <summary>Deletes the holder lease only if it is still exactly <paramref name="expected"/> (owner, generation, host, pin state).</summary>
-    public Task<LeaseForceReleaseResult> ReleaseIfUnchangedAsync(SharedVolumeKey key, Lease expected, CancellationToken cancellationToken)
+    /// <summary>
+    /// Deletes the holder lease only if it is still exactly <paramref name="expected"/> (owner, generation, host, pin state),
+    /// decided inside the exclusive handle. <paramref name="sameRenewal"/>: also require the same <c>renewedUtc</c> (the
+    /// migration rule: a lease its host renewed meanwhile is never removed).
+    /// </summary>
+    public Task<LeaseForceReleaseResult> ReleaseIfUnchangedAsync(SharedVolumeKey key, Lease expected, CancellationToken cancellationToken, bool sameRenewal = false)
     {
         ArgumentNullException.ThrowIfNull(expected);
-        return RunAsync(key, expected.OwnerVmId, state => DecideRelease(state, expected), reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
+        return RunAsync(key, expected.OwnerVmId, state => DecideRelease(state, expected, sameRenewal), reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
     }
 
     public Task<LeaseReadResult> ReadAsync(SharedVolumeKey key, Guid vmId, CancellationToken cancellationToken) =>
@@ -254,10 +258,11 @@ public sealed class HolderLeaseStore(
         return new LeaseContended($"holder lease stayed locked after {MaxAttempts} attempts: {lastProblem}");
     }
 
-    private static Plan<LeaseForceReleaseResult> DecideRelease(FileState state, Lease expected) => state switch
+    private static Plan<LeaseForceReleaseResult> DecideRelease(FileState state, Lease expected, bool sameRenewal = false) => state switch
     {
         MissingFile => Keep<LeaseForceReleaseResult>(new NoLease()),
-        ValidFile { Lease: var current } when LeaseStore.SameHold(current, expected) => new Plan<LeaseForceReleaseResult>(Action.Delete, null, new LeaseReleased(current)),
+        ValidFile { Lease: var current } when LeaseStore.SameHold(current, expected) && (!sameRenewal || current.RenewedUtc == expected.RenewedUtc)
+            => new Plan<LeaseForceReleaseResult>(Action.Delete, null, new LeaseReleased(current)),
         ValidFile { Lease: var current } => Keep<LeaseForceReleaseResult>(new LeaseChanged(current)),
         CorruptFile corrupt => Keep<LeaseForceReleaseResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
         _ => Keep<LeaseForceReleaseResult>(new LeaseContended("unexpected lease state")),

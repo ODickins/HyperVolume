@@ -427,6 +427,9 @@ public sealed class SharedVolumeService(
 
         using var volumeLock = await locks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
         using var changeMark = locks.MarkChangedOnExit(target.Key);
+
+        // Before the first listing: a roll-back decided from it keeps the lease if a recorded call ended since.
+        var endSnapshot = pendingAttaches?.EndSnapshot ?? 0;
         if (await FindMachinesAsync(target.VmId, cancellationToken).ConfigureAwait(false) is not { } machines)
         {
             return Error(ErrorCode.NotReady, VolumeRequestHandler.HyperVUnavailableMessage);
@@ -453,6 +456,13 @@ public sealed class SharedVolumeService(
 
         var existing = SharedDisksOf(me, target);
         var weTookLease = false;
+        if (existing is null && pendingAttaches is not null && pendingAttaches.IsPending(target.Key, me.Id))
+        {
+            // An earlier attach of this volume to this VM may still complete in Hyper-V: never start a second one.
+            LogThrottled(me.Id, "Attach of shared volume {Volume} to VM {VmName}: an earlier attach may still be completing in Hyper-V; answered notReady", target.Key, me.Name);
+            return Error(ErrorCode.NotReady, $"An earlier attach of shared volume {target.Key} to VM {me.Name} may still be completing in Hyper-V; retry.");
+        }
+
         if (existing is null)
         {
             // Phase 1 under volume.lock: the record must be ready, then the holder lease.
@@ -513,7 +523,7 @@ public sealed class SharedVolumeService(
                     break;
                 case NoFreeScsiSlot noSlot:
                     LogThrottled(me.Id, "Could not attach shared volume {Volume}: VM {VmName} has no free SCSI location", target.Key, me.Name);
-                    await ReleaseIfTakenAsync(target, me, weTookLease, pendingAttaches?.EndSnapshot ?? 0, cancellationToken).ConfigureAwait(false);
+                    await ReleaseIfTakenAsync(target, me, weTookLease, endSnapshot, cancellationToken).ConfigureAwait(false);
                     return Error(ErrorCode.NoFreeSlot,
                         $"VM {me.Name} has no free SCSI location: {noSlot.ControllerCount} controller(s), {noSlot.AttachedCount} device(s) attached. The agent never adds controllers; detach a disk or add a SCSI controller to the VM.");
                 case HyperVError { TimedOut: true } timedOut:
@@ -798,6 +808,12 @@ public sealed class SharedVolumeService(
             }
 
             logger.LogInformation("Detached shared volume {Volume} from VM {VmName} ({VmId}) at SCSI {Controller}:{Location}", target.Key, me.Name, me.Id, disk.ControllerNumber, disk.ControllerLocation);
+        }
+
+        // Nothing attached and no holder lease: nothing to keep (an idempotent retry never loops through the startup window).
+        if (mine.Count == 0 && (await holders.ReadAsync(target.Key, me.Id, cancellationToken).ConfigureAwait(false)).Value is NoLease)
+        {
+            return new VolumeDetachedResponse { Pool = target.Pool.Name, Name = target.Key.Name, WasAttached = false };
         }
 
         // An earlier attach of this volume to this VM may still complete (or the agent started recently and can't know, or
