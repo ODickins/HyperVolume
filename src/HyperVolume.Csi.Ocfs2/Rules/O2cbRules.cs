@@ -89,16 +89,34 @@ public static class ClusterRecordRules
     public static SharedClusterRecord NextGeneration(SharedClusterRecord stored, SharedClusterRecord changed) =>
         changed with { Generation = stored.Generation + 1 };
 
-    public static RegistrationDecision Register(SharedClusterRecord? record, NodeIdentity me, O2cbSeed seed)
+    /// <summary>The agent's rule for a record entry's names: ASCII letters, digits, '.', '_' and '-'.</summary>
+    public static bool IsRecordName(string value, int maxLength) =>
+        value.Length >= 1 && value.Length <= maxLength && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+
+    /// <summary>
+    /// The driver's own check of this node's names before registering, as the agent checks them (hostname 1-64, node name
+    /// 1-63, both [A-Za-z0-9._-]); null = fine. The message names the bad value.
+    /// </summary>
+    public static string? NameProblem(NodeIdentity me)
     {
-        if (me.Hostname.Length is 0 or > MaxHostnameLength)
+        if (!IsRecordName(me.Hostname, MaxHostnameLength))
         {
-            return new RecordRegistrationRefused($"the hostname '{me.Hostname}' must be 1-{MaxHostnameLength} characters");
+            return $"the hostname '{me.Hostname}' can't go into the OCFS2 cluster record: it must be 1-{MaxHostnameLength} characters of [A-Za-z0-9._-]";
         }
 
-        if (me.NodeName.Length is 0 or > MaxNodeNameLength)
+        if (!IsRecordName(me.NodeName, MaxNodeNameLength))
         {
-            return new RecordRegistrationRefused($"the Kubernetes node name must be 1-{MaxNodeNameLength} characters for the OCFS2 cluster record");
+            return $"the Kubernetes node name '{me.NodeName}' can't go into the OCFS2 cluster record: it must be 1-{MaxNodeNameLength} characters of [A-Za-z0-9._-]";
+        }
+
+        return null;
+    }
+
+    public static RegistrationDecision Register(SharedClusterRecord? record, NodeIdentity me, O2cbSeed seed)
+    {
+        if (NameProblem(me) is { } nameProblem)
+        {
+            return new RecordRegistrationRefused(nameProblem);
         }
 
         if (record is null)

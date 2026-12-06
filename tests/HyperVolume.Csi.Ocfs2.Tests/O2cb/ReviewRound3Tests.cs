@@ -268,4 +268,29 @@ public sealed class ReviewRound3Tests : IDisposable
 
         public void ForgetSize(string volume) => Forgotten.Add(volume);
     }
+
+    // The agent's record name rule, checked by the driver before registering: refused with an event naming the value.
+    [Theory]
+    [InlineData("vm 0", "node-0", "the hostname 'vm 0'")]
+    [InlineData("vm-0", "node:0", "the Kubernetes node name 'node:0'")]
+    public async Task BringUp_ANameOutsideTheAgentsRule_IsRefusedBeforeRegistering(string hostname, string nodeName, string named)
+    {
+        var node = new ManagerNode(_model, TestIds.Vm1, hostname, nodeName, "10.0.0.1");
+
+        var reason = await node.BringUpAsync();
+
+        Assert.Contains(named, reason, StringComparison.Ordinal);
+        Assert.Contains("[A-Za-z0-9._-]", reason, StringComparison.Ordinal);
+        Assert.True(node.Events.Has(Ocfs2.Kubernetes.Ocfs2EventReasons.Registration));
+        Assert.False(_model.ClusterRecords.ContainsKey(TestIds.Pool)); // nothing put
+    }
+
+    [Theory]
+    [InlineData("worker-1.example.internal", "worker-1.example.internal", true)]
+    [InlineData("Worker_1", "worker_1", true)]
+    [InlineData("worker 1", "w", false)]
+    [InlineData("w", "worker/1", false)]
+    [InlineData("w", "", false)]
+    public void NameProblem_MirrorsTheAgentsRule(string hostname, string nodeName, bool ok) =>
+        Assert.Equal(ok, ClusterRecordRules.NameProblem(new NodeIdentity(hostname, nodeName, TestIds.Vm1, "10.0.0.1")) is null);
 }

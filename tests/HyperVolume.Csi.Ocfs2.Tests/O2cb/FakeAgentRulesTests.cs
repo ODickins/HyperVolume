@@ -122,6 +122,30 @@ public sealed class FakeAgentRulesTests
         Assert.Equal(SharedRefusalReason.ClusterRecordChangeRefused, RefusalOf(await _agent.PutClusterRecordAsync(two, stored.Generation, TestIds.StorageId, default)));
     }
 
+    [Theory]
+    [InlineData("vm a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-].")]
+    [InlineData("vm/a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-].")]
+    [InlineData("vm-ä", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-].")]
+    [InlineData("vm-a", "node a", "node vm-a's nodeName must be 1-63 characters of [A-Za-z0-9._-].")]
+    [InlineData("vm-a", "node:a", "node vm-a's nodeName must be 1-63 characters of [A-Za-z0-9._-].")]
+    public async Task RecordNames_OutsideTheAgentsCharacterSet_AreRefused(string hostname, string nodeName, string message)
+    {
+        var stored = await SeedRecordAsync();
+        var bad = stored with { Nodes = [new SharedClusterNode(hostname, nodeName, TestIds.Vm1, "10.0.0.1", 0)], NextNodeNumber = 1 };
+        var result = await _agent.PutClusterRecordAsync(bad, stored.Generation, TestIds.StorageId, default);
+        var refused = Assert.IsType<SharedRefusedResponse>(result.Value);
+        Assert.Equal(SharedRefusalReason.ClusterRecordChangeRefused, refused.Reason);
+        Assert.Contains(message, refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RecordNames_WithDotsUnderscoresAndDashes_AreAccepted()
+    {
+        var stored = await SeedRecordAsync();
+        var good = stored with { Nodes = [new SharedClusterNode("Vm_a.example-1", "node_a.example-1", TestIds.Vm1, "10.0.0.1", 0)], NextNodeNumber = 1 };
+        Assert.True(Ocfs2ErrorMapping.TryGet(await _agent.PutClusterRecordAsync(good, stored.Generation, TestIds.StorageId, default), out _, out _));
+    }
+
     [Fact]
     public async Task CarryingARebindApproval_IsRefused_UnlessItIsTheStoredOne()
     {

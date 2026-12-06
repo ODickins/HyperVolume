@@ -616,8 +616,22 @@ public sealed partial class FakeAgentModel
             return "heartbeatRegionUuid must be a UUID.";
         }
 
+        static bool RecordName(string? value, int max) =>
+            !string.IsNullOrEmpty(value) && value.Length <= max && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+
         foreach (var node in record.Nodes)
         {
+            // The agent's name rule (hostname 1-64, nodeName 1-63, both [A-Za-z0-9._-]), with its messages.
+            if (!RecordName(node.Hostname, 64))
+            {
+                return "a node's hostname must be 1-64 characters of [A-Za-z0-9._-].";
+            }
+
+            if (!RecordName(node.NodeName, 63))
+            {
+                return $"node {node.Hostname}'s nodeName must be 1-63 characters of [A-Za-z0-9._-].";
+            }
+
             if (string.IsNullOrEmpty(node.Hostname) || node.Hostname.Length > 64 || string.IsNullOrEmpty(node.NodeName) || node.NodeName.Length > 63
                 || !System.Net.IPAddress.TryParse(node.Ip, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || ip.ToString() != node.Ip
                 || node.Number < 0 || node.Number >= record.NextNodeNumber || node.VmId == Guid.Empty)

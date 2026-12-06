@@ -352,6 +352,12 @@ public sealed class O2cbManager(
 
         var me = new NodeIdentity(host.Hostname, options.NodeName, handshake.VmId, ip);
         state.SetContext(me, storageId);
+        if (ClusterRecordRules.NameProblem(me) is { } nameProblem)
+        {
+            // Checked before the record is read or created: the agent would refuse the put (clusterRecordChangeRefused).
+            events.Report(Ocfs2EventReasons.Registration, "OCFS2 registration refused: " + nameProblem);
+            return nameProblem;
+        }
 
         // 4. The record (created from Helm's values if absent).
         var record = await ReadOrCreateRecordAsync(storageId, ct).ConfigureAwait(false);
