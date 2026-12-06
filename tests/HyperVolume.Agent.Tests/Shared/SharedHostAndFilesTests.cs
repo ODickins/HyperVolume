@@ -88,6 +88,28 @@ public sealed class GuardedSharedDiskHostTests : IDisposable
     }
 
     [Fact]
+    public async Task Resize_ReadsTheLiveSizeFirst_AndNeverShrinks()
+    {
+        var guard = Guard();
+        var disk = Shared("_default", "pvc-a", "disk.vhds");
+        _inner.Size = 2L << 30;
+
+        var shrink = Assert.IsType<HyperVError>((await guard.ResizeVhdSetAsync(disk, 1L << 30, default)).Value);
+        Assert.Contains("shrink", shrink.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("resize", _inner.Calls);
+
+        _inner.InfoError = new HyperVError("in use elsewhere (test)", "returned 32768");
+        var unread = Assert.IsType<HyperVError>((await guard.ResizeVhdSetAsync(disk, 3L << 30, default)).Value);
+        Assert.Equal("returned 32768", unread.WmiCode);
+        Assert.DoesNotContain("resize", _inner.Calls);
+
+        _inner.InfoError = null;
+        Assert.IsType<VirtualDiskResized>((await guard.ResizeVhdSetAsync(disk, 2L << 30, default)).Value); // same size: no shrink
+        Assert.IsType<VirtualDiskResized>((await guard.ResizeVhdSetAsync(disk, 3L << 30, default)).Value);
+        Assert.Equal(2, _inner.Calls.Count(c => c == "resize"));
+    }
+
+    [Fact]
     public async Task AStuckCall_TripsOnlyThisGuardsBreaker()
     {
         var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch) { ControlsTimers = true };
@@ -124,6 +146,10 @@ public sealed class GuardedSharedDiskHostTests : IDisposable
 
         public bool Hang { get; set; }
 
+        public long Size { get; set; } = 1;
+
+        public HyperVError? InfoError { get; set; }
+
         public void Release() => _gate.TrySetResult();
 
         private async Task<T> Answer<T>(string call, T result)
@@ -153,7 +179,7 @@ public sealed class GuardedSharedDiskHostTests : IDisposable
 
         public Task<DiskResizeResult> ResizeVhdSetAsync(string path, long sizeBytes, CancellationToken cancellationToken) => Answer("resize", (DiskResizeResult)new VirtualDiskResized(path, sizeBytes));
 
-        public Task<VirtualDiskInfoResult> GetVhdSetInfoAsync(string path, CancellationToken cancellationToken) => Answer("info", (VirtualDiskInfoResult)new VirtualDiskInfo(path, VirtualDiskType.Dynamic, null, 1));
+        public Task<VirtualDiskInfoResult> GetVhdSetInfoAsync(string path, CancellationToken cancellationToken) => Answer("info", InfoError is { } error ? (VirtualDiskInfoResult)error : new VirtualDiskInfo(path, VirtualDiskType.Dynamic, null, Size));
 
         public Task<CriticalErrorActionResult> GetCriticalErrorActionAsync(Guid vmId, CancellationToken cancellationToken) => Answer("critical", (CriticalErrorActionResult)new CriticalErrorActionRead(VmCriticalErrorAction.None));
     }

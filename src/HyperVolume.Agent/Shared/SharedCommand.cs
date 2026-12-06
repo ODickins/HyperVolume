@@ -401,18 +401,30 @@ public static class SharedCommand
     {
         int? Number(string flag) => parsed.Value(flag) is { } text ? int.Parse(text, CultureInfo.InvariantCulture) : null;
         var ttl = Ttl(root);
-        return await EditRecordAsync(root, key, context, "ocfs2-reset-record", record =>
+        // The guard, checked under volume.lock (an attach takes its holder lease under the same lock): no node may still
+        // be in the cluster: no holder lease on _o2hb (a node may still heartbeat) and no VM here with it attached.
+        async Task<string?> NoNodeLeft(CancellationToken token)
         {
-            // The guard, checked under volume.lock (an attach takes its holder lease under the same lock): no node may
-            // still be in the cluster (a holder lease on _o2hb means a node may still heartbeat).
             switch (HolderLeaseStore.List(SharedVolumeFiles.VolumeFolder(root, key), key, ttl).Value)
             {
                 case HolderLeasesListed { Files.Count: > 0 } listed:
-                    return (null, $"the heartbeat volume still has holder leases ({string.Join(", ", listed.Files.Select(f => f.FileName))}): every node must leave first (a VM whose leave couldn't detach the heartbeat volume must be powered off, which frees its lease).");
+                    return $"the heartbeat volume still has holder leases ({string.Join(", ", listed.Files.Select(f => f.FileName))}): every node must leave first (a VM whose leave couldn't detach the heartbeat volume must be powered off, which frees its lease).";
                 case HolderLeasesUnlisted unlisted:
-                    return (null, $"the heartbeat volume's holder leases can't be listed ({unlisted.Reason}).");
+                    return $"the heartbeat volume's holder leases can't be listed ({unlisted.Reason}).";
             }
 
+            return (await context.HyperV.GetVirtualMachinesAsync(token).ConfigureAwait(false)).Value switch
+            {
+                VirtualMachineList list when list.Machines.FirstOrDefault(m => m.Disks.Any(d => SharedVolumeFiles.ParseDisk(root, d.Path)?.Key == key)) is { } vm =>
+                    $"VM {vm.Name} ({vm.State}) on this host has the heartbeat volume attached: it must leave (or be powered off) first.",
+                VirtualMachineList => null,
+                HyperVError hyperVError => $"this host's VMs can't be listed ({hyperVError.Message}), so whether a VM here has the heartbeat volume attached can't be told.",
+                _ => "this host's VMs can't be listed.",
+            };
+        }
+
+        return await EditRecordAsync(root, key, context, "ocfs2-reset-record", record =>
+        {
             var reset = record with
             {
                 Nodes = [],
@@ -425,12 +437,13 @@ public static class SharedCommand
                 Port = Number(PortFlag) ?? record.Port,
             };
             return SharedClusterRecordRules.Shape(reset) is { } invalid ? (null, invalid) : (reset, null);
-        }, done => $"Reset the OCFS2 cluster record of pool {key.Pool}: no nodes, numbering from 0, cluster name {done.ClusterName} and heartbeat volume kept (port {done.Port}, deadThreshold {done.DeadThreshold}, idleTimeoutMs {done.IdleTimeoutMs}, keepaliveDelayMs {done.KeepaliveDelayMs}, reconnectDelayMs {done.ReconnectDelayMs}). Nodes re-join as their OCFS2 drivers start.", cancellationToken).ConfigureAwait(false);
+        }, done => $"Reset the OCFS2 cluster record of pool {key.Pool}: no nodes, numbering from 0, cluster name {done.ClusterName} and heartbeat volume kept (port {done.Port}, deadThreshold {done.DeadThreshold}, idleTimeoutMs {done.IdleTimeoutMs}, keepaliveDelayMs {done.KeepaliveDelayMs}, reconnectDelayMs {done.ReconnectDelayMs}). Nodes re-join as their OCFS2 drivers start.", cancellationToken, NoNodeLeft).ConfigureAwait(false);
     }
 
     /// <summary>Read-modify-write of the cluster record under the heartbeat folder's <c>volume.lock</c> (the lock every agent put takes).</summary>
     private static async Task<int> EditRecordAsync(string root, SharedVolumeKey key, SharedCommandContext context, string verb,
-        Func<SharedClusterRecord, (SharedClusterRecord? Changed, string? Refusal)> edit, Func<SharedClusterRecord, string> describe, CancellationToken cancellationToken)
+        Func<SharedClusterRecord, (SharedClusterRecord? Changed, string? Refusal)> edit, Func<SharedClusterRecord, string> describe, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<string?>>? underLock = null)
     {
         var folder = SharedVolumeFiles.VolumeFolder(root, key);
         IDisposable handle;
@@ -449,6 +462,13 @@ public static class SharedCommand
         }
 
         using var volumeLock = handle;
+
+        // A guard that must hold while the record changes (checked under the same lock attaches take).
+        if (underLock is not null && await underLock(cancellationToken).ConfigureAwait(false) is { } guardRefusal)
+        {
+            return RefuseRecord(context, key, verb, guardRefusal);
+        }
+
         var path = SharedVolumeFiles.ClusterRecordPath(root, key.Pool);
         SharedClusterRecord stored;
         switch (SharedFileStore.ReadClusterRecord(path).Value)

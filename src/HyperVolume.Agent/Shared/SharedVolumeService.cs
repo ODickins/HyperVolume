@@ -65,7 +65,7 @@ public sealed class SharedVolumeService(
     }
 
     private readonly CallerPools _callerPools = new(inventory, vhdRoot, poolFolders, holdState);
-    private readonly VmLogThrottle _log = new(timeProvider);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, VmLogThrottle> _logs = new(StringComparer.Ordinal);
 
     /// <summary>How long a request waits for <c>volume.lock</c> (tests shorten it).</summary>
     internal TimeSpan VolumeLockTimeout { get; init; } = TimeSpan.FromSeconds(5);
@@ -99,7 +99,7 @@ public sealed class SharedVolumeService(
 
         // D9 gates only new volumes: a retried create of an existing volume answers as it always would, whatever the
         // opt-in says (reads take no lock; an existing record of another size, or a ready one, never changes here).
-        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case SharedRecordFound { Record: var existing } when existing.SizeBytes != size:
                 return Error(ErrorCode.AlreadyExists, $"Shared volume {target.Key} already exists with size {existing.SizeBytes} bytes (requested {size}).");
@@ -132,7 +132,7 @@ public sealed class SharedVolumeService(
         // The limits come before any folder is made, so a refusal leaves nothing behind (an empty folder would keep
         // 'pool remove' refusing). A volume found 'creating' is completed without them (its size is already counted).
         var limitsChecked = false;
-        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case SharedRecordAbsent:
                 if (await CheckCreateLimitsAsync(target, size, cancellationToken).ConfigureAwait(false) is { } limitError)
@@ -171,7 +171,7 @@ public sealed class SharedVolumeService(
         }
 
         SharedVolumeRecord record;
-        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case SharedRecordFound { Record: var existing } when existing.SizeBytes != size:
                 return Error(ErrorCode.AlreadyExists, $"Shared volume {target.Key} already exists with size {existing.SizeBytes} bytes (requested {size}).");
@@ -212,7 +212,7 @@ public sealed class SharedVolumeService(
                     AgentVersion = Hosting.AgentInfo.Version,
                     State = SharedRecordState.Creating,
                 };
-                if (SharedFileStore.WriteRecord(target.RecordPath, record) is { } writeError)
+                if ((await SharedFileStore.WriteRecordAsync(target.RecordPath, record, cancellationToken).ConfigureAwait(false)) is { } writeError)
                 {
                     logger.LogError("Could not write volume.json of shared volume {Volume}: {Error}", target.Key, writeError);
                     return Error(ErrorCode.NotReady, $"The record of shared volume {target.Key} can't be written right now; retry.");
@@ -264,6 +264,7 @@ public sealed class SharedVolumeService(
                 return Error(ErrorCode.InternalError, "Unexpected VHD Set result.");
         }
 
+        var previousMembers = record.Members;
         record = record with { Members = [member] };
 
         // Persistent reservations: the folder first. Hyper-V may refuse a folder argument (as a failed call or as a
@@ -284,15 +285,16 @@ public sealed class SharedVolumeService(
         {
             case SharedStorageUnsupported unsupported:
                 logger.LogError("The storage of shared volume {Volume} doesn't support persistent reservations ({Reason}); removing the files this create made", target.Key, unsupported.Reason);
-                if (createdNow)
-                {
-                    RollBack(target, record);
-                }
-
+                // The record is 'creating' here (a ready one never reaches this point), so no VM can have the set attached
+                // (attach refuses until ready): whether this request or an earlier attempt made the set, its files go:
+                // only disk.vhds, the members the record lists and the one Hyper-V reported inside the folder, and the record.
+                logger.LogInformation("Rolling back shared volume {Volume} ('creating', {Made}): {Files}", target.Key, createdNow ? "made by this request" : "left by an earlier attempt",
+                    string.Join(", ", record.Members.Union(previousMembers).Prepend(SharedVolumeFiles.DiskFileName)));
+                RollBack(target, record with { Members = [.. record.Members.Union(previousMembers, StringComparer.OrdinalIgnoreCase)] });
                 return Refused(SharedRefusalReason.SharedVolumesUnavailable, UnavailableMessage);
             case HyperVError hyperVError:
                 logger.LogError("Could not validate persistent reservations for shared volume {Volume}: {Error}", target.Key, hyperVError.Message);
-                if (SharedFileStore.WriteRecord(target.RecordPath, record) is { } keep)
+                if ((await SharedFileStore.WriteRecordAsync(target.RecordPath, record, cancellationToken).ConfigureAwait(false)) is { } keep)
                 {
                     logger.LogWarning("Could not record the members of shared volume {Volume}: {Error}", target.Key, keep);
                 }
@@ -302,7 +304,7 @@ public sealed class SharedVolumeService(
 
         var info = (await disks.GetVhdSetInfoAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value as VirtualDiskInfo;
         record = record with { State = SharedRecordState.Ready, VirtualDiskId = info?.VirtualDiskId ?? record.VirtualDiskId };
-        if (SharedFileStore.WriteRecord(target.RecordPath, record) is { } readyError)
+        if ((await SharedFileStore.WriteRecordAsync(target.RecordPath, record, cancellationToken).ConfigureAwait(false)) is { } readyError)
         {
             logger.LogError("Could not mark shared volume {Volume} ready: {Error}", target.Key, readyError);
             return Error(ErrorCode.NotReady, $"Shared volume {target.Key} was made, but its record can't be written right now; retry.");
@@ -405,7 +407,7 @@ public sealed class SharedVolumeService(
                     return NotFound(target);
                 }
 
-                switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+                switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
                 {
                     case SharedRecordAbsent:
                         return NotFound(target);
@@ -516,7 +518,7 @@ public sealed class SharedVolumeService(
         }
 
         SharedVolumeRecord record;
-        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case SharedRecordFound found:
                 record = found.Record;
@@ -549,7 +551,7 @@ public sealed class SharedVolumeService(
         var decision = SharedFormatClaims.DecideAtAttach(record, me.Id, timeProvider.GetUtcNow());
         if (decision.Changed)
         {
-            if (SharedFileStore.WriteRecord(target.RecordPath, decision.Record) is { } claimError)
+            if ((await SharedFileStore.WriteRecordAsync(target.RecordPath, decision.Record, cancellationToken).ConfigureAwait(false)) is { } claimError)
             {
                 logger.LogError("Could not record the format claim of shared volume {Volume}: {Error}", target.Key, claimError);
                 return Error(ErrorCode.NotReady, $"Shared volume {target.Key} is attached, but its format claim can't be recorded right now; the disk stays attached, retry the attach.");
@@ -637,7 +639,7 @@ public sealed class SharedVolumeService(
         }
 
         SharedVolumeRecord record;
-        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case SharedRecordFound found:
                 record = found.Record;
@@ -651,7 +653,7 @@ public sealed class SharedVolumeService(
         switch (SharedFormatClaims.Apply(record, target.VmId, request.Generation, request.Action, request.Uuid, request.AfterFailedMkfs, timeProvider.GetUtcNow()).Value)
         {
             case FormatAccepted accepted:
-                if (accepted.Changed && SharedFileStore.WriteRecord(target.RecordPath, accepted.Record) is { } writeError)
+                if (accepted.Changed && (await SharedFileStore.WriteRecordAsync(target.RecordPath, accepted.Record, cancellationToken).ConfigureAwait(false)) is { } writeError)
                 {
                     logger.LogError("Could not record format action {Action} on shared volume {Volume}: {Error}", request.Action, target.Key, writeError);
                     return Error(ErrorCode.NotReady, $"The record of shared volume {target.Key} can't be written right now; retry.");
@@ -701,7 +703,7 @@ public sealed class SharedVolumeService(
         IReadOnlyList<string> members = [];
         if (mine.Any(d => SharedVolumeFiles.ParseDisk(target.Root, d.Path) is { IsMember: true }))
         {
-            switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+            switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
             {
                 case SharedRecordFound found:
                     members = found.Record.Members;
@@ -787,7 +789,7 @@ public sealed class SharedVolumeService(
         }
 
         SharedVolumeRecord record;
-        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case SharedRecordFound { Record.IsReady: true } found:
                 record = found.Record;
@@ -812,7 +814,20 @@ public sealed class SharedVolumeService(
                 return Error(ErrorCode.VolumeInUse, $"Shared volume {target.Key} can only be resized by a VM that has it attached (this VM holds no live holder lease on it).");
         }
 
-        var current = (await disks.GetVhdSetInfoAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value is VirtualDiskInfo info ? info.VirtualSizeBytes : record.SizeBytes;
+        // Never the recorded size here: it can be stale (a resize whose record update was lost), and deciding "grow" from
+        // it could ask Hyper-V for a smaller size than the live one. Live size or notReady, as the exclusive resize.
+        long current;
+        switch ((await disks.GetVhdSetInfoAsync(target.DiskPath, cancellationToken).ConfigureAwait(false)).Value)
+        {
+            case VirtualDiskInfo info:
+                current = info.VirtualSizeBytes;
+                break;
+            case HyperVError hyperVError:
+                LogThrottled(target.VmId, "The live size of shared volume {Volume} can't be read ({Error}); resize answered notReady", target.Key, hyperVError.Message);
+                return Error(ErrorCode.NotReady, $"The size of shared volume {target.Key} can't be read from Hyper-V right now; retry.");
+            default:
+                return Error(ErrorCode.InternalError, "Unexpected size result.");
+        }
         if (size < current)
         {
             return Error(ErrorCode.InvalidArgument, $"Shared volume {target.Key} is {current} bytes; volumes can only grow (requested {size}).");
@@ -821,7 +836,7 @@ public sealed class SharedVolumeService(
         if (size == current)
         {
             // Idempotent (a lost reply): the record still follows the live size before the reply (NodeStage's size check).
-            if (record.SizeBytes < current && SharedFileStore.WriteRecord(target.RecordPath, record with { SizeBytes = current }) is { } raiseError)
+            if (record.SizeBytes < current && (await SharedFileStore.WriteRecordAsync(target.RecordPath, record with { SizeBytes = current }, cancellationToken).ConfigureAwait(false)) is { } raiseError)
             {
                 logger.LogError("Could not record the size of shared volume {Volume}: {Error}", target.Key, raiseError);
                 return Error(ErrorCode.NotReady, $"The record of shared volume {target.Key} can't be written right now; retry.");
@@ -850,7 +865,7 @@ public sealed class SharedVolumeService(
 
         using var relock = await LockFileAsync(target, cancellationToken).ConfigureAwait(false);
         if (relock is null || relock == MissingFolder
-            || SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value is not SharedRecordFound { Record: var latest })
+            || (await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value is not SharedRecordFound { Record: var latest })
         {
             // The set is grown; a retry (idempotent: live size = target) records the size.
             return Error(ErrorCode.NotReady, $"Shared volume {target.Key} was resized, but its record can't be updated right now; retry.");
@@ -863,7 +878,7 @@ public sealed class SharedVolumeService(
             return SharedVolumeOf(target, size, resized: true);
         }
 
-        if (SharedFileStore.WriteRecord(target.RecordPath, record) is { } sizeError)
+        if ((await SharedFileStore.WriteRecordAsync(target.RecordPath, record, cancellationToken).ConfigureAwait(false)) is { } sizeError)
         {
             logger.LogError("Resized shared volume {Volume}, but could not record its size: {Error}", target.Key, sizeError);
             return Error(ErrorCode.NotReady, $"Shared volume {target.Key} was resized, but its record can't be written right now; retry.");
@@ -933,23 +948,24 @@ public sealed class SharedVolumeService(
 
     // ---- read-only ----
 
-    public Task<AgentResponse> GetSizeAsync(GetSharedVolumeSizeRequest request, CallerContext caller, CancellationToken cancellationToken)
+    public async Task<AgentResponse> GetSizeAsync(GetSharedVolumeSizeRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         var (target, error) = Resolve(request.Name, kind: null, request.ExpectedStorageId, caller, mutating: false);
         if (target is null)
         {
-            return Task.FromResult(error);
+            return error;
         }
 
         // volume.json only: no listing, no Hyper-V call (the OCFS2 driver polls it every 60 s).
-        return Task.FromResult<AgentResponse>(SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value switch
+        AgentResponse reply = (await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value switch
         {
             SharedRecordFound { Record: { IsReady: true } record } => new SharedVolumeSizeResponse { SizeBytes = record.SizeBytes },
             SharedRecordFound => Error(ErrorCode.NotReady, $"Shared volume {target.Key} is still being created; retry."),
             SharedRecordAbsent => NotFound(target),
             _ => Error(ErrorCode.NotReady, $"The record of shared volume {target.Key} can't be read right now; retry."),
-        });
+        };
+        return reply;
     }
 
     public async Task<AgentResponse> GetAsync(GetSharedVolumeRequest request, CallerContext caller, CancellationToken cancellationToken)
@@ -974,7 +990,7 @@ public sealed class SharedVolumeService(
 
         var attached = SharedDisksOf(me, target);
         SharedVolumeRecord record;
-        switch (SharedFileStore.ReadRecord(target.RecordPath, target.Key).Value)
+        switch ((await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case SharedRecordFound found:
                 record = found.Record;
@@ -986,7 +1002,7 @@ public sealed class SharedVolumeService(
         }
 
         IReadOnlyList<Guid> holderIds;
-        switch (holders.List(target.Key).Value)
+        switch ((await holders.ListAsync(target.Key, cancellationToken).ConfigureAwait(false)).Value)
         {
             case HolderLeasesListed listed:
                 holderIds = [.. listed.Files.Select(f => f.VmId).OfType<Guid>().Distinct()];
@@ -1065,7 +1081,7 @@ public sealed class SharedVolumeService(
                 continue;
             }
 
-            var size = SharedFileStore.ReadRecord(SharedVolumeFiles.RecordPath(target.Root, parsed.Key), parsed.Key).Value is SharedRecordFound found ? found.Record.SizeBytes : 0;
+            var size = (await SharedFileStore.ReadRecordAsync(SharedVolumeFiles.RecordPath(target.Root, parsed.Key), parsed.Key, cancellationToken).ConfigureAwait(false)).Value is SharedRecordFound found ? found.Record.SizeBytes : 0;
             shared.Add(new SharedNodeDisk
             {
                 Name = parsed.Key.IsHeartbeat ? null : parsed.Key.Name,
@@ -1096,22 +1112,23 @@ public sealed class SharedVolumeService(
 
     // ---- cluster record ----
 
-    public Task<AgentResponse> GetClusterRecordAsync(GetSharedClusterRecordRequest request, CallerContext caller, CancellationToken cancellationToken)
+    public async Task<AgentResponse> GetClusterRecordAsync(GetSharedClusterRecordRequest request, CallerContext caller, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         var (target, error) = Resolve(SharedVolumeFiles.HeartbeatName, SharedVolumeKind.O2hb, request.ExpectedStorageId, caller, mutating: false, nameIsKind: true);
         if (target is null)
         {
-            return Task.FromResult(error);
+            return error;
         }
 
         // No lock: a read always sees a whole record (writes are temp + move) and never blocks a put.
-        return Task.FromResult<AgentResponse>(SharedFileStore.ReadClusterRecord(SharedVolumeFiles.ClusterRecordPath(target.Root, target.Pool.Name)).Value switch
+        AgentResponse reply = (await SharedFileStore.ReadClusterRecordAsync(SharedVolumeFiles.ClusterRecordPath(target.Root, target.Pool.Name), cancellationToken).ConfigureAwait(false)).Value switch
         {
             ClusterRecordFound found => new SharedClusterRecordResponse { Record = found.Record },
             SharedRecordAbsent => new SharedClusterRecordResponse { Record = null },
             _ => Error(ErrorCode.NotReady, "The pool's OCFS2 cluster record can't be read right now; retry."),
-        });
+        };
+        return reply;
     }
 
     public async Task<AgentResponse> PutClusterRecordAsync(PutSharedClusterRecordRequest request, CallerContext caller, CancellationToken cancellationToken)
@@ -1171,7 +1188,7 @@ public sealed class SharedVolumeService(
         }
 
         SharedClusterRecord? stored;
-        switch (SharedFileStore.ReadClusterRecord(recordPath).Value)
+        switch ((await SharedFileStore.ReadClusterRecordAsync(recordPath, cancellationToken).ConfigureAwait(false)).Value)
         {
             case ClusterRecordFound found:
                 stored = found.Record;
@@ -1204,7 +1221,7 @@ public sealed class SharedVolumeService(
             oldVm => holdsHeartbeat.GetValueOrDefault(oldVm, true));
         if (decision.Value is ClusterRecordPutAllowed allowed)
         {
-            if (SharedFileStore.WriteAtomic(recordPath, SharedFileStore.Serialize(allowed.Record)) is { } writeError)
+            if ((await SharedFileStore.WriteAtomicAsync(recordPath, SharedFileStore.Serialize(allowed.Record), cancellationToken).ConfigureAwait(false)) is { } writeError)
             {
                 logger.LogError("Could not write the OCFS2 cluster record of pool {Pool}: {Error}", target.Pool.Name, writeError);
                 return Error(ErrorCode.NotReady, "The pool's OCFS2 cluster record can't be written right now; retry.");
@@ -1416,7 +1433,7 @@ public sealed class SharedVolumeService(
         SharedUsageNow shared = new(0, 0);
         if (needUsage)
         {
-            switch (SharedPoolUsage.Measure(target.Root, target.Pool.Name).Value)
+            switch ((await SharedPoolUsage.MeasureAsync(target.Root, target.Pool.Name, cancellationToken).ConfigureAwait(false)).Value)
             {
                 case SharedUsageNow now:
                     shared = now;
@@ -1481,9 +1498,10 @@ public sealed class SharedVolumeService(
         _ => null,
     };
 
+    /// <summary>A Warning at most once a minute per VM <b>and per message kind</b> (the template is the kind), so one noisy condition never hides another.</summary>
     private void LogThrottled(Guid vmId, string template, params object?[] args)
     {
-        if (_log.ShouldLog(vmId, out _))
+        if (_logs.GetOrAdd(template, _ => new VmLogThrottle(timeProvider)).ShouldLog(vmId, out _))
         {
 #pragma warning disable CA2254 // Template is a constant at every call site.
             logger.LogWarning(template, args);

@@ -186,6 +186,15 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
                 return new HyperVError("Msvm_ImageManagementService not found; is the Hyper-V role installed?");
             }
 
+            // Defence in depth: read MaxInternalSize first and never shrink (a VHD Set can't be shrunk safely under OCFS2).
+            switch (ReadInfo(session, service, path).Value)
+            {
+                case VirtualDiskInfo info when sizeBytes < info.VirtualSizeBytes:
+                    return new HyperVError($"Refusing to shrink VHD Set {path} from {info.VirtualSizeBytes} to {sizeBytes} bytes");
+                case HyperVError readError:
+                    return new HyperVError($"Not resizing VHD Set {path}: its size can't be read first ({readError.Message})", readError.WmiCode, readError.TimedOut);
+            }
+
             using var parameters = new CimMethodParametersCollection
             {
                 CimMethodParameter.Create("Path", path, CimType.String, CimFlags.In),
@@ -201,29 +210,30 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
 
     public Task<VirtualDiskInfoResult> GetVhdSetInfoAsync(string path, CancellationToken cancellationToken) =>
         RunAsync<VirtualDiskInfoResult>($"Hyper-V WMI call reading VHD Set {path}", cancellationToken, session =>
+            ImageService(session) is { } service
+                ? ReadInfo(session, service, path)
+                : new HyperVError("Msvm_ImageManagementService not found; is the Hyper-V role installed?"));
+
+    /// <summary><c>GetVirtualHardDiskSettingData</c> on the <c>.vhds</c>: size and disk ID.</summary>
+    private static VirtualDiskInfoResult ReadInfo(CimCalls session, CimInstance service, string path)
+    {
+        using var parameters = new CimMethodParametersCollection
         {
-            if (ImageService(session) is not { } service)
+            CimMethodParameter.Create("Path", path, CimType.String, CimFlags.In),
+        };
+
+        var (result, error) = InvokeAndWait(session, service, "GetVirtualHardDiskSettingData", parameters);
+        using (result)
+        {
+            if (error is not null)
             {
-                return new HyperVError("Msvm_ImageManagementService not found; is the Hyper-V role installed?");
+                return new HyperVError($"GetVirtualHardDiskSettingData for {path}: {error}", error.Code);
             }
 
-            using var parameters = new CimMethodParametersCollection
-            {
-                CimMethodParameter.Create("Path", path, CimType.String, CimFlags.In),
-            };
-
-            var (result, error) = InvokeAndWait(session, service, "GetVirtualHardDiskSettingData", parameters);
-            using (result)
-            {
-                if (error is not null)
-                {
-                    return new HyperVError($"GetVirtualHardDiskSettingData for {path}: {error}", error.Code);
-                }
-
-                var info = result.OutParameters["SettingData"]?.Value is string embedded ? CimHyperVHost.ParseDiskInfo(path, embedded) : null;
-                return info is null ? new HyperVError($"GetVirtualHardDiskSettingData for {path} returned no MaxInternalSize") : info;
-            }
-        });
+            var info = result.OutParameters["SettingData"]?.Value is string embedded ? CimHyperVHost.ParseDiskInfo(path, embedded) : null;
+            return info is null ? new HyperVError($"GetVirtualHardDiskSettingData for {path} returned no MaxInternalSize") : info;
+        }
+    }
 
     public Task<CriticalErrorActionResult> GetCriticalErrorActionAsync(Guid vmId, CancellationToken cancellationToken) =>
         RunAsync<CriticalErrorActionResult>($"Hyper-V WMI call reading the critical error action of VM {vmId}", cancellationToken, session =>

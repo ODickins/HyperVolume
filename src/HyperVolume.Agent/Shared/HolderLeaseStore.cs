@@ -129,22 +129,31 @@ public sealed class HolderLeaseStore(
             CorruptFile corrupt => Keep<LeaseReadResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
         }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
 
-    /// <summary>Every holder lease file of the volume (three-way: a folder that can't be listed is never "none").</summary>
-    public HolderLeaseListing List(SharedVolumeKey key)
+    /// <summary>Every holder lease file of the volume (three-way: a folder that can't be listed is never "none"). For the CLI and tests.</summary>
+    public HolderLeaseListing List(SharedVolumeKey key) => ListAsync(key, SharedFileStore.SleepDelay, CancellationToken.None).GetAwaiter().GetResult();
+
+    /// <summary><see cref="List(SharedVolumeKey)"/> for async callers: a locked file's retries wait with <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.</summary>
+    public Task<HolderLeaseListing> ListAsync(SharedVolumeKey key, CancellationToken cancellationToken = default) =>
+        ListAsync(key, SharedFileStore.AsyncDelay, cancellationToken);
+
+    private Task<HolderLeaseListing> ListAsync(SharedVolumeKey key, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
     {
         if (vhdRoot.Path is not { } root || !vhdRoot.IsAvailable)
         {
-            return new HolderLeasesUnlisted("the VHDX root is unavailable");
+            return Task.FromResult<HolderLeaseListing>(new HolderLeasesUnlisted("the VHDX root is unavailable"));
         }
 
-        return List(SharedVolumeFiles.VolumeFolder(root, key), key, Ttl);
+        return ListAsync(SharedVolumeFiles.VolumeFolder(root, key), key, Ttl, delay, cancellationToken);
     }
 
     /// <summary>
     /// <see cref="List(SharedVolumeKey)"/> for a folder (the CLI and the support collector): every <c>*.lease</c> file,
     /// each read sharing read, write and delete (<see cref="Inspect"/>). A missing folder has none.
     /// </summary>
-    public static HolderLeaseListing List(string folder, SharedVolumeKey key, TimeSpan ttl)
+    public static HolderLeaseListing List(string folder, SharedVolumeKey key, TimeSpan ttl) =>
+        ListAsync(folder, key, ttl, SharedFileStore.SleepDelay, CancellationToken.None).GetAwaiter().GetResult();
+
+    private static async Task<HolderLeaseListing> ListAsync(string folder, SharedVolumeKey key, TimeSpan ttl, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
     {
         List<string> names;
         try
@@ -161,13 +170,22 @@ public sealed class HolderLeaseStore(
             return new HolderLeasesUnlisted(ex.Message);
         }
 
-        return new HolderLeasesListed([.. names.Select(name => SharedVolumeFiles.HolderOf(name) is { } vm
-            ? new HolderLeaseFile(name, vm, Inspect(Path.Combine(folder, name), key, vm, ttl))
-            : new HolderLeaseFile(name, null, new LeaseCorrupt($"'{name}' isn't named after a VM ID", DateTimeOffset.MaxValue)))]);
+        var files = new List<HolderLeaseFile>(names.Count);
+        foreach (var name in names)
+        {
+            files.Add(SharedVolumeFiles.HolderOf(name) is { } vm
+                ? new HolderLeaseFile(name, vm, await InspectAsync(Path.Combine(folder, name), key, vm, ttl, delay, cancellationToken).ConfigureAwait(false))
+                : new HolderLeaseFile(name, null, new LeaseCorrupt($"'{name}' isn't named after a VM ID", DateTimeOffset.MaxValue)));
+        }
+
+        return new HolderLeasesListed(files);
     }
 
     /// <summary>Reads a holder lease for an observer (sharing read, write and delete; held only for the read).</summary>
-    public static LeaseReadResult Inspect(string path, SharedVolumeKey key, Guid vmId, TimeSpan ttl)
+    public static LeaseReadResult Inspect(string path, SharedVolumeKey key, Guid vmId, TimeSpan ttl) =>
+        InspectAsync(path, key, vmId, ttl, SharedFileStore.SleepDelay, CancellationToken.None).GetAwaiter().GetResult();
+
+    private static async Task<LeaseReadResult> InspectAsync(string path, SharedVolumeKey key, Guid vmId, TimeSpan ttl, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
     {
         var lastProblem = "";
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
@@ -193,7 +211,7 @@ public sealed class HolderLeaseStore(
 
             if (attempt < MaxAttempts)
             {
-                Thread.Sleep(TimeSpan.FromMilliseconds(Random.Shared.Next(25, 75) * attempt));
+                await delay(TimeSpan.FromMilliseconds(Random.Shared.Next(25, 75) * attempt), cancellationToken).ConfigureAwait(false);
             }
         }
 

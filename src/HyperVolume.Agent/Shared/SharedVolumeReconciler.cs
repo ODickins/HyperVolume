@@ -84,6 +84,7 @@ public sealed class SharedVolumeReconciler(
     private readonly Dictionary<Guid, (DateTimeOffset At, VmCriticalErrorAction Action)> _criticalCache = [];
     private readonly Dictionary<SharedVolumeKey, DateTimeOffset> _membersChecked = [];
     private IReadOnlyList<HeldHolderLease> _held = [];
+    private Task<bool>? _pendingStat;
     private bool _pathsWarned;
 
     /// <summary>How long a cycle waits for a volume a request holds before only renewing (tests shorten it).</summary>
@@ -157,14 +158,26 @@ public sealed class SharedVolumeReconciler(
         }
 
         var sharedRoot = SharedVolumeFiles.SharedRoot(root);
+        // Single-flight (as VhdRootMonitor's probe): a stat still hung on the CSV from an earlier cycle is waited for
+        // again, never joined by a second thread, so a hung CSV ties up one thread at most.
+        if (_pendingStat is not { IsCompleted: false })
+        {
+            _pendingStat = Task.Run(() => SharedFolderExists(sharedRoot), CancellationToken.None);
+        }
+
         bool exists;
         try
         {
-            exists = await Task.Run(() => SharedFolderExists(sharedRoot), CancellationToken.None).WaitAsync(StatTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
+            exists = await _pendingStat.WaitAsync(StatTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
             logger.LogDebug("The shared volume folder didn't answer within {Seconds} s; skipping this shared cycle", StatTimeout.TotalSeconds);
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug("The shared volume folder can't be checked ({Error}); skipping this shared cycle", ex.Message);
             return;
         }
 
@@ -202,7 +215,7 @@ public sealed class SharedVolumeReconciler(
 
             if (_held.Count == 0)
             {
-                _held = SeedFromFiles(root);
+                _held = await SeedFromFilesAsync(root, cancellationToken).ConfigureAwait(false);
             }
 
             await RenewHeldAsync(_held, cancellationToken).ConfigureAwait(false);
@@ -397,7 +410,7 @@ public sealed class SharedVolumeReconciler(
         IReadOnlyList<string> members = [];
         if (parsed.IsMember)
         {
-            var record = SharedFileStore.ReadRecord(SharedVolumeFiles.RecordPath(root, key), key).Value as SharedRecordFound;
+            var record = (await SharedFileStore.ReadRecordAsync(SharedVolumeFiles.RecordPath(root, key), key, cancellationToken).ConfigureAwait(false)).Value as SharedRecordFound;
             members = record?.Record.Members ?? [];
             if (!SharedVolumeFiles.IsRemovable(root, disk.Path, members))
             {
@@ -438,6 +451,10 @@ public sealed class SharedVolumeReconciler(
         {
             logger.LogError("VM {VmName} holds OCFS2 volume {Volume} and its automatic critical error action is Pause: a storage stall pauses it, and resuming it after other nodes recovered its journal can corrupt the filesystem. Set-VM -AutomaticCriticalErrorAction None", vm.Name, key);
         }
+        else if (critical.Action == VmCriticalErrorAction.Unknown && _errors.ShouldLog($"critical-unknown:{errorKey}"))
+        {
+            logger.LogWarning("VM {VmName} holds OCFS2 volume {Volume}, but its automatic critical error action can't be read: it must be None (check with Get-VM | Select Name, AutomaticCriticalErrorAction)", vm.Name, key);
+        }
 
         if (vm.StopAction == VmAutomaticStopAction.Save && _errors.ShouldLog($"stop:{errorKey}"))
         {
@@ -468,7 +485,7 @@ public sealed class SharedVolumeReconciler(
         }
 
         _membersChecked[key] = now;
-        if (SharedFileStore.ReadRecord(SharedVolumeFiles.RecordPath(root, key), key).Value is SharedRecordFound { Record: { IsReady: true } record }
+        if ((await SharedFileStore.ReadRecordAsync(SharedVolumeFiles.RecordPath(root, key), key, cancellationToken).ConfigureAwait(false)).Value is SharedRecordFound { Record: { IsReady: true } record }
             && (await disks.GetVhdSetMembersAsync(SharedVolumeFiles.DiskPath(root, key), cancellationToken).ConfigureAwait(false)).Value is VhdSetMembers members)
         {
             var unknown = members.Paths
@@ -492,7 +509,7 @@ public sealed class SharedVolumeReconciler(
         var byId = machines.ToDictionary(vm => vm.Id);
         foreach (var key in VolumeKeys(root))
         {
-            if (holders.List(key).Value is not HolderLeasesListed listed)
+            if ((await holders.ListAsync(key, cancellationToken).ConfigureAwait(false)).Value is not HolderLeasesListed listed)
             {
                 continue;
             }
@@ -584,13 +601,13 @@ public sealed class SharedVolumeReconciler(
     }
 
     /// <summary>After a restart with no good listing yet: this host's own live holder leases.</summary>
-    private List<HeldHolderLease> SeedFromFiles(string root)
+    private async Task<List<HeldHolderLease>> SeedFromFilesAsync(string root, CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
         var seeded = new List<HeldHolderLease>();
         foreach (var key in VolumeKeys(root))
         {
-            if (holders.List(key).Value is HolderLeasesListed listed)
+            if ((await holders.ListAsync(key, cancellationToken).ConfigureAwait(false)).Value is HolderLeasesListed listed)
             {
                 seeded.AddRange(listed.Files
                     .Select(f => f.State.Value)
