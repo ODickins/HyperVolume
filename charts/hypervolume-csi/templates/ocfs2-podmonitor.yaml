@@ -1,0 +1,26 @@
+{{- if and .Values.ocfs2.enabled .Values.ocfs2.monitoring.podMonitor.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
+{{- $monitor := .Values.ocfs2.monitoring.podMonitor }}
+# The OCFS2 pods' /metrics (hypervolume_ocfs2_*): their own PodMonitor; the existing one selects hypervolume-csi only.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: hypervolume-ocfs2
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hypervolume-csi.ocfs2Labels" (dict "ctx" . "component" "ocfs2-node") | nindent 4 }}
+    {{- with $monitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hypervolume-ocfs2
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: {{ $monitor.interval }}
+      scrapeTimeout: {{ $monitor.scrapeTimeout }}
+{{- end }}

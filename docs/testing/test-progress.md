@@ -557,6 +557,49 @@ Found:
       (one `volumeInUse` while the lease was being released, deleted on the provisioner's retry)
 - [ ] MSI signing (SignPath) once approved
 
+## 9b. OCFS2 ReadWriteMany (plan 07, `ocfs2.hypervolume.io`) — not yet tested on a real host
+In this order (plan 07, Tests). Needs a failover cluster with the VHDX root on a CSV (or SOFS); runbook §13. CI covers
+the driver's unit tests, the chart's on/off diff and the OCFS2 tool root tests; one run of
+`tools/run-root-tests-ocfs2.sh --kernel` on a disposable VM with the ocfs2 modules is required before release.
+
+- [ ] **(1) A hand-made `disk.vhds` outside VhdRoot**: attach it to two running VMs with
+      `-SupportPersistentReservations`; record the path Hyper-V reports (`disk.vhds` or the member `.avhdx`, D17);
+      `Get-VHD` / `Get-VHDSet` while attached; `File.Delete` / `Remove-Item` of the member and of the `.vhds` from the same
+      host and from another host while a VM has the set attached (results into `evidence.md`); by-id names and VPD 0x83 in
+      both guests (does `VirtualDiskId` identify a VHD Set?); `Resize-VHD` online and what both guests see. **The agent's
+      own listing** (`support snapshot` attachments) shows the set on both VMs. Record the values of `OfflineAction`,
+      `DefaultMoveType` and `MoveTypeThreshold`. Also verify (agent side): the `GetVHDSetInformation` AllPaths call;
+      `ValidatePersistentReservationSupport` with a folder argument; the `AutomaticCriticalErrorAction` values; the
+      `OfflineAction` / `DefaultMoveType` / `MoveTypeThreshold` values and query paths (and the
+      `(Get-ClusterResource <vm>).OfflineAction = 2` fix); whether a failed live migration falls back to quick migration
+      during a drain.
+- [ ] **(2) Existing xfs/ext4 confidence smoke** (the CI guards are the proof nothing changed; a sanity check, not a re-test)
+- [ ] **(3) CSV stall measurement**: `Move-ClusterSharedVolume` and a coordinator power-off under write load: measure the
+      stall (sets `ocfs2.cluster.deadThreshold`)
+- [ ] **(4) Enable**: `shared enable`, `ocfs2.enabled=true`, label 3 nodes, OCFS2 drivers ready; the existing driver's pods
+      unchanged (not restarted)
+- [ ] **(5) RWX PVC on 3 nodes** writing one directory; `flock` across nodes (`deploy/examples/ocfs2-rwx.yaml`)
+- [ ] **(5b) With OCFS2 mounted on labelled nodes**: `Move-ClusterSharedVolume` and a coordinator power-off under load —
+      no fence, no guest I/O errors on the labelled node's root and xfs/ext4 PVCs (they stay read-write); if they do
+      error, the [flag] trade-off is re-decided with the owner before release
+- [ ] **(6) Online expand**, also with one peer stalled (expected `Aborted` until it recovers) and with a node staging
+      during the expand
+- [ ] **(7) Slot exhaustion**; two nodes expanding at once
+- [ ] **(8) Delete pods and PVC**: no leftovers (`shared show`, the folder gone)
+- [ ] **(9) Drained reboot and undrained reboot**, on kubeadm **and** k3s (cgroupfs case): the shutdown unit unmounts
+      and leaves
+- [ ] **(10) Power off one node**: peers recover after deadThreshold; its holder leases are released when the VM is Off
+- [ ] **(11) Fence test**: block the o2net port on one node; it reboots itself
+- [ ] **(12) Live migration** of an OCFS2 node under load
+- [ ] **(13) Refusals**: a VM with critical error action Pause / OfflineAction Save is refused (pre-flight event,
+      `sharedRefused`)
+- [ ] **(14) OCFS2 driver pod restart with mounts** (adopts the kernel cluster); agent restart during a first format
+- [ ] **(15) Label opt-out / chart disable** (D11a): `/sys/kernel/config/cluster` empty, no fence afterwards; drain of a
+      host with a Low-priority OCFS2 VM (refused by the pre-flight before it, or live-migrated)
+- [ ] **(16) Gen1 node VM**
+- [ ] **(17) Replace one node VM** (same hostname/IP), approve with `shared ocfs2-rebind`, re-join; then one offline reset
+      (`shared ocfs2-reset-record`) changing a timeout
+
 ## 10. Clean-up after testing
 - [x] Pool key, VM password and test SSH key appeared in chat: no rotation needed, the test VMs and pools are deleted
       at the end of testing (owner, 2026-12-04)

@@ -8,7 +8,9 @@
 #   4. the render guards: a key value under auth and clashing ports must fail with their messages;
 #   5. test/chart/check-equivalence.sh (chart vs deploy/kubernetes);
 #   6. the RBAC diff against the pinned external-provisioner's and external-resizer's upstream rbac.yaml, fetched at
-#      the tags the chart pins.
+#      the tags the chart pins;
+#   7. OCFS2 (plan 07): the existing objects render byte-identically with ocfs2.enabled true and false (defaults and
+#      all-on), the OCFS2 render guards, and the OCFS2 RBAC against the same upstream rbac.yaml.
 # Renders land in the directory given as $1 (default: a temp dir), e.g. for test/resizer/run-resizer-startup.sh --chart.
 # Needs helm (v4), kubeconform, the .NET SDK, curl, and kubectl or Docker (for kustomize).
 set -euo pipefail
@@ -86,5 +88,20 @@ curl -sSfL -o "$out/provisioner-rbac.yaml" \
 curl -sSfL -o "$out/resizer-rbac.yaml" \
     "https://raw.githubusercontent.com/kubernetes-csi/external-resizer/$resizer_tag/deploy/kubernetes/rbac.yaml"
 "${chartcheck[@]}" rbac "$out/kubeadm.yaml" "$out/provisioner-rbac.yaml" "$out/resizer-rbac.yaml"
+
+echo "==> 7. OCFS2: existing objects unchanged with ocfs2.enabled on and off, guards, RBAC"
+helm template hypervolume-csi "$chart" -n "$namespace" --set ocfs2.enabled=false > "$out/ocfs2-off.yaml"
+helm template hypervolume-csi "$chart" -n "$namespace" --set ocfs2.enabled=true > "$out/ocfs2-on.yaml"
+"${chartcheck[@]}" ocfs2-onoff "$out/ocfs2-off.yaml" "$out/ocfs2-on.yaml"
+cmp -s "$out/ocfs2-off.yaml" "$out/kubeadm.yaml" || { echo "FAILED: the default render isn't the ocfs2.enabled=false render." >&2; exit 1; }
+helm template hypervolume-csi "$chart" -n "$namespace" -f "$chart/ci/all-on-values.yaml" "${monitoring_apis[@]}" --set ocfs2.enabled=false > "$out/all-on-ocfs2-off.yaml"
+"${chartcheck[@]}" ocfs2-onoff "$out/all-on-ocfs2-off.yaml" "$out/all-on.yaml"
+expect_failure "the OCFS2 pod is hostNetwork, so its ports are host ports" --set ocfs2.enabled=true --set ocfs2.httpPort=9811
+expect_failure "the OCFS2 pod is hostNetwork, so its ports are host ports" --set ocfs2.enabled=true --set ocfs2.registrar.httpPort=9821
+expect_failure "driver.maxVolumesHeadroom (1) must be at least ocfs2.maxVolumesPerNode + 1 (9)" --set ocfs2.enabled=true --set ocfs2.enforceHeadroom=true
+expect_failure "ocfs2.storageClass.name must differ" --set ocfs2.enabled=true --set ocfs2.storageClass.name=hypervolume-xfs
+expect_failure "ocfs2.shutdownTimeoutSeconds (120) must be below" --set ocfs2.enabled=true --set ocfs2.shutdownTimeoutSeconds=120
+helm template hypervolume-csi "$chart" -n "$namespace" --set ocfs2.enabled=true --set driver.maxVolumesHeadroom=9 --set ocfs2.enforceHeadroom=true > /dev/null
+"${chartcheck[@]}" rbac-ocfs2 "$out/all-on.yaml" "$out/provisioner-rbac.yaml" "$out/resizer-rbac.yaml"
 
 echo "==> OK: chart checks passed (renders in $out)"

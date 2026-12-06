@@ -75,3 +75,39 @@ no PrometheusRule was created.
 {{- end }}
 
 Uninstall leaves the CSIDriver{{ if .Values.namespace.create }}, the namespace{{ end }} and the {{ $secret }} Secret behind on purpose (README.md, "Uninstall").
+{{- if .Values.ocfs2.enabled }}
+{{- $o := .Values.ocfs2 }}
+
+OCFS2 (ocfs2.hypervolume.io) is ENABLED. Image: {{ include "hypervolume-csi.ocfs2Image" . }}
+
+WARNING: a labelled node may REBOOT ITSELF when the shared storage or the OCFS2 network stalls, to protect the data
+(OCFS2 self-fencing can't be disabled), and its xfs/ext4 pods go down with it. Labelled VMs need the automatic critical
+error action None, so during a storage stall that node's other disks (OS disk, xfs/ext4 PVCs) get I/O errors instead of
+Hyper-V's pause-and-resume. Read docs/reference/runbook.md §OCFS2 before labelling anything.
+
+1. The hosts: SharedVolumes enabled (HyperVolume.Agent.exe shared enable), every agent upgraded, CSV/SOFS storage.
+2. Label at least 3 worker nodes (never control-plane nodes; drain an OCFS2 node before rebooting it):
+
+     kubectl label node <node> hypervolume.io/ocfs2=true
+     kubectl -n {{ .Release.Namespace }} rollout status ds/hypervolume-ocfs2-node --timeout=10m
+     kubectl get nodes -L ocfs2.hypervolume.io/enabled,ocfs2.hypervolume.io/storage
+
+   A node's first registration can take minutes (pre-flight, the o2cb bring-up and the join barrier); a node that
+   can't run OCFS2 gets no topology labels and an event says why.
+{{- if $o.storageClass.enabled }}
+
+StorageClass: {{ $o.storageClass.name }} (ReadWriteMany; {{ $o.storageClass.slots }} node slots per volume). Pods using it schedule only to labelled
+nodes. Use fsGroupChangePolicy: OnRootMismatch in pods with an fsGroup (a recursive chown of a shared volume is slow and
+races other nodes). fcntl (POSIX) locks are node-local on OCFS2 (flock is cluster-wide): SQLite and other fcntl-locking
+programs must not share a database file across nodes.
+{{- end }}
+{{- if lt (int .Values.driver.maxVolumesHeadroom) (add (int $o.maxVolumesPerNode) 1) }}
+
+NOTE: driver.maxVolumesHeadroom ({{ .Values.driver.maxVolumesHeadroom }}) is below ocfs2.maxVolumesPerNode + 1 ({{ add (int $o.maxVolumesPerNode) 1 }}): on labelled nodes
+the xfs/ext4 driver counts OCFS2's SCSI slots as free, so an xfs/ext4 stage there can meet "no free slot" (retried).
+Raise it on clusters that use both (an admin choice).
+{{- end }}
+
+The OCFS2 pod is hostNetwork: ports {{ $o.httpPort }}, {{ $o.provisioner.httpPort }}, {{ $o.registrar.httpPort }}, {{ $o.livenessProbe.port }} and the o2net port {{ $o.cluster.port }} are host ports on
+every labelled node. Delete OCFS2 PVCs before turning ocfs2.enabled off (nodes with mounts stay in the kernel cluster).
+{{- end }}

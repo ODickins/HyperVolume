@@ -1,0 +1,64 @@
+# A ReadWriteMany OCFS2 volume shared by three pods on three labelled nodes (plan 07). Needs the chart with
+# ocfs2.enabled=true and nodes labelled hypervolume.io/ocfs2=true (docs/reference/runbook.md §OCFS2). OCFS2 is Helm-only:
+# deploy/kubernetes has no OCFS2 objects.
+#
+#   kubectl apply -f deploy/examples/ocfs2-rwx.yaml
+#   kubectl -n ocfs2-demo get pods -o wide                       # one pod per labelled node
+#   kubectl -n ocfs2-demo exec deploy/writers -- tail -n 3 /data/log
+#
+# fcntl (POSIX) locks are node-local on OCFS2; flock is cluster-wide (the writers below use flock).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ocfs2-demo
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared
+  namespace: ocfs2-demo
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: hypervolume-ocfs2
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: writers
+  namespace: ocfs2-demo
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: writers}
+  template:
+    metadata:
+      labels: {app: writers}
+    spec:
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch   # no recursive chown of a shared volume on every start
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: writers}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: writer
+          image: busybox:1.37
+          command: ["sh", "-c"]
+          args:
+            - while true; do flock /data/log.lock sh -c "echo \"$(date -Iseconds) $(hostname)\" >> /data/log"; sleep 5; done
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: shared
+              mountPath: /data
+      volumes:
+        - name: shared
+          persistentVolumeClaim:
+            claimName: shared

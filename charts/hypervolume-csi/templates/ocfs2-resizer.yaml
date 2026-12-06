@@ -1,0 +1,120 @@
+{{- if and .Values.ocfs2.enabled .Values.ocfs2.resizer.enabled }}
+{{- $o := .Values.ocfs2 }}
+{{- $r := .Values.ocfs2.resizer }}
+{{- $external := .Values.resizer.externalResizer }}
+# The OCFS2 resizer (plan 07 D10): the OCFS2 binary's --mode resizer beside external-resizer in trivial mode, for
+# ocfs2.hypervolume.io. Key-less, non-root, pod network. The real expansion happens on the nodes (NodeExpand: resize,
+# rescan, Grow once every mounting node sees the size).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hypervolume-ocfs2-resizer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hypervolume-csi.ocfs2Labels" (dict "ctx" . "component" "ocfs2-resizer") | nindent 4 }}
+spec:
+  replicas: {{ $r.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hypervolume-ocfs2
+      app.kubernetes.io/component: ocfs2-resizer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hypervolume-ocfs2
+        app.kubernetes.io/part-of: hypervolume
+        app.kubernetes.io/component: ocfs2-resizer
+      annotations:
+        kubectl.kubernetes.io/default-container: csi-resizer
+    spec:
+      serviceAccountName: hypervolume-ocfs2-resizer
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with $r.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $r.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: hypervolume-ocfs2
+          image: {{ include "hypervolume-csi.ocfs2Image" . }}
+          imagePullPolicy: {{ $o.image.pullPolicy }}
+          args:
+            - --mode=resizer
+            - --endpoint=unix:///csi/csi.sock
+            - --http-port={{ $r.httpPort }}
+            - --log-level={{ $o.logLevel }}
+          ports:
+            - name: http
+              containerPort: {{ $r.httpPort }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $r.resources | nindent 12 }}
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+
+        - name: csi-resizer
+          image: {{ include "hypervolume-csi.image" (dict "image" $external.image) }}
+          imagePullPolicy: {{ $external.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --leader-election
+            - --timeout={{ $external.timeout }}
+            - --handle-volume-inuse-error=false
+            - --http-endpoint=:{{ $r.externalResizerPort }}
+          ports:
+            - name: resizer
+              containerPort: {{ $r.externalResizerPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz/leader-election
+              port: resizer
+            {{- toYaml $external.livenessProbe | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $external.resources | nindent 12 }}
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+
+      volumes:
+        - name: socket-dir
+          emptyDir: {}
+{{- end }}

@@ -78,3 +78,15 @@ metrics:
     enabled: true
     labels:
       release: kube-prometheus-stack
+ocfs2:
+  enabled: true
+  network:
+    cidr: 10.20.0.0/24
+  cluster:
+    deadThreshold: 91
+  storageClass:
+    slots: 4
+    mountOptions: [noatime]
+  monitoring:
+    podMonitor:
+      enabled: true

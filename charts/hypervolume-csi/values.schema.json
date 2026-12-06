@@ -1240,6 +1240,611 @@
           }
         }
       }
+    },
+    "ocfs2": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The OCFS2 driver (plan 07): rendered only when enabled; the existing objects are unchanged either way.",
+      "required": [
+        "enabled",
+        "image",
+        "logLevel",
+        "httpPort",
+        "provisioner",
+        "registrar",
+        "livenessProbe",
+        "maxVolumesPerNode",
+        "enforceHeadroom",
+        "network",
+        "cluster",
+        "diskIdentity",
+        "shutdownTimeoutSeconds",
+        "terminationGracePeriodSeconds",
+        "priorityClassName",
+        "nodeSelector",
+        "tolerations",
+        "podAnnotations",
+        "podLabels",
+        "driver",
+        "storageClass",
+        "resizer",
+        "monitoring"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Render the OCFS2 driver (ocfs2.hypervolume.io). Off by default: labelled nodes may reboot themselves (runbook §OCFS2)."
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The driver image; an empty tag means the chart's appVersion.",
+          "required": [
+            "registry",
+            "repository",
+            "tag",
+            "digest",
+            "pullPolicy"
+          ],
+          "properties": {
+            "registry": {
+              "type": "string",
+              "pattern": "^$|^[^/\\s]+(/[^/\\s]+)*$",
+              "description": "Registry and namespace, no trailing slash (may be empty)."
+            },
+            "repository": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z0-9]+([._/-][a-z0-9]+)*$"
+            },
+            "tag": {
+              "type": "string",
+              "pattern": "^$|^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^$|^sha256:[a-f0-9]{64}$"
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "logLevel": {
+          "type": "string",
+          "enum": [
+            "Trace",
+            "Debug",
+            "Information",
+            "Warning",
+            "Error",
+            "Critical"
+          ]
+        },
+        "httpPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "provisioner": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "httpPort",
+            "timeout",
+            "resources"
+          ],
+          "properties": {
+            "httpPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "timeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "registrar": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "httpPort",
+            "resources"
+          ],
+          "properties": {
+            "httpPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "livenessProbe": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "port",
+            "resources"
+          ],
+          "properties": {
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "maxVolumesPerNode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "enforceHeadroom": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cidr"
+          ],
+          "properties": {
+            "cidr": {
+              "type": "string",
+              "pattern": "^$|^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$",
+              "description": "An IPv4 network (o2net is IPv4-only), or empty for status.hostIP."
+            }
+          }
+        },
+        "cluster": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Seeds the cluster record's first creation only; the record on the CSV wins afterwards.",
+          "required": [
+            "name",
+            "port",
+            "deadThreshold",
+            "idleTimeoutMs",
+            "keepaliveDelayMs",
+            "reconnectDelayMs"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9]{1,16}$"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "deadThreshold": {
+              "type": "integer",
+              "minimum": 3,
+              "maximum": 600
+            },
+            "idleTimeoutMs": {
+              "type": "integer",
+              "minimum": 5000,
+              "maximum": 600000
+            },
+            "keepaliveDelayMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 600000
+            },
+            "reconnectDelayMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 600000
+            }
+          }
+        },
+        "diskIdentity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "warn",
+            "strict"
+          ]
+        },
+        "shutdownTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "nodeSelector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "podAnnotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "podLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "app.kubernetes.io/name",
+                "app.kubernetes.io/component",
+                "app.kubernetes.io/part-of"
+              ]
+            }
+          },
+          "description": "Extra pod labels; the chart's own labels can't be overridden."
+        },
+        "driver": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "resources"
+          ],
+          "properties": {
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "storageClass": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "name",
+            "isDefault",
+            "reclaimPolicy",
+            "allowVolumeExpansion",
+            "slots",
+            "mountOptions"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "isDefault": {
+              "type": "boolean"
+            },
+            "reclaimPolicy": {
+              "type": "string",
+              "enum": [
+                "Delete",
+                "Retain"
+              ]
+            },
+            "allowVolumeExpansion": {
+              "type": "boolean"
+            },
+            "slots": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 32
+            },
+            "mountOptions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "noatime",
+                  "nodiratime",
+                  "relatime"
+                ]
+              }
+            }
+          }
+        },
+        "resizer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "replicas",
+            "httpPort",
+            "externalResizerPort",
+            "nodeSelector",
+            "tolerations",
+            "resources"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "replicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "httpPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "externalResizerPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "nodeSelector": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "tolerations": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Container resources (requests/limits).",
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?(m|Ki|Mi|Gi|Ti|k|M|G|T|e[0-9]+)?$"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  }
+                },
+                "claims": {
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "monitoring": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "podMonitor"
+          ],
+          "properties": {
+            "podMonitor": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "interval",
+                "scrapeTimeout",
+                "labels"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "interval": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                },
+                "scrapeTimeout": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                },
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

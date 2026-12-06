@@ -10,6 +10,12 @@
 //       grant fails; permissions upstream grants that the chart leaves out must be exactly ExpectedOmissions.
 //   args <rendered.yaml> <kind> <name> <container>
 //       Prints that container's args, one per line.
+//   ocfs2-onoff <off.yaml> <on.yaml>
+//       Plan 07: the render with ocfs2.enabled=true minus the OCFS2 templates (templates/ocfs2-*.yaml) must equal the
+//       render with ocfs2.enabled=false byte for byte, document by document; the on render must have the OCFS2 objects
+//       and none of them may carry the existing driver's app.kubernetes.io/name.
+//   rbac-ocfs2 <chart.yaml> <provisioner-rbac.yaml> <resizer-rbac.yaml>
+//       The OCFS2 driver's RBAC (rendered with ocfs2.enabled): no permission beyond the pinned sidecars' upstream rbac.yaml.
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -21,12 +27,14 @@ return args switch
     ["equivalence", var plain, var chart] => Equivalence(plain, chart),
     ["rbac", var chart, var provisioner, var resizer] => Rbac(chart, provisioner, resizer),
     ["args", var file, var kind, var name, var container] => PrintArgs(file, kind, name, container),
+    ["ocfs2-onoff", var off, var on] => Ocfs2OnOff(off, on),
+    ["rbac-ocfs2", var chart, var provisioner, var resizer] => RbacOcfs2(chart, provisioner, resizer),
     _ => Usage(),
 };
 
 static int Usage()
 {
-    Console.Error.WriteLine("Usage: ChartCheck.cs equivalence <plain.yaml> <chart.yaml> | rbac <chart.yaml> <provisioner-rbac.yaml> <resizer-rbac.yaml> | args <rendered.yaml> <kind> <name> <container>");
+    Console.Error.WriteLine("Usage: ChartCheck.cs equivalence <plain.yaml> <chart.yaml> | rbac <chart.yaml> <provisioner-rbac.yaml> <resizer-rbac.yaml> | args <rendered.yaml> <kind> <name> <container> | ocfs2-onoff <off.yaml> <on.yaml> | rbac-ocfs2 <chart.yaml> <provisioner-rbac.yaml> <resizer-rbac.yaml>");
     return 2;
 }
 
@@ -123,6 +131,110 @@ static string Show(object? value) => value switch
     bool b => b ? "true" : "false",
     _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "",
 };
+
+// ---------------------------------------------------------------------------------------------------------------------
+// ocfs2-onoff, rbac-ocfs2 (plan 07)
+
+static int Ocfs2OnOff(string offPath, string onPath)
+{
+    static bool IsOcfs2(string source) => source.Contains("/templates/ocfs2-", StringComparison.Ordinal);
+    var off = RawDocuments(offPath);
+    var on = RawDocuments(onPath);
+    var problems = new List<string>();
+    problems.AddRange(off.Where(d => IsOcfs2(d.Source)).Select(d => $"{d.Source}: rendered with ocfs2.enabled=false"));
+    var existing = on.Where(d => !IsOcfs2(d.Source)).ToList();
+    var ocfs2 = on.Where(d => IsOcfs2(d.Source)).ToList();
+    if (existing.Count != off.Count)
+    {
+        problems.Add($"{off.Count} documents with ocfs2 off, {existing.Count} non-OCFS2 documents with it on");
+    }
+
+    for (var i = 0; i < Math.Min(existing.Count, off.Count); i++)
+    {
+        if (existing[i].Text != off[i].Text)
+        {
+            problems.Add($"{off[i].Source}: differs with ocfs2.enabled=true");
+        }
+    }
+
+    if (ocfs2.Count == 0)
+    {
+        problems.Add("the ocfs2.enabled=true render has no OCFS2 objects");
+    }
+
+    problems.AddRange(ocfs2.Where(d => d.Text.Contains("app.kubernetes.io/name: hypervolume-csi\n", StringComparison.Ordinal))
+        .Select(d => $"{d.Source}: an OCFS2 object carries app.kubernetes.io/name: hypervolume-csi (existing selectors would match it)"));
+    foreach (var problem in problems)
+    {
+        Console.WriteLine($"DIFF {problem}");
+    }
+
+    Console.WriteLine(problems.Count == 0
+        ? $"OK: the {off.Count} existing documents render byte-identically with ocfs2.enabled true and false ({ocfs2.Count} OCFS2 documents added)"
+        : $"FAILED: {problems.Count} problem(s)");
+    return problems.Count == 0 ? 0 : 1;
+}
+
+/// <summary>helm template output split into documents, each with its <c># Source:</c> path, in order; empty documents dropped.</summary>
+static List<(string Source, string Text)> RawDocuments(string path)
+{
+    var documents = new List<(string, string)>();
+    foreach (var raw in File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Split("\n---\n"))
+    {
+        var text = raw.StartsWith("---\n", StringComparison.Ordinal) ? raw[4..] : raw;
+        var source = text.Split('\n').FirstOrDefault(l => l.StartsWith("# Source: ", StringComparison.Ordinal))?["# Source: ".Length..];
+        if (source is not null && text.Split('\n').Any(l => l.Length > 0 && !l.StartsWith('#')))
+        {
+            documents.Add((source, text.TrimEnd('\n')));
+        }
+    }
+
+    return documents;
+}
+
+static int RbacOcfs2(string chartPath, string provisionerPath, string resizerPath)
+{
+    var chart = Objects(chartPath);
+    var problems = new List<string>();
+    foreach (var (sidecar, upstreamPath, roles) in new[]
+    {
+        ("external-provisioner", provisionerPath, new[] { "ClusterRole//hypervolume-ocfs2-node", "Role/*/hypervolume-ocfs2-node-leases" }),
+        ("external-resizer", resizerPath, new[] { "ClusterRole//hypervolume-ocfs2-resizer", "Role/*/hypervolume-ocfs2-resizer-leader-election" }),
+    })
+    {
+        var granted = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var role in roles)
+        {
+            var (kind, ns, name) = (role.Split('/')[0], role.Split('/')[1], role.Split('/')[2]);
+            var match = chart.Where(o => o.Key.StartsWith($"{kind}/", StringComparison.Ordinal) && o.Key.EndsWith($"/{name}", StringComparison.Ordinal)
+                                          && (ns == "*" || o.Key == $"{kind}/{ns}/{name}")).ToList();
+            if (match.Count != 1)
+            {
+                problems.Add($"{sidecar}: the chart has {match.Count} {kind} {name}");
+                continue;
+            }
+
+            granted.UnionWith(Permissions(match[0].Value));
+        }
+
+        var upstream = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var o in Objects(upstreamPath).Values.Where(o => Get(o, "kind") is "ClusterRole" or "Role"))
+        {
+            upstream.UnionWith(Permissions(o));
+        }
+
+        problems.AddRange(granted.Except(upstream).Select(a => $"{sidecar} (OCFS2): the chart grants {a}, which upstream's rbac.yaml doesn't"));
+        Console.WriteLine($"{sidecar} (OCFS2): {granted.Count} permissions, all within upstream's {upstream.Count}");
+    }
+
+    foreach (var problem in problems)
+    {
+        Console.WriteLine($"RBAC {problem}");
+    }
+
+    Console.WriteLine(problems.Count == 0 ? "OK: the OCFS2 RBAC grants nothing beyond the pinned sidecars' upstream RBAC" : $"FAILED: {problems.Count} RBAC problem(s)");
+    return problems.Count == 0 ? 0 : 1;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // rbac

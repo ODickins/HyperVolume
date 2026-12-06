@@ -10,7 +10,8 @@ Status: `src/HyperVolume.Csi` is an empty .NET Worker template (references Proto
 | Architecture | **Distributed provisioning:** `external-provisioner --node-deployment` in the node DaemonSet; no agent-talking controller Deployment. Expansion node-side (agent `resizeVolume` in `NodeExpandVolume`); a key-less resizer Deployment runs `external-resizer` in trivial mode against the same image in `--mode resizer`. |
 | Filesystems | **xfs (default)**, ext4 since M2 (Stage 10: `FileSystems.Enabled`); from `VolumeCapability.mount.fs_type`. |
 | Volume modes | Filesystem only in v1. |
-| Access modes | `SINGLE_NODE_WRITER`, `SINGLE_NODE_SINGLE_WRITER` + `SINGLE_NODE_MULTI_WRITER` (true RWOP), `SINGLE_NODE_READER_ONLY`; all `MULTI_NODE_*` refused. |
+| Access modes | `SINGLE_NODE_WRITER`, `SINGLE_NODE_SINGLE_WRITER` + `SINGLE_NODE_MULTI_WRITER` (true RWOP), `SINGLE_NODE_READER_ONLY`; all `MULTI_NODE_*` refused by `csi.hypervolume.io`. ReadWriteMany is the separate OCFS2 driver's (§18). |
+| ReadWriteMany (plan 07) | **A separate driver, `ocfs2.hypervolume.io`** (owner 2026-12-05; §18): OCFS2 on Hyper-V VHD Sets, run by the labelled node VMs themselves, its own project (`src/HyperVolume.Csi.Ocfs2`), image, CSIDriver, DaemonSet, resizer, RBAC and StorageClass `hypervolume-ocfs2`, all behind the chart's `ocfs2.enabled` (default off). `csi.hypervolume.io` (code, image, chart objects, `deploy/kubernetes`) is unchanged whether it is on or off (CI diffs the render). Raw-block RWX dropped. |
 | Volume ID | `<storageId>/<name>` (§6). |
 | Node ID | Hyper-V VM ID (`callerVmId`). The provisioner's ownership matching uses the Kubernetes node name (`NODE_NAME`); the two are independent. |
 | Packaging | Helm chart, every host path overridable (`kubeletDir` default `/var/lib/kubelet`, `pluginDir`, `registrationDir`), images overridable. |
@@ -37,6 +38,9 @@ Status: `src/HyperVolume.Csi` is an empty .NET Worker template (references Proto
 | `CSIDriver` | cluster | | `attachRequired: false`, `podInfoOnMount: false`, `fsGroupPolicy: File`, `storageCapacity` per milestone; `helm.sh/resource-policy: keep` |
 | `StorageClass` (optional, per fs) | cluster | | `WaitForFirstConsumer`, `allowVolumeExpansion: true`, `csi.storage.k8s.io/fstype: xfs` |
 | Secret `hypervolume-auth` | `hypervolume-system` | | `authKey` from `auth show-key` |
+| OCFS2 node plugin (plan 07, `ocfs2.enabled`) | DaemonSet `hypervolume-ocfs2-node`, nodes labelled `hypervolume.io/ocfs2=true` | **yes**, its driver container only | the OCFS2 binary (`--mode node`: CSI node plugin + o2cb manager; privileged, `hostNetwork`, `hostPID`) + `external-provisioner` + `node-driver-registrar` + `livenessprobe` (§18) |
+| OCFS2 resizer | Deployment `hypervolume-ocfs2-resizer` | no | the OCFS2 binary `--mode resizer` + `external-resizer` (trivial mode) |
+| OCFS2 `CSIDriver`, `StorageClass` | cluster | | `ocfs2.hypervolume.io`; `hypervolume-ocfs2` (`allowedTopologies` on `ocfs2.hypervolume.io/enabled`) |
 
 - Namespace `hypervolume-system`, PSA `privileged`, no other workloads.
 - **Node pod has one ServiceAccount, so every container in it has the union of the RBAC below** (stated in docs; no "per-sidecar" least privilege).
@@ -86,6 +90,13 @@ alpha `CSIVolumeHealth` feature gate is on (verified on k3s v1.37.2, 2026-12-05:
 result in the pod's `status.volumeHealth`); with the gate off (the default) nothing calls it.
 
 Never: controller `EXPAND_VOLUME`, `LIST_VOLUMES`, `PUBLISH_UNPUBLISH_VOLUME`.
+
+**OCFS2 driver (`ocfs2.hypervolume.io`, plan 07; `HyperVolume.Csi.Ocfs2/Services/Ocfs2Services.cs`):** plugin (node mode)
+`CONTROLLER_SERVICE`, `VOLUME_ACCESSIBILITY_CONSTRAINTS`, `VolumeExpansion.ONLINE`; plugin (resizer mode)
+`CONTROLLER_SERVICE`, `VolumeExpansion.ONLINE`; controller (node mode) `CREATE_DELETE_VOLUME`, `SINGLE_NODE_MULTI_WRITER`,
+(resizer mode) empty; node (node mode) `STAGE_UNSTAGE_VOLUME`, `EXPAND_VOLUME`, `GET_VOLUME_STATS`, `GET_VOLUME_HEALTH`,
+`SINGLE_NODE_MULTI_WRITER`, (resizer mode) `EXPAND_VOLUME` only (`test/resizer/run-ocfs2-resizer-startup.sh`). Access modes
+`MULTI_NODE_MULTI_WRITER`, `SINGLE_NODE_WRITER`, `SINGLE_NODE_MULTI_WRITER`; `SINGLE_NODE_SINGLE_WRITER` refused on purpose.
 
 ## 5. RPC behaviour
 | CSI | Agent | Behaviour |
@@ -166,6 +177,10 @@ Before checks 2–4: `blkid -p` exit 0 with `TYPE` = the requested type → moun
 - Rotation runbook: `auth rotate-key --confirm --grace-minutes 60` → update Secret → watch the agent log for "previous key used" per VM. Leaked key: `--grace-minutes 0`, expect ~1–2 min of retried operations.
 - Who can read the key: secret `get`, pod create or `exec` in `hypervolume-system`, node root. Documented.
 - **Node ServiceAccount (union; diffed against the pinned sidecars' upstream `rbac.yaml` in CI):** PV get/list/watch/create/delete/patch; PVC get/list/watch/update; storageclasses, csinodes, nodes get/list/watch; events create/patch/list/watch/update; M3: csistoragecapacities CRUD, pods get. **No `nodes patch`.**
+- **OCFS2 (plan 07):** the pool key is in **both** drivers' containers (the OCFS2 driver talks to the agent directly);
+  both are privileged on the node, so no new exposure. OCFS2 node ServiceAccount: the node ServiceAccount's rules above
+  plus namespaced `leases` get/list/watch/create/update (the per-node Leases); OCFS2 resizer: as the resizer's. Both
+  checked against the pinned sidecars' upstream `rbac.yaml` (`ChartCheck.cs rbac-ocfs2`): nothing beyond them.
 - **Resizer ServiceAccount:** PV get/list/watch/patch; PVC get/list/watch + status patch; pods get/list/watch; volumeattributesclasses get/list/watch; leases; events. Implemented (Stage 10, `deploy/kubernetes/rbac-resizer.yaml`): identical to external-resizer v2.3.1's upstream `rbac.yaml` (the lease Role in `hypervolume-system`); pods and volumeattributesclasses are kept although unused with `--handle-volume-inuse-error=false` and no ModifyVolume, so a flag change can't break resizing.
 
 ## 9. Agent changes this plan needs
@@ -273,3 +288,59 @@ Implemented in Stage 11: [`charts/hypervolume-csi`](../../charts/hypervolume-csi
 - ~~O4~~ decided 2026-12-03: **yes**, the agent returns `virtualDiskId` and NodeStage checks it (§7); default policy `warn` until the guest-side encoding is verified on a real host.
 - O5: CreateVolume topology mismatch → `ResourceExhausted` (decided 2026-12-03, was `FailedPrecondition`); StorageClass `mountOptions` through an allow-list (decided 2026-12-03).
 - ~~O2~~ resolved in Stage 9: external-provisioner v6.4.1 has `--snapshot-orphan-sweep-interval`; the node DaemonSet sets it to `0` and ships no snapshot RBAC. Minimum Kubernetes and sidecar versions pinned (§2, `docs/reference/requirements.md`).
+
+## 18. OCFS2 ReadWriteMany driver (`ocfs2.hypervolume.io`, plan 07)
+Implemented in `src/HyperVolume.Csi.Ocfs2` (driver side; the agent side is plan 07's `Shared/`). Minimum agent version:
+the release that ships the shared-volume requests (agent and driver are installed together until v0.1.0 final).
+
+- **Separation.** A second CSI driver built on the existing project's public types (agent connection pool and handshake
+  client, mounter, inspector, locator, `ProcessExec` with its own tool list, volume locks) without changing them: its own
+  entry point, options (`--mode node|resizer|leave`, env `HYPERVOLUME_OCFS2_*`), DI, services, rules, error mapping,
+  metrics (meter `HyperVolume.Csi.Ocfs2`, every series `hypervolume_ocfs2_*`; `CsiMetrics` is never built), Lease client
+  and image. The only existing-code touches are the `AgentConnectionPool` switch arms for the new messages.
+- **IDs.** `<storageId>/ocfs2/<name>` (≤ 128 bytes, names ≤ 85 chars, else `v-` + 32 hex); `VolumeIds.Parse` rejects it.
+- **Topology.** `NodeGetInfo` waits up to 60 s, then `Unavailable` until the pre-flight and the o2cb bring-up have
+  succeeded once in the process; then `{ocfs2.hypervolume.io/storage: <storageId>, ocfs2.hypervolume.io/enabled: "true"}`,
+  node ID = VM ID, `max_volumes_per_node` = min(`ocfs2.maxVolumesPerNode`, free SCSI slots − 1 for the heartbeat disk unless
+  attached), never below 1 (an event at ≤ 0). The StorageClass's `allowedTopologies` select `enabled: "true"`.
+- **CreateVolume.** Mount `ocfs2` only; RWOP refused (`InvalidArgument`); parameter `ocfs2.hypervolume.io/slots` (2–32,
+  default 8); size ≥ max(1 GiB, slots × 64 MiB + 256 MiB), ≤ 16 TiB (`OutOfRange`); o2cb not ready → `ResourceExhausted`;
+  topology like §5 with the OCFS2 keys; `createSharedVolume`. `sharedRefused` → `FailedPrecondition` at Create/Delete/
+  Validate and NodeExpand, `Aborted` at NodeStage/NodeUnstage (the final-code rule), `Unavailable` at NodeGetInfo.
+- **o2cb manager** (`O2cb/O2cbManager.cs`, in the node process): node-wide lock `<pluginDir>/locks/ocfs2-node` → pre-flight
+  (`getSharedNodeStatus`, cached 60 s: critical error action None, stop action not Save, cluster settings, no
+  checkpoints; a failing VM never takes a node number) → host modules (`nsenter -t 1 -m -- modprobe`), configfs, dlmfs at
+  `/dlm` → identity (UTS hostname, Kubernetes node name, VM ID, IPv4 in `ocfs2.network.cidr` or `status.hostIP`) → the
+  cluster record through the agent (created from the Helm seed; fixed fields win afterwards) → configfs: adopt a live
+  cluster when only node additions differ, rebuild one with no active region, never touch another cluster name →
+  register (append with `nextNodeNumber`, nodeName-only change, re-bind only with the slot idle and the admin's
+  `shared ocfs2-rebind` approval) → heartbeat volume (`_o2hb`, 1 GiB, formatted once under the D7 claim, its UUID in the
+  record) → cluster.conf + `o2cb register-cluster` → the record's timeouts into configfs → shutdown unit → join barrier
+  (two `debugfs.ocfs2 -R hb` reads; every other advancing number's Lease must report `appliedGeneration` ≥ the generation
+  that added this node; this node's own slot advancing waits deadThreshold × 2 s + 10 s, then refuses) → `o2cb
+  start-heartbeat`. Steady state: the record polled every 5 s (additions applied online, changes to live entries →
+  not ready), the per-node Lease `hypervolume-ocfs2-<node>-<hash>` renewed every 10 s (`appliedGeneration`, `vmId`,
+  `ready`, `sizes`), devices rescanned when a peer's `sizes` or `getSharedVolumeSize` (60 s fallback) show a larger size.
+- **NodeStage** (`Staging/Ocfs2Stager.cs`): o2cb ready (`Unavailable`) → `attachSharedVolume` → device, size never below
+  the agent's (one rescan, else `Aborted`) → identity (D17: warn semantics when Hyper-V reports no disk ID) → formatted:
+  recorded UUID and superblock size ≤ device, then `Mount`; else the D7 claim: ours → blank checks on an O_EXCL fd →
+  `renew {uuid}` → mkfs (pinned arguments, `-U`, never `-F`, renewals every 60 s) → checked flush → `done`; a signature
+  with the claim's `uuid` or the agent's `previousUuid` → `wipefs -a` and mkfs again; anything else → `abandon` +
+  refuse; mkfs failure → checked flush → `abandon afterFailedMkfs`. Never `Mount` while unformatted. After mount: host
+  view, then the post-mount size check (`getSharedVolumeSize`; still smaller → unmount + `Aborted`). Slot exhaustion →
+  event, best-effort detach, `FailedPrecondition`. The table is `Rules/Ocfs2StageRules.cs`.
+- **NodeUnstage / Publish / stats / health:** OCFS2 copies on the unchanged interfaces (§7's teardown order;
+  `detachSharedVolume`). **NodeExpand:** `resizeSharedVolume` → rescan → own size in the Lease → `Grow`: ≤ 90 s until
+  every slotmap node reports the size, then `tunefs.ocfs2 -S`; otherwise `Aborted`.
+- **Leave** (`O2cb/ClusterLeaver.cs`): on every SIGTERM after the drain, and `--mode leave` by hand: any OCFS2 mount in
+  any mount namespace → stay; else rmdir regions → nodes → cluster (EBUSY → refused, never forced) → remove the
+  shutdown unit (not while the host shuts down) → `detachSharedVolume(o2hb)` (unreachable agent: stays attached,
+  harmless). The shutdown unit `hypervolume-ocfs2-leave.service` runs `/opt/hypervolume/ocfs2-leave.sh` after kubelet and
+  the runtime stop (never signals PID 1 or, in its second pass, the host mount namespace).
+- **Image:** `ghcr.io/odickins/hypervolume-ocfs2`, Debian trixie-slim + ocfs2-tools (1.8.8 in trixie) + util-linux, the
+  binary AOT for linux-x64 (glibc) built on the same base; build-time checks: ocfs2-tools ≥ 1.8.7, `mkfs.ocfs2 -U`, the
+  pinned mkfs arguments accepted, every tool resolves, no missing library.
+- **Tests:** `tests/HyperVolume.Csi.Ocfs2.Tests` (rules tables, NodeStage/claim, unstage, expand, the manager over fakes,
+  leave, the agent client over the fake agent's socket), root tests via `tools/run-root-tests-ocfs2.sh` (kernel tests only
+  with `--kernel` on a disposable VM), the chart's on/off diff, `test/topology/` (kind), real-host steps in
+  `docs/testing/test-progress.md` §OCFS2.

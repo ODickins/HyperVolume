@@ -112,6 +112,72 @@ jobs:
           cosign verify-attestation "${check[@]}" --type "$(cat oci/provenance-type.txt)" "$IMAGE@$DIGEST" > /dev/null
           echo "Verified for $IDENTITY"
 
+  publish-ocfs2-image:
+    name: Push and sign the OCFS2 image
+    needs: build
+    if: github.ref_type == 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+      DIGEST: ${{ needs.build.outputs.ocfs2_image_digest }}
+      OCFS2_IMAGE: ghcr.io/odickins/hypervolume-ocfs2
+      IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+      - name: Install oras
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/oras.tar.gz" \
+            "https://github.com/oras-project/oras/releases/download/v$ORAS_VERSION/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+          echo "$ORAS_SHA256  $RUNNER_TEMP/oras.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/oras.tar.gz" -C "$RUNNER_TEMP/bin" oras
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-ocfs2-image-oci
+          path: oci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-ocfs2-image-assets
+          path: dist
+      - name: Log in to ghcr.io (GITHUB_TOKEN)
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$TOKEN" | oras login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
+      - name: Push (digest preserved)
+        run: |
+          [[ "$(cat oci/digest.txt)" == "$DIGEST" ]] || { echo "::error::artifact digest != build output"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/layout" && tar -xf oci/hypervolume-ocfs2.oci.tar -C "$RUNNER_TEMP/layout"
+          oras cp --from-oci-layout "$RUNNER_TEMP/layout@$DIGEST" "$OCFS2_IMAGE:$VERSION"
+          pushed="$(oras resolve "$OCFS2_IMAGE:$VERSION")"
+          [[ "$pushed" == "$DIGEST" ]] || { echo "::error::pushed $pushed, built $DIGEST"; exit 1; }
+          if [[ "$PRERELEASE" != true ]]; then
+            oras tag "$OCFS2_IMAGE@$DIGEST" latest
+          fi
+          echo "Pushed $OCFS2_IMAGE:$VERSION@$DIGEST"
+      - name: Sign and attest (keyless)
+        run: |
+          cosign sign --yes "$OCFS2_IMAGE@$DIGEST"
+          cosign attest --yes --type spdxjson --predicate "dist/hypervolume-ocfs2-$VERSION.spdx.json" "$OCFS2_IMAGE@$DIGEST"
+          cosign attest --yes --type "$(cat oci/provenance-type.txt)" \
+            --predicate "dist/hypervolume-ocfs2-$VERSION.provenance.json" "$OCFS2_IMAGE@$DIGEST"
+      - name: Verify the signature and attestations
+        run: |
+          check=(--certificate-identity "$IDENTITY" --certificate-oidc-issuer "$OIDC_ISSUER")
+          cosign verify "${check[@]}" "$OCFS2_IMAGE@$DIGEST" > /dev/null
+          cosign verify-attestation "${check[@]}" --type spdxjson "$OCFS2_IMAGE@$DIGEST" > /dev/null
+          cosign verify-attestation "${check[@]}" --type "$(cat oci/provenance-type.txt)" "$OCFS2_IMAGE@$DIGEST" > /dev/null
+          echo "Verified for $IDENTITY"
+
   publish-chart:
     name: Push and sign the chart
     needs: build

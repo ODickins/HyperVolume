@@ -1,0 +1,258 @@
+{{- if .Values.ocfs2.enabled }}
+{{- $o := .Values.ocfs2 }}
+{{- $node := .Values.node }}
+{{- $kubeletDir := include "hypervolume-csi.kubeletDir" . }}
+{{- $pluginDir := include "hypervolume-csi.ocfs2PluginDir" . }}
+# The OCFS2 driver (plan 07 D11) on labelled nodes only (hypervolume.io/ocfs2=true): the OCFS2 binary's --mode node (CSI
+# node plugin + the o2cb manager), external-provisioner (--node-deployment), node-driver-registrar and livenessprobe.
+# hostNetwork (o2net), hostPID (/proc/1/root for the shutdown unit, the host mount namespaces), privileged. Its own
+# labels: no selector, PodMonitor or alert of csi.hypervolume.io matches it.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: hypervolume-ocfs2-node
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hypervolume-csi.ocfs2Labels" (dict "ctx" . "component" "ocfs2-node") | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hypervolume-ocfs2
+      app.kubernetes.io/component: ocfs2-node
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        {{- with $o.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        app.kubernetes.io/name: hypervolume-ocfs2
+        app.kubernetes.io/part-of: hypervolume
+        app.kubernetes.io/component: ocfs2-node
+      annotations:
+        {{- with $o.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        kubectl.kubernetes.io/default-container: hypervolume-ocfs2
+    spec:
+      serviceAccountName: hypervolume-ocfs2-node
+      {{- with $o.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      hostNetwork: true
+      hostPID: true
+      dnsPolicy: ClusterFirstWithHostNet
+      # SIGTERM: the driver drains, then leaves the kernel cluster when nothing is mounted (plan 07 D11a).
+      terminationGracePeriodSeconds: {{ $o.terminationGracePeriodSeconds }}
+      nodeSelector:
+        {{- with $o.nodeSelector }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        kubernetes.io/os: linux
+        hypervolume.io/ocfs2: "true"
+      {{- with $o.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: hypervolume-ocfs2
+          image: {{ include "hypervolume-csi.ocfs2Image" . }}
+          imagePullPolicy: {{ $o.image.pullPolicy }}
+          args:
+            - --mode=node
+            - --endpoint=unix:///csi/csi.sock
+            - --key-file={{ include "hypervolume-csi.keyFile" . }}
+            - --kubelet-dir={{ $kubeletDir }}
+            - --plugin-dir={{ $pluginDir }}
+            - --http-port={{ $o.httpPort }}
+            - --log-level={{ $o.logLevel }}
+            - --agent-port={{ .Values.driver.agent.port }}
+            - --agent-connections={{ .Values.driver.agent.connections }}
+            - --agent-timeout={{ .Values.driver.agent.timeoutSeconds }}
+            - --agent-volume-timeout={{ .Values.driver.agent.volumeTimeoutSeconds }}
+            - --max-volumes={{ $o.maxVolumesPerNode }}
+            {{- with $o.network.cidr }}
+            - --network-cidr={{ . }}
+            {{- end }}
+            - --cluster-name={{ $o.cluster.name }}
+            - --o2cb-port={{ $o.cluster.port }}
+            - --dead-threshold={{ $o.cluster.deadThreshold }}
+            - --idle-timeout-ms={{ $o.cluster.idleTimeoutMs }}
+            - --keepalive-ms={{ $o.cluster.keepaliveDelayMs }}
+            - --reconnect-ms={{ $o.cluster.reconnectDelayMs }}
+            - --disk-identity={{ $o.diskIdentity }}
+            - --shutdown-timeout={{ $o.shutdownTimeoutSeconds }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            # configfs, dlmfs, modprobe on the host (nsenter), mkfs/mount, O_EXCL opens, SCSI rescans.
+            privileged: true
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+          ports:
+            - name: healthz
+              containerPort: {{ $o.livenessProbe.port }}
+              protocol: TCP
+            - name: http
+              containerPort: {{ $o.httpPort }}
+              protocol: TCP
+          # Ready = the agent answers and OCFS2 is up on this node (pre-flight, bring-up, join barrier).
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            {{- toYaml $node.driver.readinessProbe | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            {{- toYaml $node.driver.livenessProbe | nindent 12 }}
+          resources:
+            {{- toYaml $o.driver.resources | nindent 12 }}
+          volumeMounts:
+            - name: kubelet-dir
+              mountPath: {{ $kubeletDir }}
+              mountPropagation: Bidirectional
+            - name: plugin-dir
+              mountPath: /csi
+            - name: device-dir
+              mountPath: /dev
+            - name: sys-dir
+              mountPath: /sys
+            - name: auth
+              mountPath: /etc/hypervolume/auth
+              readOnly: true
+
+        - name: csi-provisioner
+          image: {{ include "hypervolume-csi.image" (dict "image" $node.provisioner.image) }}
+          imagePullPolicy: {{ $node.provisioner.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --node-deployment
+            - --node-deployment-immediate-binding=false
+            - --strict-topology
+            - --immediate-topology=false
+            - --extra-create-metadata
+            - --timeout={{ $o.provisioner.timeout }}
+            - --snapshot-orphan-sweep-interval=0
+            - --http-endpoint=:{{ $o.provisioner.httpPort }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: provisioner
+              containerPort: {{ $o.provisioner.httpPort }}
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $o.provisioner.resources | nindent 12 }}
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+
+        - name: node-driver-registrar
+          image: {{ include "hypervolume-csi.image" (dict "image" $node.registrar.image) }}
+          imagePullPolicy: {{ $node.registrar.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path={{ $pluginDir }}/csi.sock
+            - --http-endpoint=:{{ $o.registrar.httpPort }}
+          ports:
+            - name: registrar
+              containerPort: {{ $o.registrar.httpPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: registrar
+            {{- toYaml $node.registrar.livenessProbe | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $o.registrar.resources | nindent 12 }}
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+
+        - name: liveness-probe
+          image: {{ include "hypervolume-csi.image" (dict "image" $node.livenessProbe.image) }}
+          imagePullPolicy: {{ $node.livenessProbe.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --http-endpoint=:{{ $o.livenessProbe.port }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $o.livenessProbe.resources | nindent 12 }}
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+
+      volumes:
+        - name: kubelet-dir
+          hostPath:
+            path: {{ $kubeletDir }}
+            type: Directory
+        - name: plugin-dir
+          hostPath:
+            path: {{ $pluginDir }}
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: {{ include "hypervolume-csi.registrationDir" . }}
+            type: Directory
+        - name: device-dir
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: sys-dir
+          hostPath:
+            path: /sys
+            type: Directory
+        # The same pool key Secret as the existing driver (design §8: both drivers' containers hold it).
+        - name: auth
+          secret:
+            secretName: {{ .Values.auth.existingSecret }}
+            defaultMode: 0400
+{{- end }}

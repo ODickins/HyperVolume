@@ -1,0 +1,160 @@
+{{- if .Values.ocfs2.enabled }}
+{{- $node := include "hypervolume-csi.ocfs2Labels" (dict "ctx" . "component" "ocfs2-node") }}
+# ServiceAccount and RBAC of the OCFS2 DaemonSet (plan 07 D11): the provisioner's rules (as the existing node
+# ClusterRole), plus namespaced leases (the per-node Leases: join barrier, Grow, size rescans). events create/patch and
+# nodes get are in the provisioner's set already. Never nodes patch, never secrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hypervolume-ocfs2-node
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $node | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hypervolume-ocfs2-node
+  labels:
+    {{- $node | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "delete", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csinodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch", "list", "watch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hypervolume-ocfs2-node
+  labels:
+    {{- $node | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-ocfs2-node
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hypervolume-ocfs2-node
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hypervolume-ocfs2-node-leases
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $node | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hypervolume-ocfs2-node-leases
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $node | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-ocfs2-node
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hypervolume-ocfs2-node-leases
+{{- if .Values.ocfs2.resizer.enabled }}
+{{- $resizer := include "hypervolume-csi.ocfs2Labels" (dict "ctx" . "component" "ocfs2-resizer") }}
+---
+# The OCFS2 resizer: external-resizer's upstream rules (as the existing resizer's) and its leader-election Role.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hypervolume-ocfs2-resizer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $resizer | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hypervolume-ocfs2-resizer
+  labels:
+    {{- $resizer | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list", "watch", "create", "update", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattributesclasses"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hypervolume-ocfs2-resizer
+  labels:
+    {{- $resizer | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-ocfs2-resizer
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hypervolume-ocfs2-resizer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hypervolume-ocfs2-resizer-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $resizer | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "watch", "list", "delete", "update", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hypervolume-ocfs2-resizer-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $resizer | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-ocfs2-resizer
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hypervolume-ocfs2-resizer-leader-election
+{{- end }}
+{{- end }}
