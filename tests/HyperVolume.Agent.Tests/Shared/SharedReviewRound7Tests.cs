@@ -180,7 +180,7 @@ public sealed class SharedReviewRound7Tests : IDisposable
         _f.Time.Advance(TimeSpan.FromSeconds(30));
         await _f.Holders.RenewIfHostAsync(Key, _f.Vm.Id, TimeSpan.Zero, default);
 
-        Assert.IsType<LeaseChanged>((await _f.Holders.ReleaseIfUnchangedAsync(Key, seen, default, sameRenewal: true)).Value);
+        Assert.IsType<LeaseChanged>((await _f.Holders.ReleaseIfUnchangedAsync(Key, seen, sameRenewal: true, default)).Value);
         Assert.NotNull(await LeaseOf(_f.Vm.Id));
         Assert.IsType<LeaseReleased>((await _f.Holders.ReleaseIfUnchangedAsync(Key, seen, default)).Value);
     }

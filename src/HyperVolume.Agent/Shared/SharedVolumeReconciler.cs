@@ -608,7 +608,7 @@ public sealed class SharedVolumeReconciler(
                 }
 
                 var otherHost = !string.Equals(lease.HostName, _hostName, StringComparison.OrdinalIgnoreCase);
-                if ((await holders.ReleaseIfUnchangedAsync(key, lease, cancellationToken, sameRenewal: otherHost).ConfigureAwait(false)).Value is LeaseReleased)
+                if ((await holders.ReleaseIfUnchangedAsync(key, lease, sameRenewal: otherHost, cancellationToken).ConfigureAwait(false)).Value is LeaseReleased)
                 {
                     logger.LogInformation("Released the holder lease of VM {VmName} ({VmId}) on shared volume {Volume}: {Reason}",
                         lease.OwnerVmName, vmId, key,

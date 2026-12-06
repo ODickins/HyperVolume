@@ -81,6 +81,30 @@ public sealed class PendingSharedAttaches
         }
     }
 
+    /// <summary>
+    /// Why (volume, VM) is pending and until when: null when it isn't. <see cref="PendingBlock.UntilUtc"/> is null while a
+    /// recorded call is still running (its end, then <see cref="PendingFor"/>, decides); otherwise the latest protection's
+    /// end, with that call's outcome as the reason (for the host log only: it may name paths).
+    /// </summary>
+    public PendingBlock? PendingUntil(SharedVolumeKey key, Guid vmId)
+    {
+        lock (_lock)
+        {
+            if (Prune((key, vmId)) is not { } calls)
+            {
+                return null;
+            }
+
+            if (calls.Any(c => c.Running))
+            {
+                return new PendingBlock(null, "an earlier attach call is still running in Hyper-V");
+            }
+
+            var latest = calls.MaxBy(c => c.Until)!;
+            return new PendingBlock(latest.Until, latest.Reason);
+        }
+    }
+
     /// <summary>A recorded attach call for (volume, VM) ended after <paramref name="snapshot"/> was taken.</summary>
     public bool EndedSince(SharedVolumeKey key, Guid vmId, long snapshot)
     {
@@ -126,6 +150,7 @@ public sealed class PendingSharedAttaches
                     {
                         recorded.Running = false;
                         recorded.Until = now + PendingFor;
+                        recorded.Reason = Outcome(ended);
                     }
 
                     Prune(slot);
@@ -149,6 +174,12 @@ public sealed class PendingSharedAttaches
     /// <summary>The call ended with an answer that settles whether the disk got attached.</summary>
     internal static bool IsDefinite(Task<DiskAttachResult> ended) =>
         ended.IsCompletedSuccessfully && ended.Result.Value is AttachedVirtualDisk or NoFreeScsiSlot or HyperVError { TimedOut: false };
+
+    private static string Outcome(Task<DiskAttachResult> ended) =>
+        ended.IsCanceled ? "the earlier attach call was cancelled"
+        : ended.IsFaulted ? $"the earlier attach call failed: {ended.Exception!.GetBaseException().Message}"
+        : ended.Result.Value is HyperVError error ? $"the earlier attach call timed out: {error.Message}"
+        : "the earlier attach call ended without a definite answer";
 
     /// <summary>Drops the pair's calls that no longer protect it (and the pair when none is left). Under the lock.</summary>
     private List<RecordedCall>? Prune((SharedVolumeKey, Guid) slot)
@@ -187,5 +218,10 @@ public sealed class PendingSharedAttaches
         public bool Running { get; set; } = true;
 
         public DateTimeOffset Until { get; set; }
+
+        public string Reason { get; set; } = "";
     }
 }
+
+/// <summary>Why a (volume, VM) is pending (host log only) and until when (null: a call is still running).</summary>
+public sealed record PendingBlock(DateTimeOffset? UntilUtc, string Reason);
