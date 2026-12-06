@@ -258,6 +258,21 @@ public sealed class Ocfs2KernelRootTests(ITestOutputHelper output)
                 // A node addition applied online (adopt + additions).
                 // The kernel's order (as libo2cb and O2cbManager.ApplyAdditions write it): port, address, then num.
                 Assert.IsType<ConfigfsDone>(configfs.Mkdir("cluster/hvtest/node/peer").Value);
+
+                // What the kernel shows for a fresh node dir (the half-made detection relies on it): record the raw
+                // values, and the reader must call it half-made (readable, not complete).
+                foreach (var attribute in new[] { "num", "ipv4_address", "ipv4_port", "local" })
+                {
+                    var raw = File.Exists($"/sys/kernel/config/cluster/hvtest/node/peer/{attribute}")
+                        ? File.ReadAllText($"/sys/kernel/config/cluster/hvtest/node/peer/{attribute}").Trim()
+                        : "(no file)";
+                    output.WriteLine($"fresh node dir: {attribute} = '{raw}'");
+                }
+
+                var fresh = configfs.Read().Clusters.Single().Nodes.Single(n => n.Name == "peer");
+                Assert.False(fresh.Unreadable, "a fresh node dir's attributes are readable");
+                Assert.Equal(NodeDirState.HalfMade, ConfigfsNodeRules.Classify(fresh, new SharedClusterNode("peer", "peer", Guid.NewGuid(), "127.0.0.2", 1), record.Port));
+
                 Assert.IsType<ConfigfsDone>(configfs.Write("cluster/hvtest/node/peer/ipv4_port", "7777").Value);
                 Assert.IsType<ConfigfsDone>(configfs.Write("cluster/hvtest/node/peer/ipv4_address", "127.0.0.2").Value);
                 Assert.IsType<ConfigfsDone>(configfs.Write("cluster/hvtest/node/peer/num", "1").Value);

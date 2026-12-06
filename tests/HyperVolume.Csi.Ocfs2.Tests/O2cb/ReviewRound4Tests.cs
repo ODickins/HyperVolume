@@ -1,0 +1,98 @@
+using HyperVolume.Csi.FakeAgent;
+using HyperVolume.Csi.Ocfs2.Configuration;
+using HyperVolume.Csi.Ocfs2.O2cb;
+using HyperVolume.Csi.Ocfs2.Rules;
+using HyperVolume.Protocol;
+
+namespace HyperVolume.Csi.Ocfs2.Tests.O2cb;
+
+/// <summary>Fixes from the fourth review round.</summary>
+public sealed class ReviewRound4Tests
+{
+    private readonly FakeAgentModel _model = TestIds.Model();
+
+    private static SharedClusterRecord Record(params SharedClusterNode[] nodes) =>
+        ClusterRecordRules.NewRecord(O2cbSeed.Default) with { Generation = 4, Nodes = nodes, NextNodeNumber = nodes.Length == 0 ? 0 : nodes.Max(n => n.Number) + 1 };
+
+    private static readonly SharedClusterNode Peer = new("vm-1", "node-1", TestIds.Vm2, "10.0.0.2", 1);
+
+    // 3. Half-made detection from the kernel's zeroed defaults; unreadable = can't tell.
+    [Theory]
+    [InlineData(0, "0.0.0.0", 0, false, false, NodeDirState.HalfMade)]   // a fresh mkdir as the kernel shows it
+    [InlineData(0, "10.0.0.2", 0, false, false, NodeDirState.HalfMade)]  // address set, port not
+    [InlineData(0, "0.0.0.0", 7777, false, false, NodeDirState.HalfMade)] // port set, address not
+    [InlineData(0, "10.0.0.2", 7777, false, false, NodeDirState.HalfMade)] // port and address, num never written (entry is #1)
+    [InlineData(1, "10.0.0.2", 7777, false, false, NodeDirState.Complete)]
+    [InlineData(0, "10.0.0.2", 7777, true, false, NodeDirState.Complete)]  // the local node: never guessed half-made
+    [InlineData(1, "10.0.0.2", 7777, false, true, NodeDirState.Unreadable)]
+    public void Classify_UsesTheKernelsDefaults_AndUnreadableIsCantTell(int num, string ip, int port, bool local, bool unreadable, NodeDirState expected) =>
+        Assert.Equal(expected, ConfigfsNodeRules.Classify(new ConfigfsNode("vm-1", num, ip, port, local, unreadable), Peer, 7777));
+
+    [Fact]
+    public void Classify_NumZero_ForAnEntryNumberedZero_IsComplete() =>
+        Assert.Equal(NodeDirState.Complete, ConfigfsNodeRules.Classify(new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, false), new SharedClusterNode("vm-0", "node-0", TestIds.Vm1, "10.0.0.1", 0), 7777));
+
+    [Fact]
+    public void FakeConfigfs_AFreshNodeDir_ReadsTheKernelsZeroedDefaults()
+    {
+        var configfs = new FakeConfigfs();
+        configfs.AddCluster("c", [], "R", active: true);
+        configfs.Mkdir("cluster/c/node/x");
+        var node = Assert.Single(configfs.Read().Clusters.Single().Nodes);
+        Assert.Equal((0, "0.0.0.0", 0, false), (node.Number, node.Ip, node.Port, node.Unreadable));
+    }
+
+    [Fact]
+    public void ApplyAdditions_PortAndAddressWrittenButNotNum_IsRemadeAndFinished()
+    {
+        var node = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1");
+        node.Configfs.AddCluster("hvocfs2", [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true)], "R", active: true);
+        node.Configfs.Mkdir("cluster/hvocfs2/node/vm-1");
+        node.Configfs.Write("cluster/hvocfs2/node/vm-1/ipv4_port", "7777");
+        node.Configfs.Write("cluster/hvocfs2/node/vm-1/ipv4_address", "10.0.0.2"); // crashed before num
+
+        Assert.Equal([Peer], node.Manager.MissingFromConfigfs(Record(Peer)));
+        Assert.Null(node.Manager.ApplyAdditions(Record(Peer), [Peer]));
+        Assert.Contains("cluster/hvocfs2/node/vm-1", node.Configfs.Removed);
+        Assert.Equal("1", node.Configfs.Values["cluster/hvocfs2/node/vm-1/num"]);
+    }
+
+    [Fact]
+    public void ApplyAdditions_AnUnreadableNodeDir_IsNotReady_AndNeverRemoved()
+    {
+        var node = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1");
+        node.Configfs.AddCluster("hvocfs2", [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true), new ConfigfsNode("vm-1", 1, "10.0.0.2", 7777, false)], "R", active: true);
+        node.Configfs.UnreadableNodes.Add("cluster/hvocfs2/node/vm-1");
+
+        Assert.Equal([Peer], node.Manager.MissingFromConfigfs(Record(Peer)));
+        Assert.Contains("can't be read", node.Manager.ApplyAdditions(Record(Peer), [Peer]), StringComparison.Ordinal);
+        Assert.Empty(node.Configfs.Removed);
+        Assert.DoesNotContain(node.Configfs.Writes, w => w.Contains("vm-1", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Adopt_AnUnreadableNodeDir_IsNotAdoptable()
+    {
+        var me = new SharedClusterNode("vm-0", "node-0", TestIds.Vm1, "10.0.0.1", 0);
+        var record = Record(me, Peer) with { HeartbeatRegionUuid = "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c" };
+        var snapshot = new ConfigfsSnapshot([new ConfigfsCluster("hvocfs2",
+            [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true), new ConfigfsNode("vm-1", -1, "", 0, false, Unreadable: true)],
+            [new ConfigfsRegion(AdoptRules.RegionName(record.HeartbeatRegionUuid!), true)], new ConfigfsTimeouts(60000, 2000, 2000, 61))]);
+
+        var refused = Assert.IsType<ClusterNotAdoptable>(AdoptRules.Decide(snapshot, record, new NodeIdentity("vm-0", "node-0", TestIds.Vm1, "10.0.0.1")).Value);
+        Assert.Contains("can't be read", refused.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Adopt_AKernelDefaultsHalfMadeDir_IsFinishedAsAnAddition()
+    {
+        var me = new SharedClusterNode("vm-0", "node-0", TestIds.Vm1, "10.0.0.1", 0);
+        var record = Record(me, Peer) with { HeartbeatRegionUuid = "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c" };
+        var snapshot = new ConfigfsSnapshot([new ConfigfsCluster("hvocfs2",
+            [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true), new ConfigfsNode("vm-1", 0, "0.0.0.0", 7777, false)],
+            [new ConfigfsRegion(AdoptRules.RegionName(record.HeartbeatRegionUuid!), true)], new ConfigfsTimeouts(60000, 2000, 2000, 61))]);
+
+        var adopt = Assert.IsType<AdoptCluster>(AdoptRules.Decide(snapshot, record, new NodeIdentity("vm-0", "node-0", TestIds.Vm1, "10.0.0.1")).Value);
+        Assert.Equal([Peer], adopt.Additions);
+    }
+}
