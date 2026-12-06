@@ -1,4 +1,4 @@
-{{- if and .Values.ocfs2.enabled .Values.ocfs2.resizer.enabled }}
+{{- if and (.Values.ocfs2 | default dict).enabled .Values.ocfs2.resizer.enabled }}
 {{- $o := .Values.ocfs2 }}
 {{- $r := .Values.ocfs2.resizer }}
 {{- $external := .Values.resizer.externalResizer }}

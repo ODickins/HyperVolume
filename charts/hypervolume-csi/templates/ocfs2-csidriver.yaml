@@ -1,4 +1,4 @@
-{{- if .Values.ocfs2.enabled }}
+{{- if (.Values.ocfs2 | default dict).enabled }}
 {{- include "hypervolume-csi.validateOcfs2" . }}
 # The OCFS2 driver (plan 07 D10): a separate CSIDriver. attachRequired: false (the attach happens in NodeStage through
 # the local host's agent). Kept on uninstall like the existing one: kubelet needs it to unmount volumes that still exist.

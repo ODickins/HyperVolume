@@ -104,4 +104,10 @@ expect_failure "ocfs2.shutdownTimeoutSeconds (120) must be below" --set ocfs2.en
 helm template hypervolume-csi "$chart" -n "$namespace" --set ocfs2.enabled=true --set driver.maxVolumesHeadroom=9 --set ocfs2.enforceHeadroom=true > /dev/null
 "${chartcheck[@]}" rbac-ocfs2 "$out/all-on.yaml" "$out/provisioner-rbac.yaml" "$out/resizer-rbac.yaml"
 
+# helm upgrade --reuse-values from a release whose values have no ocfs2 key (v0.1.0-rc.5 and earlier) must still
+# render, and render exactly what the defaults do.
+helm template hypervolume-csi "$chart" -n "$namespace" --set ocfs2=null > "$out/no-ocfs2-key.yaml"
+cmp -s "$out/no-ocfs2-key.yaml" "$out/ocfs2-off.yaml" || { echo "FAILED: values without an ocfs2 key render differently from ocfs2.enabled=false" >&2; exit 1; }
+echo "OK: values without an ocfs2 key (helm upgrade --reuse-values from rc.5) render the same as ocfs2 off"
+
 echo "==> OK: chart checks passed (renders in $out)"

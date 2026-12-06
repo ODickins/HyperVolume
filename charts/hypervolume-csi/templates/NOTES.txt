@@ -75,7 +75,7 @@ no PrometheusRule was created.
 {{- end }}
 
 Uninstall leaves the CSIDriver{{ if .Values.namespace.create }}, the namespace{{ end }} and the {{ $secret }} Secret behind on purpose (README.md, "Uninstall").
-{{- if .Values.ocfs2.enabled }}
+{{- if (.Values.ocfs2 | default dict).enabled }}
 {{- $o := .Values.ocfs2 }}
 
 OCFS2 (ocfs2.hypervolume.io) is ENABLED. Image: {{ include "hypervolume-csi.ocfs2Image" . }}

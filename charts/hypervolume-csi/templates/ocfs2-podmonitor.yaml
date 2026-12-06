@@ -1,4 +1,4 @@
-{{- if and .Values.ocfs2.enabled .Values.ocfs2.monitoring.podMonitor.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
+{{- if and (.Values.ocfs2 | default dict).enabled .Values.ocfs2.monitoring.podMonitor.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
 {{- $monitor := .Values.ocfs2.monitoring.podMonitor }}
 # The OCFS2 pods' /metrics (hypervolume_ocfs2_*): their own PodMonitor; the existing one selects hypervolume-csi only.
 apiVersion: monitoring.coreos.com/v1

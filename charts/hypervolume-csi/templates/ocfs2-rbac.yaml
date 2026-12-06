@@ -1,4 +1,4 @@
-{{- if .Values.ocfs2.enabled }}
+{{- if (.Values.ocfs2 | default dict).enabled }}
 {{- $node := include "hypervolume-csi.ocfs2Labels" (dict "ctx" . "component" "ocfs2-node") }}
 # ServiceAccount and RBAC of the OCFS2 DaemonSet (plan 07 D11): the provisioner's rules (as the existing node
 # ClusterRole), plus namespaced leases (the per-node Leases: join barrier, Grow, size rescans). events create/patch and
