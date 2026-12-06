@@ -219,6 +219,58 @@ public class LeaveScriptTests
     }
 
     [Fact]
+    public void Script_StopsTheProcessesUsingAMountWithASpace_ThenUnmountsIt()
+    {
+        // A real child process with its cwd under a mount point containing a space; findmnt, kill, umount and sleep are
+        // recorders, so nothing on this machine is signalled or unmounted.
+        var dir = Directory.CreateTempSubdirectory("ocfs2-leave-space").FullName;
+        var mount = Path.Combine(dir, "mnt with space");
+        Directory.CreateDirectory(mount);
+        using var child = Process.Start(new ProcessStartInfo("/bin/sleep", ["30"]) { WorkingDirectory = mount })!;
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "findmnt"), $"#!/bin/sh\ncase \"$*\" in *-N*) exit 1 ;; esac\nprintf '%s\\n' '{mount}'\n");
+            File.WriteAllText(Path.Combine(dir, "kill"), $"#!/bin/sh\necho \"$@\" >> '{dir}/killed'\n");
+            File.WriteAllText(Path.Combine(dir, "umount"), $"#!/bin/sh\necho \"$@\" >> '{dir}/umounted'\n");
+            File.WriteAllText(Path.Combine(dir, "sleep"), "#!/bin/sh\nexit 0\n");
+            foreach (var tool in new[] { "findmnt", "kill", "umount", "sleep" })
+            {
+                File.SetUnixFileMode(Path.Combine(dir, tool), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            var script = LeaveScript.Script().Replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", $"PATH={dir}:/usr/sbin:/usr/bin:/sbin:/bin", StringComparison.Ordinal)
+                .Replace("kill \"-$1\"", $"{dir}/kill \"-$1\"", StringComparison.Ordinal)
+                .Replace("/sys/kernel/config/cluster/", $"{dir}/nocluster/", StringComparison.Ordinal);
+            var path = Path.Combine(dir, "leave.sh");
+            File.WriteAllText(path, script);
+            using var sh = Process.Start(new ProcessStartInfo("/bin/sh", [path]) { RedirectStandardError = true, RedirectStandardOutput = true })!;
+            Assert.True(sh.WaitForExit(90_000));
+            Assert.Equal(0, sh.ExitCode);
+
+            var killed = File.ReadAllLines(Path.Combine(dir, "killed"));
+            Assert.Contains($"-TERM {child.Id}", killed);
+            Assert.Contains($"-KILL {child.Id}", killed);
+            Assert.DoesNotContain(killed, l => l.EndsWith(" 1", StringComparison.Ordinal));
+            Assert.Contains(mount, File.ReadAllLines(Path.Combine(dir, "umounted")));
+        }
+        finally
+        {
+            child.Kill();
+            child.WaitForExit();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Script_ForksNoReadlinkPerFile_AndBoundsItsListings()
+    {
+        var script = LeaveScript.Script();
+        Assert.DoesNotContain("\"$p\"/fd/*", script, StringComparison.Ordinal);
+        Assert.Contains("timeout 30 ls -l", script, StringComparison.Ordinal);
+        Assert.Contains("findmnt -ln -t ocfs2 -o TARGET", script, StringComparison.Ordinal); // list output: no \x20 escapes
+    }
+
+    [Fact]
     public void Unit_PassesSystemdAnalyzeVerify_WhereAvailable()
     {
         if (!File.Exists("/usr/bin/systemd-analyze"))

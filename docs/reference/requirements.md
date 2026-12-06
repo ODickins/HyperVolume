@@ -141,7 +141,9 @@ bash capture-sysfs.sh            # writes ./hypervolume-sysfs-capture.tar.gz
 
 - **OCFS2 driver image base (plan 07):** `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`
   (pinned 2026-12-06; glibc 2.41, ocfs2-tools 1.8.8-3), the same base for the build stage (no Debian .NET 11 SDK image:
-  the SDK comes from dotnet-install at global.json's version; an AOT binary needs a glibc no newer than the runtime's).
+  the SDK comes from dotnet-install at global.json's version, the script pinned to dotnet/install-scripts commit
+  `ee83f9c42135205be4e0503bd472b6f99c9b7d51` and SHA-256 `082f7685…eb2e`; an AOT binary needs a glibc no newer than the
+  runtime's). linux/amd64 only (both stages run as linux/amd64).
   Packages: `ocfs2-tools` `util-linux` `mount` `libssl3t64` `zlib1g` `libstdc++6` `libgcc-s1`. Build-time checks:
   ocfs2-tools ≥ 1.8.7, `mkfs.ocfs2 -U`, the pinned mkfs arguments accepted, every tool resolves, no missing library.
   `tools/run-root-tests-ocfs2.sh` runs in `mcr.microsoft.com/dotnet/sdk:11.0` (Ubuntu 26.04, ocfs2-tools 1.8.9).
