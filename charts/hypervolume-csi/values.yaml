@@ -292,3 +292,133 @@ metrics:
     agentErrorsFor: 15m
     # -- Severity label for every alert except StorageIdChanged and NoFreeScsiSlots (always critical).
     severity: warning
+
+# OCFS2 ReadWriteMany volumes (plan 07): a SEPARATE driver, ocfs2.hypervolume.io, with its own image, CSIDriver, DaemonSet,
+# resizer, RBAC and StorageClass, all rendered only when enabled. Turning it on doesn't change or restart anything above:
+# the objects of csi.hypervolume.io render byte-identically with ocfs2.enabled true or false (CI diffs them).
+#
+# WARNING: OCFS2 self-fencing can't be disabled. A labelled node may REBOOT ITSELF when the shared storage or the cluster
+# network stalls, to protect the data, and its xfs/ext4 pods go down with it. Labelled VMs also need the automatic
+# critical error action None (the driver refuses otherwise), so during a storage stall that node's OTHER disks (OS
+# disk, xfs/ext4 PVCs) get I/O errors instead of Hyper-V's pause-and-resume. OCFS2 disks share SCSI slots with the
+# xfs/ext4 driver's disks (raise driver.maxVolumesHeadroom to at least ocfs2.maxVolumesPerNode + 1 on clusters using
+# both). The OCFS2 driver runs only on nodes an admin labels:
+#   kubectl label node <node> hypervolume.io/ocfs2=true
+# Read docs/reference/runbook.md §OCFS2 first: host requirements (failover cluster, CSV/SOFS, SharedVolumes.Enabled),
+# per-VM settings, drain before reboot, at least 3 OCFS2 nodes, never label control-plane nodes, delete OCFS2 PVCs
+# before disabling this value.
+ocfs2:
+  enabled: false
+  # -- The OCFS2 driver image (built with ./build-csi.ps1 -Ocfs2): <registry>/<repository>:<tag>[@<digest>].
+  image:
+    registry: ghcr.io/odickins
+    repository: hypervolume-ocfs2
+    # -- Empty = the chart's appVersion.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # -- --log-level of the OCFS2 binary (all modes).
+  logLevel: Information
+  # -- /readyz and /metrics of the OCFS2 driver. The OCFS2 pod is hostNetwork: these four are HOST ports on every
+  # labelled node, and the chart fails when one equals a port of the existing node pod or another of these.
+  httpPort: 9821
+  provisioner:
+    httpPort: 9822
+    # -- --timeout (as node.provisioner.timeout); the image and digest are node.provisioner.image's.
+    timeout: 120s
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 256Mi
+  registrar:
+    httpPort: 9823
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 64Mi
+  livenessProbe:
+    port: 9824
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 64Mi
+  # -- max_volumes_per_node of the OCFS2 driver (capped by the VM's free SCSI slots, one kept for the heartbeat disk).
+  maxVolumesPerNode: 8
+  # -- Fail the render unless driver.maxVolumesHeadroom >= ocfs2.maxVolumesPerNode + 1 (so the xfs/ext4 driver never
+  # counts OCFS2's slots as free). Off by default: an admin choice (NOTES warns either way).
+  enforceHeadroom: false
+  network:
+    # -- The OCFS2 network (a dedicated vNIC with a static address or a DHCP reservation): each node's address inside
+    # it is its o2net address. Empty = the node's status.hostIP. IPv4 only (o2net is IPv4-only).
+    cidr: ""
+  # -- Seeds the OCFS2 cluster record on its FIRST creation only (the record on the CSV wins afterwards; a later
+  # different value only raises a Warning event; changing them needs the offline reset, runbook §OCFS2). Measure the CSV
+  # ownership-move stall first and set deadThreshold above it (deadThreshold × 2 s ≈ the time before a node fences).
+  cluster:
+    # -- 1-16 letters or digits; stamped into every volume by mkfs and never changed.
+    name: hvocfs2
+    port: 7777
+    deadThreshold: 61
+    idleTimeoutMs: 60000
+    keepaliveDelayMs: 2000
+    reconnectDelayMs: 2000
+  # -- off | warn | strict: Hyper-V may report no disk ID for a VHD Set (D17), so warn (plus the recorded filesystem
+  # UUID) is the default.
+  diskIdentity: warn
+  # -- --shutdown-timeout (s): below terminationGracePeriodSeconds; the leave runs after the drain.
+  shutdownTimeoutSeconds: 110
+  terminationGracePeriodSeconds: 120
+  priorityClassName: system-node-critical
+  # -- Extra node selector terms; the chart always adds kubernetes.io/os: linux and hypervolume.io/ocfs2: "true".
+  nodeSelector: {}
+  tolerations:
+    - operator: Exists
+  podAnnotations: {}
+  podLabels: {}
+  driver:
+    resources:
+      requests:
+        cpu: 20m
+        memory: 96Mi
+      limits:
+        memory: 512Mi
+  storageClass:
+    enabled: true
+    name: hypervolume-ocfs2
+    isDefault: false
+    reclaimPolicy: Delete
+    allowVolumeExpansion: true
+    # -- ocfs2.hypervolume.io/slots: how many nodes can mount a volume at once (2-32; fixed at mkfs).
+    slots: 8
+    # -- noatime, nodiratime, relatime only (errors=remount-ro and heartbeat=global are pinned).
+    mountOptions: []
+  # The OCFS2 resizer: the OCFS2 binary's --mode resizer beside external-resizer (resizer.externalResizer's image),
+  # key-less, on the pod network.
+  resizer:
+    enabled: true
+    replicas: 1
+    httpPort: 9825
+    externalResizerPort: 9826
+    nodeSelector:
+      kubernetes.io/os: linux
+    tolerations: []
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+      limits:
+        memory: 128Mi
+  monitoring:
+    # -- A PodMonitor for the OCFS2 pods only (port "http": /metrics, hypervolume_ocfs2_*). Needs the Prometheus
+    # Operator API (helm template: --api-versions monitoring.coreos.com/v1/PodMonitor).
+    podMonitor:
+      enabled: false
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}

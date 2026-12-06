@@ -7,6 +7,8 @@ name: Release build
 # Artifacts (workflow artifacts of the calling run):
 #   release-image-oci  the driver image as an OCI layout tarball (linux/amd64 + buildx SBOM and provenance), digest
 #                      file; release.yml pushes it unchanged, so the registry digest = the digest computed here
+#   release-ocfs2-image-oci, release-ocfs2-image-assets
+#                      the same for the OCFS2 driver image (ghcr.io/odickins/hypervolume-ocfs2, plan 07)
 #   release-assets     everything attached to the GitHub release: the agent MSI, the chart .tgz, the rendered
 #                      manifest (image pinned by digest), the driver's .dbg, the SBOM and provenance, SHA256SUMS;
 #                      plus release-notes.md beside them
@@ -27,6 +29,9 @@ on:
       image_digest:
         description: The driver image's OCI index digest (sha256:…)
         value: ${{ jobs.image.outputs.digest }}
+      ocfs2_image_digest:
+        description: The OCFS2 driver image's OCI index digest (sha256:…)
+        value: ${{ jobs.ocfs2-image.outputs.digest }}
 
 permissions:
   contents: read
@@ -191,6 +196,78 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-image-assets
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # The OCFS2 driver image (plan 07; src/HyperVolume.Csi.Ocfs2/Dockerfile, Debian trixie-slim + ocfs2-tools), built
+  # like the driver image above: smoke build with the image checks, resizer startup, OCI layout with SBOM and
+  # provenance. release.yml pushes and signs it beside the driver image.
+  ocfs2-image:
+    name: OCFS2 driver image (linux/amd64)
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      digest: ${{ steps.oci.outputs.digest }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      OCFS2_IMAGE: ghcr.io/odickins/hypervolume-ocfs2
+      BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      SBOM_GENERATOR: docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Create the BuildKit builder
+        run: |
+          docker buildx create --name release --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --use
+          docker buildx inspect --bootstrap release
+      - name: Smoke build (loaded into Docker)
+        run: |
+          rc=0
+          docker buildx build --builder release --platform linux/amd64 -f src/HyperVolume.Csi.Ocfs2/Dockerfile --progress plain \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" -t hypervolume-ocfs2:release-smoke --load . \
+            > "$RUNNER_TEMP/build.log" 2>&1 || rc=$?
+          grep 'image check: ' "$RUNNER_TEMP/build.log" | grep -v ' RUN ' || true
+          if [ "$rc" -ne 0 ]; then tail -60 "$RUNNER_TEMP/build.log"; exit "$rc"; fi
+      - name: Resizer startup (image)
+        run: test/resizer/run-ocfs2-resizer-startup.sh --image hypervolume-ocfs2:release-smoke
+      - name: Export the OCFS2 driver's symbols
+        run: |
+          docker buildx build --builder release --platform linux/amd64 -f src/HyperVolume.Csi.Ocfs2/Dockerfile --progress plain \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" --target symbols \
+            --output "type=local,dest=$RUNNER_TEMP/symbols" .
+          mkdir -p dist
+          mv "$RUNNER_TEMP/symbols/hypervolume-ocfs2.dbg" "dist/hypervolume-ocfs2-$VERSION-linux-amd64.dbg"
+      - name: Release build (OCI layout, SBOM, provenance)
+        id: oci
+        run: |
+          mkdir -p oci
+          docker buildx build --builder release --platform linux/amd64 -f src/HyperVolume.Csi.Ocfs2/Dockerfile --progress plain \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" \
+            --sbom="generator=$SBOM_GENERATOR" --provenance=mode=max \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            --output "type=oci,dest=oci/hypervolume-ocfs2.oci.tar,name=$OCFS2_IMAGE:$VERSION" .
+          digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image digest in the build metadata"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/layout" && tar -xf oci/hypervolume-ocfs2.oci.tar -C "$RUNNER_TEMP/layout"
+          [[ "$(jq -r '.manifests[0].digest' "$RUNNER_TEMP/layout/index.json")" == "$digest" ]] \
+            || { echo "::error::the layout's index.json doesn't name $digest"; exit 1; }
+          tools/release-attestations.sh "$RUNNER_TEMP/layout" "$digest" dist "hypervolume-ocfs2-$VERSION" | tee "$RUNNER_TEMP/types"
+          echo "$digest" > oci/digest.txt
+          grep '^provenance-type=' "$RUNNER_TEMP/types" | cut -d= -f2 > oci/provenance-type.txt
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Image $OCFS2_IMAGE:$VERSION@$digest"
+      - name: Upload the OCI layout
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-ocfs2-image-oci
+          path: oci
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload the image's release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-ocfs2-image-assets
           path: dist
           if-no-files-found: error
           retention-days: 7

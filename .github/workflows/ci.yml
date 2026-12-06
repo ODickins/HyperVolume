@@ -118,6 +118,68 @@ jobs:
           path: artifacts/symbols
           if-no-files-found: error
 
+  # The OCFS2 driver (plan 07, ocfs2.hypervolume.io): its tests, the OCFS2 resizer startup (built binary and the
+  # chart's arguments), the OCFS2 root tests (ocfs2-tools in an apt-based SDK container; the kernel tests skip and say
+  # so: they run only on a disposable VM), and its image with the build-time checks.
+  ocfs2:
+    name: OCFS2 driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build tests/HyperVolume.Csi.Ocfs2.Tests
+      - name: Test
+        run: dotnet test tests/HyperVolume.Csi.Ocfs2.Tests --no-build --logger "trx;LogFileName=HyperVolume.Csi.Ocfs2.Tests.trx" --results-directory artifacts/test-results
+      - name: Native AOT publish (linux-x64)
+        run: dotnet publish src/HyperVolume.Csi.Ocfs2 -r linux-x64 -c Release -p:PublishAot=true -o artifacts/ocfs2-aot
+      - name: OCFS2 external-resizer startup (trivial mode)
+        run: |
+          test/resizer/run-ocfs2-resizer-startup.sh --configuration Debug
+          helm template hypervolume-csi charts/hypervolume-csi -n hypervolume-system --set ocfs2.enabled=true > "$RUNNER_TEMP/ocfs2-on.yaml"
+          test/resizer/run-ocfs2-resizer-startup.sh --configuration Debug --chart "$RUNNER_TEMP/ocfs2-on.yaml"
+      - name: OCFS2 root tests (tools; kernel tests skip visibly)
+        run: |
+          sudo modprobe loop || true
+          tools/run-root-tests-ocfs2.sh --logger "trx;LogFileName=Ocfs2RequiresRoot.trx" --logger "console;verbosity=normal" --results-directory /results
+      - name: OCFS2 image
+        run: |
+          rc=0
+          docker buildx build --platform linux/amd64 -f src/HyperVolume.Csi.Ocfs2/Dockerfile --progress plain \
+            --build-arg VERSION=0.0.0-ci --build-arg REVISION="$GITHUB_SHA" -t hypervolume-ocfs2:ci --load . \
+            > "$RUNNER_TEMP/build.log" 2>&1 || rc=$?
+          grep 'image check: ' "$RUNNER_TEMP/build.log" | grep -v ' RUN ' || true
+          if [ "$rc" -ne 0 ]; then tail -60 "$RUNNER_TEMP/build.log"; exit "$rc"; fi
+          test/resizer/run-ocfs2-resizer-startup.sh --image hypervolume-ocfs2:ci
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ocfs2-test-results
+          path: artifacts/test-results
+          if-no-files-found: ignore
+
+  # OCFS2 topology in kind (plan 07 Tests): the pinned external-provisioner and the OCFS2 driver against the fake agent
+  # with a fake o2cb layer: an OCFS2 PVC provisions on a labelled node and never on an unlabelled one.
+  ocfs2-topology:
+    name: OCFS2 topology (kind)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Install kind
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/kind" https://kind.sigs.k8s.io/dl/v0.31.0/kind-linux-amd64
+          chmod +x "$RUNNER_TEMP/kind" && echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Topology check
+        run: test/topology/run-topology.sh
+
   # The plain-YAML deploy (deploy/kubernetes): every file and the kustomize output, strict, against the oldest
   # supported Kubernetes minor and the latest (docs/reference/requirements.md). kubectl is preinstalled on the runner. That these
   # files match the Helm chart (the source of truth) is checked in the chart job.
