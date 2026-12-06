@@ -95,4 +95,23 @@ public sealed class ReviewRound4Tests
         var adopt = Assert.IsType<AdoptCluster>(AdoptRules.Decide(snapshot, record, new NodeIdentity("vm-0", "node-0", TestIds.Vm1, "10.0.0.1")).Value);
         Assert.Equal([Peer], adopt.Additions);
     }
+
+    // 6. A steady-state addition that fails makes the node not ready (with the event), as the docs say.
+    [Fact]
+    public async Task Steady_AFailedAddition_IsNotReady_WithAnEvent()
+    {
+        var leases = new FakeLeases();
+        var first = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1", leases);
+        Assert.Null(await first.BringUpAsync());
+        var second = new ManagerNode(_model, TestIds.Vm2, "vm-1", "node-1", "10.0.0.2", leases);
+        await second.BringUpAsync(); // registers (waits at the barrier for node 0)
+        Assert.Contains(_model.ClusterRecords[TestIds.Pool].Nodes, n => n.Hostname == "vm-1");
+
+        first.Configfs.FailWrites.Add("cluster/hvocfs2/node/vm-1/ipv4_address");
+        await first.Manager.SteadyAsync(default);
+
+        Assert.False(first.State.IsReady);
+        Assert.Contains("can't be added", first.State.Reason, StringComparison.Ordinal);
+        Assert.True(first.Events.Has(Ocfs2.Kubernetes.Ocfs2EventReasons.NotReady));
+    }
 }

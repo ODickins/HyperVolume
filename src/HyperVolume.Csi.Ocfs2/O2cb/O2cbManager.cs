@@ -884,7 +884,8 @@ public sealed class O2cbManager(
 
             if (ApplyAdditions(record, MissingFromConfigfs(record), me.Hostname) is { } problem)
             {
-                logger.LogWarning("{Problem}", problem);
+                // Not ready (and the event): this node doesn't know every peer, so its Lease mustn't claim the new generation.
+                await TryNotReady(problem).ConfigureAwait(false);
                 return;
             }
 
