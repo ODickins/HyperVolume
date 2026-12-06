@@ -101,15 +101,12 @@ public sealed class FakeVolume(string pool, string name, long sizeBytes)
 /// <summary>
 /// The fake agent's state and request handling: the same authorisation order as <c>RequestAuthoriser</c> and the same
 /// checks, codes and orderings as <c>VolumeRequestHandler</c> / <c>PoolRequestHandler</c> as documented in CLAUDE.md
-/// (simplified: one host, no reconciler). Thread-safe: every request runs under <see cref="Gate"/>; tests that change
+/// (simplified: one host, no reconciler), and the shared-volume requests of plan 07 (<c>FakeAgentModel.Shared.cs</c>). Thread-safe: every request runs under <see cref="Gate"/>; tests that change
 /// the model while requests may run take it too.
 /// </summary>
 public sealed partial class FakeAgentModel(TimeProvider timeProvider)
 {
     public const string AgentVersion = "0.1.0-fake";
-
-    /// <summary>The reply to every shared-volume request (plan 07), as the real agent gives until they are implemented.</summary>
-    public const string SharedNotImplementedMessage = "shared volumes are not implemented yet";
 
     public const long MiB = 1024 * 1024;
     public static readonly TimeSpan LeaseTtl = TimeSpan.FromMinutes(5);
@@ -217,7 +214,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
                 CreateSharedVolumeRequest or AttachSharedVolumeRequest or FormatSharedVolumeRequest or DetachSharedVolumeRequest
                     or ResizeSharedVolumeRequest or DeleteSharedVolumeRequest or GetSharedVolumeRequest or GetSharedVolumeSizeRequest
                     or GetSharedNodeStatusRequest or GetSharedClusterRecordRequest or PutSharedClusterRecordRequest
-                    => Error(ErrorCode.InternalError, SharedNotImplementedMessage),
+                    => HandleShared(request, vm, pool),
             };
             return (response, true);
         }
@@ -299,7 +296,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
                 .Select(v => new AttachedDisk(v.Pool, v.Name, v.ControllerNumber, v.ControllerLocation,
                     vm.ControllerVmbusId(v.ControllerNumber), AttachedFileOf(v), v.InCheckpointChain))],
             ScsiControllerCount = vm.ScsiControllerCount,
-            ScsiFreeSlots = (vm.ScsiControllerCount * vm.SlotsPerController) - Attached(vm.VmId).Count() - 1,
+            ScsiFreeSlots = (vm.ScsiControllerCount * vm.SlotsPerController) - Attached(vm.VmId).Count() - SharedAttached(vm.VmId).Count() - 1,
             ManagedAttachedCount = attached.Count,
             MaxManagedVolumes = vm.MaxManagedVolumes,
             Warnings = warnings,
@@ -597,7 +594,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
 
     private (int Controller, int Location)? FreeSlot(FakeVm vm)
     {
-        var taken = Attached(vm.VmId).Select(v => (v.ControllerNumber, v.ControllerLocation)).ToHashSet();
+        var taken = Attached(vm.VmId).Select(v => (v.ControllerNumber, v.ControllerLocation)).Concat(SharedAttached(vm.VmId)).ToHashSet();
         for (var controller = 0; controller < vm.ScsiControllerCount; controller++)
         {
             for (var location = controller == 0 ? 1 : 0; location < vm.SlotsPerController; location++)
@@ -613,6 +610,10 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
     }
 
     private IEnumerable<FakeVolume> Attached(Guid vmId) => Volumes.Values.Where(v => v.AttachedTo == vmId);
+
+    /// <summary>Slots the VM's shared (VHD Set) disks take: empty without shared volumes, so existing behaviour is unchanged.</summary>
+    private IEnumerable<(int Controller, int Location)> SharedAttached(Guid vmId) =>
+        SharedVolumes.Values.Where(v => v.AttachedTo.ContainsKey(vmId)).Select(v => v.AttachedTo[vmId]);
 
     private VolumeAttachedResponse AttachedReply(FakeVm vm, FakeVolume volume, bool alreadyAttached) => new()
     {
