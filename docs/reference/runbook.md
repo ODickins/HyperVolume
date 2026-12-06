@@ -542,3 +542,215 @@ reboot had nothing left to pin.
 **Timing.** Keep `Leases:TtlSeconds` − `Leases:RenewIntervalSeconds` above `Agent:HyperVTimeoutSeconds` + 5 s +
 `Reconciler:IntervalSeconds` (the defaults 120 − 30 > 30 + 5 + 10); the agent warns at start and on a change when it
 isn't.
+
+## 13. OCFS2 ReadWriteMany volumes (`ocfs2.hypervolume.io`)
+The StorageClass `hypervolume-ocfs2` gives ReadWriteMany filesystem volumes: OCFS2 on Hyper-V VHD Sets, run by the
+labelled node VMs themselves. It is a **separate CSI driver** (`ocfs2.hypervolume.io`, design §18) with its own image,
+DaemonSet, resizer and RBAC, installed only with the chart value `ocfs2.enabled=true` (Helm only: `deploy/kubernetes`
+has no OCFS2 objects). Turning it on doesn't change or restart anything of `csi.hypervolume.io`.
+
+```bash
+DSO=hypervolume-ocfs2-node
+```
+
+> **WARNING — read before labelling a node.** OCFS2 self-fencing can't be disabled: **a labelled node may reboot itself
+> when the shared storage or the OCFS2 network stalls, to protect the data**, and every pod on it goes down with it,
+> xfs/ext4 pods included (their filesystems are recovered at mount). **[flag]**
+>
+> - **The node's other disks.** A labelled VM needs the automatic critical error action **None** (the driver refuses
+>   otherwise), so during a storage stall that node's OS disk and xfs/ext4 PVCs get **I/O errors** instead of Hyper-V's
+>   pause-and-resume. **[flag]**
+> - **SCSI slots.** OCFS2 disks use SCSI slots the xfs/ext4 driver counted as free when it registered: an xfs/ext4 stage
+>   on a labelled node can meet "no free slot" (`ResourceExhausted`, retried) and the `scsi_free_slots == 0` alert can fire
+>   because of OCFS2 disks. On clusters that use both, set `driver.maxVolumesHeadroom` ≥ `ocfs2.maxVolumesPerNode` + 1
+>   (`ocfs2.enforceHeadroom=true` makes the chart insist). **[flag]**
+> - **A hung shared attach** holds the VM's attach lock for up to 155 s, so an xfs/ext4 NodeStage on that VM can fail
+>   (agent timeout 90 s) and is retried by kubelet. **[flag]**
+>
+> These effects apply only to nodes you label. Unlabelled nodes and existing deployments are unaffected, except that
+> once any `_shared` folder exists every agent on that CSV runs one extra VM listing per reconciler interval.
+
+### 13.1 Requirements
+- **Hosts:** a Windows failover cluster with the VHDX root on a **CSV or SOFS** (VHD Sets with persistent reservations
+  need it). The shared-VHDX filter must be attached to the volume: `fltmc instances -f svhdxflt` lists it.
+- **Every agent upgraded first** (agent and driver are installed together; csi-design §18 has the minimum version).
+- **Turn the feature on** (cluster.json `"SharedVolumes": { "Enabled": true }`, hot-reloaded; it gates only creating
+  shared volumes and the first cluster record):
+  ```powershell
+  & $agent shared enable
+  ```
+- **Nodes:** at least **3** OCFS2 nodes (with 2, an undrained reboot of the lower-numbered node can fence the survivor:
+  o2cb's tie-break). **Never label control-plane nodes**: one heartbeat on one CSV means a storage stall reboots every
+  labelled node at once. Kernel: the ocfs2 modules (Ubuntu's generic kernel ships them in `linux-modules`; some flavours
+  need `linux-modules-extra`; the driver's event names the package). Every OCFS2 node should run the same kernel version
+  (kernel skew: upgrade them one at a time, drained).
+- **Network:** the o2net TCP port (`ocfs2.cluster.port`, default 7777) open between OCFS2 nodes. Prefer a **dedicated vNIC**
+  (`ocfs2.network.cidr`) with a **static address or a DHCP reservation**: an IP change of a registered node needs the
+  offline reset (§13.8). IPv4 only.
+- **Measure the CSV stall before the first install** (test-progress §OCFS2 step 3: `Move-ClusterSharedVolume` and a
+  coordinator power-off under write load) and set `ocfs2.cluster.deadThreshold` above it (deadThreshold × 2 s ≈ the time
+  before a node fences; default 61 ≈ 120 s). The timeouts are fixed in the cluster record at its first creation.
+- **LVM and multipath** must ignore the OCFS2 disks (as for xfs/ext4: §1 prerequisites).
+- **Redirected I/O:** a CSV in redirected mode slows every OCFS2 node's I/O (the heartbeat included); fix the CSV before
+  it stalls past deadThreshold.
+
+### 13.2 Per-VM settings (every labelled node VM)
+Change these with the VM **drained and shut down** (Hyper-V changes some only while the VM is off):
+
+```powershell
+Set-VM -Name <vm> -AutomaticCriticalErrorAction None   # required (refused: vmCriticalErrorPause)
+Set-VM -Name <vm> -AutomaticStopAction ShutDown        # never Save (refused: vmStopActionSave)
+Get-VMCheckpoint -VMName <vm> | Remove-VMCheckpoint     # no checkpoints (a VM holding a VHD Set can't use them)
+Set-VM -Name <vm> -CheckpointType Disabled
+# Clustered VMs (refused: vmClusterSavePath, the message names the setting):
+(Get-ClusterResource "Virtual Machine <vm>").OfflineAction = 2      # Shut down (value to be verified on the host)
+# DefaultMoveType: not quick migration; the group's Priority at least the cluster's MoveTypeThreshold, so a drain or
+# Cluster-Aware Updating live-migrates it.
+```
+
+**Forbidden for OCFS2 VMs:** `Suspend-VM`, quick migration, Save (by hand, stop action or OfflineAction), storage
+migration, host-level backup or VM-group checkpoints of the VHD Sets (**exclude OCFS2 VMs from backup jobs**). A VM that
+is paused or saved and resumed after its peers recovered its journal can corrupt the filesystem: the agent logs an Error
+for a Paused/Saved holder; turn such a VM **off** instead of resuming it. If live migration can fall back to quick
+migration during a drain (verified on the host, test-progress §OCFS2), drain OCFS2 VMs by hand first:
+`Move-ClusterVirtualMachineRole -Name <vm> -MigrationType Live -Node <node>`.
+
+Set the critical error action back to Pause when a node stops using OCFS2, if you want it (the agent never changes VM
+settings).
+
+### 13.3 Install and opt a node in
+```bash
+helm upgrade --install hypervolume-csi charts/hypervolume-csi -n $NS --reuse-values --set ocfs2.enabled=true \
+  --set ocfs2.network.cidr=10.20.0.0/24 --set ocfs2.cluster.deadThreshold=91
+kubectl label node <node> hypervolume.io/ocfs2=true          # repeat for each OCFS2 node (≥ 3, workers only)
+kubectl -n $NS rollout status ds/$DSO --timeout=10m
+kubectl get nodes -L ocfs2.hypervolume.io/enabled,ocfs2.hypervolume.io/storage
+kubectl get --raw "/api/v1/namespaces/$NS/pods/<ocfs2 pod>:9821/proxy/readyz"
+```
+A node's first registration can take minutes: the pre-flight, the o2cb bring-up and the join barrier run before
+NodeGetInfo answers, so node-driver-registrar restarts (CrashLoopBackOff, up to 5 min between tries) until then. A node
+that can't run OCFS2 gets no topology labels; `kubectl describe node <node>` shows the event saying why
+(`Ocfs2PreflightFailed`, `Ocfs2NotReady`, `Ocfs2RegistrationRefused`, `Ocfs2JoinBarrier`). The pod's `/readyz` lists the
+reason too. Example workload: [`deploy/examples/ocfs2-rwx.yaml`](../../deploy/examples/ocfs2-rwx.yaml).
+
+**In pods:** `fsGroupChangePolicy: OnRootMismatch` (a recursive chown of a shared volume is slow and races other nodes).
+**fcntl (POSIX) locks are node-local on OCFS2** (flock is cluster-wide): SQLite and other fcntl-locking programs must not
+share a database across nodes.
+
+**Drain before reboot:** always `kubectl drain <node> --ignore-daemonsets` before rebooting an OCFS2 node. An undrained
+reboot still unmounts and leaves through the shutdown unit `hypervolume-ocfs2-leave.service` (runs after kubelet and the
+runtime stop), but a hard reset makes the peers wait out deadThreshold.
+
+### 13.4 Opt a node out (leave)
+1. Drain the node's OCFS2 pods (`kubectl drain <node> --ignore-daemonsets`, or move them).
+2. `kubectl label node <node> hypervolume.io/ocfs2-` — the OCFS2 pod goes; on SIGTERM it **leaves** the kernel cluster
+   when nothing OCFS2 is mounted in any mount namespace (stops the heartbeat, unregisters in configfs, removes the
+   shutdown unit, detaches the heartbeat disk). If a mount survives somewhere it stays in the cluster (log line "Not
+   leaving the OCFS2 cluster").
+3. Remove the topology labels (kubelet never removes them):
+   `kubectl label node <node> ocfs2.hypervolume.io/enabled- ocfs2.hypervolume.io/storage-`
+4. Check on the node: `ls /sys/kernel/config/cluster` is empty.
+
+**A node whose OCFS2 driver is gone** (still in the kernel cluster): run the leave by hand as a one-shot pod pinned to
+it, with the same image, key Secret and host access as the DaemonSet:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hypervolume-ocfs2-leave
+  namespace: hypervolume-system
+spec:
+  nodeName: <node>
+  restartPolicy: Never
+  hostNetwork: true
+  hostPID: true
+  serviceAccountName: hypervolume-ocfs2-node
+  tolerations: [{operator: Exists}]
+  containers:
+    - name: leave
+      image: ghcr.io/odickins/hypervolume-ocfs2:<version>
+      args: [--mode=leave, --key-file=/etc/hypervolume/auth/authKey, --cluster-name=hvocfs2]
+      securityContext: {privileged: true, runAsUser: 0}
+      volumeMounts:
+        - {name: kubelet-dir, mountPath: /var/lib/kubelet}
+        - {name: sys, mountPath: /sys}
+        - {name: auth, mountPath: /etc/hypervolume/auth, readOnly: true}
+  volumes:
+    - {name: kubelet-dir, hostPath: {path: /var/lib/kubelet}}
+    - {name: sys, hostPath: {path: /sys}}
+    - {name: auth, secret: {secretName: hypervolume-auth, defaultMode: 0400}}
+```
+`kubectl logs hypervolume-ocfs2-leave`: exit 0 left, 3 stayed (volumes still mounted), 1 refused (EBUSY: a DLM domain
+still uses the region; never forced). The last resort: remove the label and **reboot the node** (the kernel cluster
+doesn't survive a reboot and nothing re-creates it without the OCFS2 driver).
+
+### 13.5 Disabling the chart value, uninstall
+1. **Delete every OCFS2 PVC first** and wait for the PVs to go: nodes with mounts stay in the kernel cluster, and a PV
+   left without the driver can't be deleted (no provisioner).
+2. `helm upgrade … --set ocfs2.enabled=false` (or uninstall): every OCFS2 pod leaves on SIGTERM (§13.4).
+3. Remove the topology labels from every node (§13.4 step 3) and delete the kept CSIDriver
+   (`kubectl delete csidriver ocfs2.hypervolume.io`) once no OCFS2 PV remains.
+4. Confirm on each node: `/sys/kernel/config/cluster` empty, and the node no longer fences when the port is blocked.
+
+### 13.6 Decommissioning (remove the heartbeat volume and record)
+With no OCFS2 PVCs and every node left:
+```powershell
+& $agent shared show --o2hb                      # [--pool <p>]: folder, members, holders, attachments here, the record
+& $agent shared delete-o2hb --confirm            # refused while any _o2hb holder lease exists or a VM here has it
+```
+Then the pool can be removed (`pool remove`).
+
+### 13.7 Recovery
+- **Stuck holder** (`deleteSharedVolume` refused: a holder lease exists): `& $agent shared show --name <pv>`. A holder
+  lease is freed by its VM's detach, by its host's reconciler (VM no longer has the disk), or — for a VM that vanished
+  where the failover cluster can't confirm it is gone — by hand (the agent logs a Warning naming the command):
+  `& $agent shared release-lease --name <pv> --holder <vmId> --confirm` (`--o2hb` for the heartbeat volume; the
+  `volume release-lease` refusals apply, `--force` overrides the "can't tell" ones).
+- **Half-made format** (NodeStage `FailedPrecondition` "…claim abandoned; see the runbook", event `Ocfs2FormatRefused`):
+  `shared show --name <pv>` must say `formatted: false` (then no node ever mounted it). Only then wipe the disk from one
+  node it is attached to (`wipefs -a /dev/sdX`, after checking `blkid`) or delete and recreate the PVC; the next stage
+  claims and formats it. Never wipe a volume showing `formatted: true`.
+- **Node replacement (re-bind):** a rebuilt VM with the same hostname and IP gets a new VM ID; its registration is refused
+  until an admin approves the re-bind (the old VM must hold no `_o2hb` lease; power it off first):
+  `& $agent shared ocfs2-rebind --hostname <h> --confirm` (approval valid 1 h; audited). The node then re-joins with its
+  old number.
+- **Node removed from Kubernetes:** its record entry stays (entries are never removed online); reclaim it with §13.8.
+- **IP or hostname change** (event: "an IP change needs the offline reset"): §13.8.
+- **Cluster-name clash** ("the kernel already runs another OCFS2 cluster"): the driver never tears down a cluster it
+  didn't make; remove that cluster by hand or reboot the node.
+- **Rollback leak:** a node rolled back to a driver without OCFS2 keeps the heartbeat disk attached and the kernel
+  cluster running until it leaves (§13.4) or reboots.
+- **Left-behind shutdown unit:** a no-op without OCFS2 mounts. Remove it on the node:
+  `systemctl disable hypervolume-ocfs2-leave.service && rm /etc/systemd/system/hypervolume-ocfs2-leave.service /opt/hypervolume/ocfs2-leave.sh && systemctl daemon-reload`.
+- **Numbers running out** (event at 200 of 255; registration refused at 255): §13.8.
+
+### 13.8 Offline reset of the cluster record
+The only way to change IPs or hostnames, remove nodes, reclaim numbers, or change the timeouts or the port:
+1. No OCFS2 mounts anywhere: scale OCFS2 workloads to zero.
+2. Every node leaves (remove the labels, or `--mode leave`). A VM whose leave couldn't detach `_o2hb` must be **powered
+   off** first (that frees its holder lease).
+3. On one host:
+   ```powershell
+   & $agent shared ocfs2-reset-record --confirm [--dead-threshold 91] [--idle-timeout-ms 60000] [--keepalive-ms 2000] [--reconnect-ms 2000] [--port 7777]
+   ```
+   Refused while any `_o2hb` holder lease file exists. It keeps the cluster name (mkfs stamps it into every volume) and
+   the heartbeat volume, clears `nodes` and `nextNodeNumber`, and sets the timeouts/port given.
+4. Label the nodes again; they register from number 0.
+
+The record holds about 200 entries at maximum lengths before puts are refused; the reset compacts it.
+
+### 13.9 Metrics and events
+`/metrics` on `ocfs2.httpPort` (9821, a host port): `hypervolume_ocfs2_ready`, `hypervolume_ocfs2_node_number`,
+`hypervolume_ocfs2_cluster_applied_generation`, `hypervolume_ocfs2_orphan_volumes`, `hypervolume_ocfs2_rpc_duration_seconds`,
+`hypervolume_ocfs2_agent_request_duration_seconds`, `hypervolume_ocfs2_events_total`; never a `hypervolume_csi_` series,
+so the existing PrometheusRule doesn't match it (`ocfs2.monitoring.podMonitor` for scraping). Node events: `Ocfs2Ready`,
+`Ocfs2NotReady`, `Ocfs2PreflightFailed`, `Ocfs2RegistrationRefused`, `Ocfs2RecordDiffersFromHelm`,
+`Ocfs2NodeNumbersRunningOut`, `Ocfs2JoinBarrier`, `Ocfs2Leave`, `Ocfs2NoFreeScsiSlots`, `Ocfs2VolumeSlotsExhausted`,
+`Ocfs2OrphanedVolume`, `Ocfs2FormatRefused`.
+
+### 13.10 Residual risks (not prevented)
+- A host that hangs or starves a VM longer than deadThreshold and then lets it run again (it resumes after its peers
+  recovered its journal).
+- A VM saved or paused by hand during a first mkfs and resumed after its claim expired.
+- Host-level backups or VM-group checkpoints of the VHD Sets.
