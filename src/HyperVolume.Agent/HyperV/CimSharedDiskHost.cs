@@ -521,32 +521,63 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
         return (result, error);
     }
 
-    private static WmiFailure? WaitForJob(CimCalls session, CimInstance job)
+    private static WmiFailure? WaitForJob(CimCalls session, CimInstance job) =>
+        WaitForJob(
+            () =>
+            {
+                var current = session.GetInstance(Namespace, job);
+                return new JobPoll(
+                    Convert.ToUInt16(current.CimInstanceProperties["JobState"]?.Value ?? 0, CultureInfo.InvariantCulture),
+                    Convert.ToString(current.CimInstanceProperties["ErrorCode"]?.Value, CultureInfo.InvariantCulture),
+                    GetString(current, "ErrorDescription"));
+            },
+            session.JobTimedOut, session.JobWait, session.Token, () => DateTime.UtcNow, JobPollInterval);
+
+    /// <summary>
+    /// Polls a submitted job until a final state: completed means null; another final state gives its failure. Once the job
+    /// is submitted it may still complete, so anything that isn't a final state is a <b>timeout</b>, never a definite
+    /// answer: a poll that fails (any exception), the job wait running past its cap, or a cancellation each mark the session
+    /// timed out (<paramref name="markTimedOut"/>) and throw an <see cref="OperationCanceledException"/>, which the host maps
+    /// to <see cref="HyperVError.Timeout"/>.
+    /// </summary>
+    internal static WmiFailure? WaitForJob(Func<JobPoll> poll, Action markTimedOut, TimeSpan jobWait, CancellationToken token, Func<DateTime> utcNow, TimeSpan interval)
     {
-        var deadline = DateTime.UtcNow + session.JobWait;
+        var deadline = utcNow() + jobWait;
         while (true)
         {
-            var current = session.GetInstance(Namespace, job);
-            var state = Convert.ToUInt16(current.CimInstanceProperties["JobState"]?.Value ?? 0, CultureInfo.InvariantCulture);
-            if (state == JobCompleted)
+            JobPoll current;
+            try
+            {
+                current = poll();
+            }
+            catch (Exception ex)
+            {
+                markTimedOut();
+                throw new OperationCanceledException($"the Hyper-V job's state can't be read ({ex.Message}); it may still complete", ex);
+            }
+
+            if (current.State == JobCompleted)
             {
                 return null;
             }
 
-            if (state is not (2 or 3 or 4 or 5 or 6))
+            if (current.State is not (2 or 3 or 4 or 5 or 6))
             {
-                return new WmiFailure($"job ended in state {state}, error {current.CimInstanceProperties["ErrorCode"]?.Value}: {GetString(current, "ErrorDescription")}",
-                    $"job error {current.CimInstanceProperties["ErrorCode"]?.Value}");
+                return new WmiFailure($"job ended in state {current.State}, error {current.ErrorCode}: {current.ErrorDescription}", $"job error {current.ErrorCode}");
             }
 
-            if (DateTime.UtcNow > deadline)
+            if (utcNow() > deadline)
             {
-                session.JobTimedOut();
-                throw new OperationCanceledException($"the Hyper-V job did not finish within {session.JobWait.TotalSeconds:0} s (state {state})");
+                markTimedOut();
+                throw new OperationCanceledException($"the Hyper-V job did not finish within {jobWait.TotalSeconds:0} s (state {current.State})");
             }
 
-            session.Token.WaitHandle.WaitOne(JobPollInterval);
-            session.Token.ThrowIfCancellationRequested();
+            token.WaitHandle.WaitOne(interval);
+            if (token.IsCancellationRequested)
+            {
+                markTimedOut();
+                throw new OperationCanceledException("cancelled while the Hyper-V job was still running; it may still complete", token);
+            }
         }
     }
 
@@ -556,3 +587,6 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
 
     private static string? GetString(CimInstance instance, string property) => instance.CimInstanceProperties[property]?.Value as string;
 }
+
+/// <summary>One look at a Hyper-V job: <c>JobState</c>, <c>ErrorCode</c>, <c>ErrorDescription</c>.</summary>
+internal readonly record struct JobPoll(ushort State, string? ErrorCode, string? ErrorDescription);

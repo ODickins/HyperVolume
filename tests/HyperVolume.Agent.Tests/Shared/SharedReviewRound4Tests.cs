@@ -61,7 +61,7 @@ public sealed class SharedReviewRound4Tests : IDisposable
 
         // The deadline cancelled the inner call: a timeout, and the call has ended (cancelled), so nothing is running...
         Assert.True(Assert.IsType<HyperVError>((await attach).Value).TimedOut);
-        await WaitFor(() => pending.RunningAttaches == 0);
+        await WaitFor(() => pending.RunningFor(key, _f.Vm.Id) == 0);
 
         // ...but the job may still attach the disk: pending, re-armed from the call's end, until PendingFor has passed.
         Assert.False(pending.MayRelease(key, _f.Vm.Id));
@@ -85,7 +85,7 @@ public sealed class SharedReviewRound4Tests : IDisposable
         var key = _f.Key("pvc-a");
         var call = new TaskCompletionSource<DiskAttachResult>();
         pending.Add(key, _f.Vm.Id, call.Task);
-        Assert.Equal(1, pending.RunningAttaches);
+        Assert.Equal(1, pending.RunningFor(key, _f.Vm.Id));
 
         _f.Time.Advance(TimeSpan.FromMinutes(10));
         switch (end)
@@ -98,7 +98,7 @@ public sealed class SharedReviewRound4Tests : IDisposable
             default: call.SetException(new InvalidOperationException("test")); break;
         }
 
-        Assert.Equal(0, pending.RunningAttaches);
+        Assert.Equal(0, pending.RunningFor(key, _f.Vm.Id));
 
         // A re-armed entry counts from the call's end, not from when it was added.
         _f.Time.Advance(TimeSpan.FromMinutes(10));
@@ -121,12 +121,12 @@ public sealed class SharedReviewRound4Tests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => attach);
 
         Assert.True(pending.IsPending(key, _f.Vm.Id));
-        Assert.Equal(1, pending.RunningAttaches);
-        Assert.False(pending.MayRelease(_f.Key("pvc-b"), _f.Vm.Id));
+        Assert.Equal(1, pending.RunningFor(key, _f.Vm.Id));
+        Assert.False(pending.MayRelease(key, _f.Vm.Id));
 
-        // Hyper-V completes it: a definite answer, so the entry goes.
+        // Hyper-V completes it: a definite answer, so the entry goes (removed before the call stops counting as running).
         _f.SharedDisks.AttachHang.SetResult();
-        await WaitFor(() => pending.RunningAttaches == 0);
+        await WaitFor(() => pending.RunningFor(key, _f.Vm.Id) == 0);
         Assert.True(pending.MayRelease(key, _f.Vm.Id));
         Assert.Single(_f.HyperV.Get(_f.Vm.Id).Disks);
     }
@@ -156,7 +156,7 @@ public sealed class SharedReviewRound4Tests : IDisposable
 
         _f.SharedDisks.AttachHang.SetResult();
         await probe;
-        await WaitFor(() => pending.RunningAttaches == 0);
+        await WaitFor(() => pending.RunningFor(_f.Key("pvc-a"), _f.Vm.Id) == 0);
     }
 
     [Fact]
@@ -175,41 +175,123 @@ public sealed class SharedReviewRound4Tests : IDisposable
         _f.SharedDisks.InfoHang.SetResult();
     }
 
-    // ---- 1c: after an agent start, no lease this host wrote is released in the first window ----
+    // ---- round 5 A: running calls count per (volume, VM) ----
 
     [Fact]
-    public async Task AfterAStart_TheReconcilerKeepsThisHostsHolderLeases_ForPendingFor()
+    public async Task ANeverEndingAttach_BlocksOnlyItsOwnVolumeAndVm()
+    {
+        var (pending, guard, guardTime) = NewGuard();
+        _f.SharedDisks.AttachHang = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm2 = _f.AddVm("node-2");
+        var a = _f.Key("pvc-a");
+        var b = _f.Key("pvc-b");
+
+        var attach = guard.AttachSharedDiskAsync(_f.Vm.Id, _f.DiskPath("pvc-a"), CancellationToken.None);
+        await WaitFor(() => guardTime.PendingTimers >= 2);
+        guardTime.Advance(AttachBudget);
+        Assert.True(Assert.IsType<HyperVError>((await attach).Value).TimedOut);
+
+        Assert.Equal(1, pending.RunningFor(a, _f.Vm.Id));
+        Assert.False(pending.MayRelease(a, _f.Vm.Id));
+        Assert.True(pending.MayRelease(b, vm2.Id));
+        Assert.True(pending.MayRelease(a, vm2.Id));
+        Assert.True(pending.MayRelease(b, _f.Vm.Id));
+    }
+
+    // ---- round 5 A: the startup window ----
+
+    [Fact]
+    public async Task InsideTheStartupWindow_TheReconcilerAcquiresAndRenews_ButReleasesNothing()
     {
         var pending = new PendingSharedAttaches(_f.Time);
+        var node2 = _f.AddVm("node-2");
         await _f.InventoryAsync();
         await _f.Create("pvc-a");
-        await _f.Holders.TryAcquireAsync(_f.Key("pvc-a"), _f.Vm.Id, "node-1", default);
-        var log = new ListLogger<SharedVolumeReconciler>();
-        using var reconciler = _f.NewReconciler(log, pending: pending);
+        await _f.Attach("pvc-a");
+        await _f.Holders.ReleaseAsync(_f.Key("pvc-a"), _f.Vm.Id, default);
+        await _f.Holders.TryAcquireAsync(_f.Key("pvc-a"), node2.Id, "node-2", default);
+        using var reconciler = _f.NewReconciler(pending: pending);
 
-        // The VM is listed without the disk (an attach from before the restart may still complete): kept.
+        // The attached VM gets its lease; node-2 is listed without the disk but its lease stays.
         await reconciler.RunCycleAsync(default);
         Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
-        Assert.True(pending.IsPending(_f.Key("pvc-a"), _f.Vm.Id));
-        Assert.Single(log.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("after the agent start", StringComparison.Ordinal));
+        Assert.NotNull(await LeaseOf("pvc-a", node2.Id));
 
-        _f.Time.Advance(PendingSharedAttaches.PendingFor - TimeSpan.FromSeconds(1));
+        _f.Time.Advance(TimeSpan.FromSeconds(35));
+        await reconciler.RunCycleAsync(default);
+        Assert.Equal(_f.Time.GetUtcNow(), (await LeaseOf("pvc-a", _f.Vm.Id))!.RenewedUtc);
+        Assert.NotNull(await LeaseOf("pvc-a", node2.Id));
+
+        // Past the window: the stale holder goes, the attached VM keeps its lease.
+        _f.Time.Advance(PendingSharedAttaches.PendingFor);
+        await reconciler.RunCycleAsync(default);
+        Assert.Null(await LeaseOf("pvc-a", node2.Id));
+        Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
+    }
+
+    // ---- round 5 B: a detach while releases are blocked removes the disk and keeps the lease ----
+
+    [Fact]
+    public async Task AfterARestart_ADetachBeforeAnyCycle_RemovesTheDisk_KeepsTheLease_AndAnswersSuccess()
+    {
+        await _f.InventoryAsync();
+        await _f.Create("pvc-a");
+        await _f.Attach("pvc-a");
+
+        // "Restart": a fresh pending record (its startup window open) and a service and reconciler using it.
+        var pending = new PendingSharedAttaches(_f.Time);
+        var service = _f.NewService(pending: pending);
+        using var reconciler = _f.NewReconciler(pending: pending);
+
+        var reply = WireDisclosure.Check(await service.DetachAsync(new DetachSharedVolumeRequest { Name = "pvc-a" }, _f.As(), CancellationToken.None), _f.Root);
+        Assert.True(Assert.IsType<VolumeDetachedResponse>(reply.Value).WasAttached);
+        Assert.Empty(_f.HyperV.Get(_f.Vm.Id).Disks);
+        Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
+
+        // Any holder lease file refuses delete.
+        Assert.Equal(ErrorCode.VolumeInUse, CodeOf(WireDisclosure.Check(await service.DeleteAsync(new DeleteSharedVolumeRequest { Name = "pvc-a" }, _f.As(), CancellationToken.None), _f.Root)));
+
         await reconciler.RunCycleAsync(default);
         Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
 
-        _f.Time.Advance(TimeSpan.FromSeconds(1));
+        _f.Time.Advance(PendingSharedAttaches.PendingFor);
         await reconciler.RunCycleAsync(default);
         Assert.Null(await LeaseOf("pvc-a", _f.Vm.Id));
     }
 
+    // ---- round 5 C: once a job is submitted, a failed poll is a timeout ----
+
     [Fact]
-    public void TheStartupSeed_IsANoOpOnceItsWindowHasPassed()
+    public void JobWait_APollFailure_IsATimeout_NeverADefiniteAnswer()
     {
-        var pending = new PendingSharedAttaches(_f.Time);
-        _f.Time.Advance(PendingSharedAttaches.PendingFor);
-        Assert.False(pending.InStartupWindow);
-        pending.SeedAfterStart([(_f.Key("pvc-a"), _f.Vm.Id)]);
-        Assert.True(pending.MayRelease(_f.Key("pvc-a"), _f.Vm.Id));
+        var marked = false;
+        var thrown = Assert.ThrowsAny<OperationCanceledException>(() => CimSharedDiskHost.WaitForJob(
+            () => throw new InvalidOperationException("RPC server unavailable (test)"), () => marked = true, TimeSpan.FromMinutes(2), CancellationToken.None, () => DateTime.UtcNow, TimeSpan.Zero));
+        Assert.True(marked);
+        Assert.IsType<InvalidOperationException>(thrown.InnerException);
+    }
+
+    [Fact]
+    public void JobWait_OnlyAFinalStateIsAnAnswer()
+    {
+        var states = new Queue<ushort>([4, 4, 7]);
+        var marked = false;
+        Assert.Null(CimSharedDiskHost.WaitForJob(() => new JobPoll(states.Dequeue(), null, null), () => marked = true, TimeSpan.FromMinutes(2), CancellationToken.None, () => DateTime.UtcNow, TimeSpan.Zero));
+        Assert.False(marked);
+
+        var failed = CimSharedDiskHost.WaitForJob(() => new JobPoll(10, "32768", "failed (test)"), () => marked = true, TimeSpan.FromMinutes(2), CancellationToken.None, () => DateTime.UtcNow, TimeSpan.Zero);
+        Assert.Equal("job error 32768", failed!.Code);
+        Assert.False(marked);
+
+        // Still running past the cap, or cancelled while running: a timeout.
+        var now = DateTime.UtcNow;
+        Assert.ThrowsAny<OperationCanceledException>(() => CimSharedDiskHost.WaitForJob(() => new JobPoll(4, null, null), () => marked = true, TimeSpan.FromMinutes(2), CancellationToken.None, () => now += TimeSpan.FromMinutes(1), TimeSpan.Zero));
+        Assert.True(marked);
+        marked = false;
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => CimSharedDiskHost.WaitForJob(() => new JobPoll(4, null, null), () => marked = true, TimeSpan.FromMinutes(2), cancelled.Token, () => DateTime.UtcNow, TimeSpan.Zero));
+        Assert.True(marked);
     }
 
     // ---- 5: a failed _shared stat after a restart seeds the hold set from the lease files ----

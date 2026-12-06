@@ -86,8 +86,7 @@ public sealed class SharedVolumeReconciler(
     private readonly Dictionary<SharedVolumeKey, DateTimeOffset> _membersChecked = [];
     private IReadOnlyList<HeldHolderLease> _held = [];
     private Task<VolumeFileStat>? _pendingStat;
-    private Task<List<(SharedVolumeKey Key, Lease Lease)>>? _pendingLeaseRead;
-    private bool _pendingSeeded;
+    private Task<List<(SharedVolumeKey Key, Lease Lease)>>? _heldLeaseRead;
     private bool _pathsWarned;
 
     /// <summary>How long a cycle waits for a volume a request holds before only renewing (tests shorten it).</summary>
@@ -190,13 +189,9 @@ public sealed class SharedVolumeReconciler(
             }
 
             // After a restart nothing is held yet: seed from this host's lease files, bounded as the stat (the same CSV).
-            if ((_held.Count == 0 || NeedsPendingSeed) && await ReadOwnLeasesBoundedAsync(root, cancellationToken).ConfigureAwait(false) is { } own)
+            if (_held.Count == 0 && await ReadHeldLeasesBoundedAsync(root, cancellationToken).ConfigureAwait(false) is { } own)
             {
-                SeedPending(own);
-                if (_held.Count == 0)
-                {
-                    _held = HeldFrom(own);
-                }
+                _held = HeldFrom(own);
             }
 
             await RenewHeldAsync(_held, cancellationToken).ConfigureAwait(false);
@@ -209,20 +204,6 @@ public sealed class SharedVolumeReconciler(
         if (!exists)
         {
             return;
-        }
-
-        // After an agent start, an attach from before it may still complete: no holder lease this host wrote is released
-        // in the first PendingSharedAttaches.PendingFor (read once, lazily, here).
-        if (NeedsPendingSeed)
-        {
-            if (await ReadOwnLeasesBoundedAsync(root, cancellationToken).ConfigureAwait(false) is not { } own)
-            {
-                // Can't tell which leases are ours: release nothing this cycle.
-                await RenewHeldAsync(_held, cancellationToken).ConfigureAwait(false);
-                return;
-            }
-
-            SeedPending(own);
         }
 
         var stamp = locks.CurrentStamp;
@@ -656,9 +637,7 @@ public sealed class SharedVolumeReconciler(
     /// <summary>After a restart with no good listing yet: this host's own live holder leases.</summary>
     private async Task<List<HeldHolderLease>> SeedFromFilesAsync(string root, CancellationToken cancellationToken)
     {
-        var own = await ReadOwnLeasesAsync(root, cancellationToken).ConfigureAwait(false);
-        SeedPending(own);
-        return HeldFrom(own);
+        return HeldFrom(await ReadOwnLeasesAsync(root, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>The live holder leases this host wrote, as the hold set (logged when any).</summary>
@@ -697,16 +676,16 @@ public sealed class SharedVolumeReconciler(
     /// <see cref="ReadOwnLeasesAsync"/> on a worker thread within <see cref="StatTimeout"/> (single-flight, as the
     /// <c>_shared</c> stat: a read still hung from an earlier cycle is waited for again, never started twice). Null = no answer.
     /// </summary>
-    private async Task<List<(SharedVolumeKey Key, Lease Lease)>?> ReadOwnLeasesBoundedAsync(string root, CancellationToken cancellationToken)
+    private async Task<List<(SharedVolumeKey Key, Lease Lease)>?> ReadHeldLeasesBoundedAsync(string root, CancellationToken cancellationToken)
     {
-        if (_pendingLeaseRead is not { IsCompleted: false })
+        if (_heldLeaseRead is not { IsCompleted: false })
         {
-            _pendingLeaseRead = Task.Run(() => ReadOwnLeasesAsync(root, CancellationToken.None), CancellationToken.None);
+            _heldLeaseRead = Task.Run(() => ReadOwnLeasesAsync(root, CancellationToken.None), CancellationToken.None);
         }
 
         try
         {
-            return await _pendingLeaseRead.WaitAsync(StatTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
+            return await _heldLeaseRead.WaitAsync(StatTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -716,25 +695,6 @@ public sealed class SharedVolumeReconciler(
         {
             logger.LogDebug("Shared volumes: this host's holder lease files can't be read ({Error})", ex.Message);
             return null;
-        }
-    }
-
-    /// <summary>The startup seed of pending attaches is still to be done (only while its window is open).</summary>
-    private bool NeedsPendingSeed => !_pendingSeeded && pendingAttaches is { InStartupWindow: true };
-
-    private void SeedPending(List<(SharedVolumeKey Key, Lease Lease)> own)
-    {
-        if (_pendingSeeded || pendingAttaches is null)
-        {
-            return;
-        }
-
-        _pendingSeeded = true;
-        pendingAttaches.SeedAfterStart(own.Select(o => (o.Key, o.Lease.OwnerVmId)));
-        if (own.Count > 0 && pendingAttaches.InStartupWindow)
-        {
-            logger.LogInformation("Shared volumes: after the agent start, none of this host's {Count} holder lease(s) is released for {Minutes} min (an attach from before the start may still complete)",
-                own.Count, PendingSharedAttaches.PendingFor.TotalMinutes);
         }
     }
 

@@ -749,14 +749,6 @@ public sealed class SharedVolumeService(
         using var volumeLock = await locks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
         using var changeMark = locks.MarkChangedOnExit(target.Key);
 
-        // A timed-out attach of this volume to this VM may still complete (or VHD Set calls are stuck): detaching and
-        // releasing now could leave the disk attached later with no holder lease. Nothing is done until it can't.
-        if (pendingAttaches?.MayRelease(target.Key, target.VmId) == false)
-        {
-            LogThrottled(target.VmId, "Detach of shared volume {Volume} for VM {VmId} waits: an earlier attach may still complete in Hyper-V (or VHD Set calls are stuck); answered notReady", target.Key, target.VmId);
-            return Error(ErrorCode.NotReady, $"An earlier attach of shared volume {target.Key} to this VM may still be completing in Hyper-V; retry the detach.");
-        }
-
         if (await FindMachinesAsync(target.VmId, cancellationToken).ConfigureAwait(false) is not { } machines)
         {
             return Error(ErrorCode.NotReady, VolumeRequestHandler.HyperVUnavailableMessage);
@@ -802,6 +794,16 @@ public sealed class SharedVolumeService(
             }
 
             logger.LogInformation("Detached shared volume {Volume} from VM {VmName} ({VmId}) at SCSI {Controller}:{Location}", target.Key, me.Name, me.Id, disk.ControllerNumber, disk.ControllerLocation);
+        }
+
+        // An earlier attach of this volume to this VM may still complete (or the agent started recently and can't know):
+        // the disk is removed, but the holder lease stays, so a late attach never leaves the disk attached without one.
+        // Lease kept + disk gone only overstates; the reconciler releases it once allowed (the VM is listed without it).
+        if (pendingAttaches?.MayRelease(target.Key, me.Id) == false)
+        {
+            logger.LogInformation("Detached shared volume {Volume} from VM {VmName} ({VmId}) but kept its holder lease: an earlier attach may still complete in Hyper-V; the reconciler releases it later",
+                target.Key, me.Name, me.Id);
+            return new VolumeDetachedResponse { Pool = target.Pool.Name, Name = target.Key.Name, WasAttached = mine.Count > 0 };
         }
 
         switch ((await holders.ReleaseAsync(target.Key, me.Id, cancellationToken).ConfigureAwait(false)).Value)
