@@ -2,12 +2,14 @@
   <Folder Name="/src/">
     <Project Path="src/HyperVolume.Agent/HyperVolume.Agent.csproj" />
     <Project Path="src/HyperVolume.Csi/HyperVolume.Csi.csproj" />
+    <Project Path="src/HyperVolume.Csi.Ocfs2/HyperVolume.Csi.Ocfs2.csproj" />
     <Project Path="src/HyperVolume.Protocol/HyperVolume.Protocol.csproj" />
     <Project Path="src/HyperVolume.Transport/HyperVolume.Transport.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/HyperVolume.Agent.Tests/HyperVolume.Agent.Tests.csproj" />
     <Project Path="tests/HyperVolume.Csi.FakeAgent/HyperVolume.Csi.FakeAgent.csproj" />
+    <Project Path="tests/HyperVolume.Csi.Ocfs2.Tests/HyperVolume.Csi.Ocfs2.Tests.csproj" />
     <Project Path="tests/HyperVolume.Csi.SanityHost/HyperVolume.Csi.SanityHost.csproj" />
     <Project Path="tests/HyperVolume.Csi.Tests/HyperVolume.Csi.Tests.csproj" />
     <Project Path="tests/HyperVolume.Protocol.Tests/HyperVolume.Protocol.Tests.csproj" />

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The OCFS2 driver, ocfs2.hypervolume.io (plan 07): its own entry point, built on the public types of the existing
+    driver (HyperVolume.Csi, an executable referenced as a library), which it never changes. So far only the publish
+    spike: a trivial Program.cs proving that this reference builds and publishes as self-contained Native AOT.
+    Microsoft.NET.Sdk, not .Web: ASP.NET Core comes in through HyperVolume.Csi's framework reference, and the Web SDK
+    here fails the build in its static web assets targets ("scoped css bundles do not have matching endpoints").
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <!-- As HyperVolume.Csi: no culture-sensitive behaviour, no libicu in the image. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Native AOT in the image, as HyperVolume.Csi; also turns the trim/AOT analyzers on for every build. -->
+    <PublishAot>true</PublishAot>
+    <StripSymbols>true</StripSymbols>
+  </PropertyGroup>
+
+  <!-- Linux-only: lets the platform analyzer flag Windows-only API use. -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HyperVolume.Csi\HyperVolume.Csi.csproj" />
+  </ItemGroup>
+
+</Project>
