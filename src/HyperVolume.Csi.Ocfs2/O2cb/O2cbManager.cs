@@ -573,14 +573,20 @@ public sealed class O2cbManager(
         {
             var dir = $"cluster/{record.ClusterName}/node/{node.Hostname}";
             var existing = live.FirstOrDefault(n => n.Name == node.Hostname);
-            if (existing is { Number: >= 0 })
+            var state = existing is null ? NodeDirState.HalfMade : ConfigfsNodeRules.Classify(existing, node, record.Port);
+            if (state == NodeDirState.Unreadable)
             {
-                var text = $"configfs has node {node.Hostname} as number {existing.Number} ({existing.Ip}:{existing.Port}), but the cluster record has it as number {node.Number} ({node.Ip}:{record.Port}): a live node entry is never changed online (offline reset, runbook §OCFS2)";
+                return $"configfs node {dir}'s attributes can't be read: can't tell whether it is half-made; left alone, retrying";
+            }
+
+            if (state == NodeDirState.Complete)
+            {
+                var text = $"configfs has node {node.Hostname} as number {existing!.Number} ({existing.Ip}:{existing.Port}), but the cluster record has it as number {node.Number} ({node.Ip}:{record.Port}): a live node entry is never changed online (offline reset, runbook §OCFS2)";
                 events.Report(Ocfs2EventReasons.NotReady, "OCFS2 isn't ready on this node: " + text);
                 return text;
             }
 
-            if (existing is not null && (existing.Ip.Length > 0 || existing.Port != 0))
+            if (existing is not null && ConfigfsNodeRules.HasAnyAttribute(existing))
             {
                 if (configfs.Rmdir(dir).Value is ConfigfsFailed stale)
                 {
@@ -621,7 +627,8 @@ public sealed class O2cbManager(
     internal IReadOnlyList<SharedClusterNode> MissingFromConfigfs(SharedClusterRecord record)
     {
         var cluster = configfs.Read().Clusters.FirstOrDefault(c => c.Name == record.ClusterName);
-        var known = cluster?.Nodes.Where(n => n.Number >= 0).Select(n => n.Number).ToHashSet() ?? [];
+        var known = cluster?.Nodes.Where(n => ConfigfsNodeRules.Classify(n, record.Nodes.FirstOrDefault(r => r.Hostname == n.Name), record.Port) == NodeDirState.Complete)
+            .Select(n => n.Number).ToHashSet() ?? [];
         return record.Nodes.Where(n => !known.Contains(n.Number)).OrderBy(n => n.Number).ToList();
     }
 
@@ -877,7 +884,8 @@ public sealed class O2cbManager(
 
             if (ApplyAdditions(record, MissingFromConfigfs(record), me.Hostname) is { } problem)
             {
-                logger.LogWarning("{Problem}", problem);
+                // Not ready (and the event): this node doesn't know every peer, so its Lease mustn't claim the new generation.
+                await TryNotReady(problem).ConfigureAwait(false);
                 return;
             }
 

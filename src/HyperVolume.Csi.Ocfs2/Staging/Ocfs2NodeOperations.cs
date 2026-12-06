@@ -401,7 +401,7 @@ public sealed class Ocfs2Expander(
             await sizes.ReportSizeAsync(volume.Name, newSize, ct).ConfigureAwait(false);
         }
 
-        if (await GrowAsync(volume.Name, device.DevicePath, newSize, ct).ConfigureAwait(false) is { } problem)
+        if (await GrowAsync(volume.Name, device, newSize, ct).ConfigureAwait(false) is { } problem)
         {
             return problem;
         }
@@ -410,23 +410,40 @@ public sealed class Ocfs2Expander(
         return new VolumeExpanded(newSize);
     }
 
-    /// <summary><c>Grow</c>: every slotmap node must see the size first; then tunefs.ocfs2 -S. Idempotent.</summary>
-    internal async Task<CsiStatus?> GrowAsync(string name, string devicePath, long newSize, CancellationToken ct)
+    /// <summary>
+    /// <c>Grow</c>: every slotmap node must see the size first; then tunefs.ocfs2 -S. Idempotent. tunefs grows to this
+    /// node's <em>current</em> device size, which can be larger than <paramref name="newSize"/> (a later expand already
+    /// rescanned here), so the target every slotmap node must report is the larger of the two, re-read on every round and
+    /// once more right before tunefs (a larger device then means another round under the same budget).
+    /// </summary>
+    internal async Task<CsiStatus?> GrowAsync(string name, BlockDevice device, long newSize, CancellationToken ct)
     {
+        var devicePath = device.DevicePath;
         if (await operations.FilesystemSizeAsync(devicePath, ct).ConfigureAwait(false) is { } fsSize && fsSize >= newSize)
         {
             return null;
         }
 
         var started = time.GetTimestamp();
+        var reported = newSize;
         IReadOnlyList<string> waiting = [];
         while (time.GetElapsedTime(started) <= timings.Wait)
         {
+            var target = DeviceTarget(device, newSize);
+            if (target > reported && sizes is not null)
+            {
+                await sizes.ReportSizeAsync(name, target, ct).ConfigureAwait(false); // this node's own entry, at the size tunefs would use
+                reported = target;
+            }
+
             var slotmap = await operations.SlotmapAsync(devicePath, ct).ConfigureAwait(false);
             if (slotmap is not null && o2cb.Record is { } record && (await leases.ListAsync(ct).ConfigureAwait(false)).Value is LeasesRead read)
             {
-                switch (GrowRules.Decide(slotmap, record, read.ByNodeName, name, newSize).Value)
+                switch (GrowRules.Decide(slotmap, record, read.ByNodeName, name, target).Value)
                 {
+                    case GrowReady when DeviceTarget(device, newSize) > target:
+                        waiting = [$"this node's device grew past {target} bytes meanwhile"];
+                        continue; // decide again for the larger size, no delay
                     case GrowReady:
                         return (await operations.TunefsGrowAsync(devicePath, ct).ConfigureAwait(false)).Value is OpFailed failed
                             ? new CsiStatus(StatusCode.Internal, $"tunefs.ocfs2 -S {devicePath} failed: {failed.Reason}")
@@ -443,6 +460,10 @@ public sealed class Ocfs2Expander(
         return new CsiStatus(StatusCode.Aborted,
             $"not every node mounting the volume reports the new size after {timings.Wait.TotalSeconds:0} s (waiting for {string.Join(", ", waiting)}); the filesystem wasn't grown yet: retrying");
     }
+
+    /// <summary>The size tunefs.ocfs2 -S would grow to: this node's device size now, never below <paramref name="newSize"/>.</summary>
+    private long DeviceTarget(BlockDevice device, long newSize) =>
+        locator.ReadSize(device).Value is DeviceSize { Bytes: var bytes } && bytes > newSize ? bytes : newSize;
 }
 
 /// <summary>

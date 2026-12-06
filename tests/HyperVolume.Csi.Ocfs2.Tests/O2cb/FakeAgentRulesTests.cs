@@ -123,11 +123,15 @@ public sealed class FakeAgentRulesTests
     }
 
     [Theory]
-    [InlineData("vm a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-].")]
-    [InlineData("vm/a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-].")]
-    [InlineData("vm-ä", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-].")]
-    [InlineData("vm-a", "node a", "node vm-a's nodeName must be 1-63 characters of [A-Za-z0-9._-].")]
-    [InlineData("vm-a", "node:a", "node vm-a's nodeName must be 1-63 characters of [A-Za-z0-9._-].")]
+    [InlineData("vm a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
+    [InlineData("vm/a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
+    [InlineData("vm-ä", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
+    [InlineData(".", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
+    [InlineData("..", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
+    [InlineData(".vm-a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
+    [InlineData("vm-a", "...", "node vm-a's nodeName must be 1-63 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
+    [InlineData("vm-a", "node a", "node vm-a's nodeName must be 1-63 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
+    [InlineData("vm-a", "node:a", "node vm-a's nodeName must be 1-63 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
     public async Task RecordNames_OutsideTheAgentsCharacterSet_AreRefused(string hostname, string nodeName, string message)
     {
         var stored = await SeedRecordAsync();

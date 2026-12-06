@@ -101,9 +101,20 @@ public sealed class ClusterLeaver(
         else
         {
             var detached = await agent.DetachAsync(SharedVolumeRef.Heartbeat, storageId, cancellationToken).ConfigureAwait(false);
-            detail = Ocfs2ErrorMapping.TryGet(detached, out _, out var failure)
-                ? "heartbeat volume detached"
-                : $"the heartbeat volume couldn't be detached ({Ocfs2ErrorMapping.Describe(failure)}): it stays attached, harmlessly (no heartbeat thread reads it; released when the VM next goes off)";
+            if (Ocfs2ErrorMapping.TryGet(detached, out _, out var failure))
+            {
+                detail = "heartbeat volume detached";
+            }
+            else if (Ocfs2ErrorMapping.Is(failure, HyperVolume.Protocol.ErrorCode.NotReady))
+            {
+                // The agent may not release holder leases yet (e.g. just after it restarted): it removes the disk where it
+                // can and keeps the lease. Harmless: nothing reads the heartbeat volume any more; the lease goes later.
+                detail = $"the agent can't fully release the heartbeat volume yet ({Ocfs2ErrorMapping.Describe(failure)}): the disk may stay attached and its holder lease stays until the agent releases it, harmlessly (no heartbeat thread reads it)";
+            }
+            else
+            {
+                detail = $"the heartbeat volume couldn't be detached ({Ocfs2ErrorMapping.Describe(failure)}): it stays attached, harmlessly (no heartbeat thread reads it; released when the VM next goes off)";
+            }
         }
 
         logger.LogInformation("Left the OCFS2 cluster {Cluster}: {Detail}", clusterName, detail);

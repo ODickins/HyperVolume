@@ -28,6 +28,12 @@ public sealed class RootRunnerTests
         Assert.Contains("tools_version=\"$(arg_of OCFS2_TOOLS_VERSION)\"", script, StringComparison.Ordinal);
         Assert.Contains("tools=\"ocfs2-tools=$TOOLS_VERSION\"", script, StringComparison.Ordinal);
         Assert.Contains("NOT the driver image", script, StringComparison.Ordinal);
+
+        // Both install from snapshot.debian.org at the same timestamp, the base image's own.
+        Assert.Matches(@"(?m)^ARG DEBIAN_SNAPSHOT=\d{8}T\d{6}Z$", dockerfile);
+        Assert.Contains("http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("snapshot=\"$(arg_of DEBIAN_SNAPSHOT)\"", script, StringComparison.Ordinal);
+        Assert.Contains("http://snapshot.debian.org/archive/debian/$SNAPSHOT", script, StringComparison.Ordinal);
     }
 
     [Fact]

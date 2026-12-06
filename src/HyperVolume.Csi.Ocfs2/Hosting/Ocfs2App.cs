@@ -125,7 +125,7 @@ public static class Ocfs2App
             sp.GetRequiredService<IBlockDeviceLocator>(), sp.GetRequiredService<IDeviceInspector>(), sp.GetRequiredService<IMounter>(),
             sp.GetRequiredService<IOcfs2Operations>(), sp.GetRequiredService<ClaimedFormat>(), sp.GetRequiredService<IDiskIdentityProbe>(),
             sp.GetRequiredService<VolumeOperations>(), options.DiskIdentity, DeviceWaitOptions.Default, sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<IOcfs2Events>(), sp.GetRequiredService<ILogger<Ocfs2Stager>>()));
+            sp.GetRequiredService<IOcfs2Events>(), sp.GetRequiredService<ILogger<Ocfs2Stager>>(), options.KubeletDir));
         services.AddSingleton<Ocfs2Unstager>();
         services.AddSingleton<Ocfs2Publisher>();
         services.AddSingleton<Ocfs2Stats>();

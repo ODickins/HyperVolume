@@ -89,9 +89,12 @@ public static class ClusterRecordRules
     public static SharedClusterRecord NextGeneration(SharedClusterRecord stored, SharedClusterRecord changed) =>
         changed with { Generation = stored.Generation + 1 };
 
-    /// <summary>The agent's rule for a record entry's names: ASCII letters, digits, '.', '_' and '-'.</summary>
+    /// <summary>
+    /// The agent's rule for a record entry's names: ASCII letters, digits, '.', '_' and '-', not starting with '.' (so
+    /// '.', '..' and any all-dots name are refused: the hostname becomes a configfs directory name).
+    /// </summary>
     public static bool IsRecordName(string value, int maxLength) =>
-        value.Length >= 1 && value.Length <= maxLength && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+        value.Length >= 1 && value.Length <= maxLength && value[0] != '.' && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 
     /// <summary>
     /// The driver's own check of this node's names before registering, as the agent checks them (hostname 1-64, node name
@@ -101,12 +104,12 @@ public static class ClusterRecordRules
     {
         if (!IsRecordName(me.Hostname, MaxHostnameLength))
         {
-            return $"the hostname '{me.Hostname}' can't go into the OCFS2 cluster record: it must be 1-{MaxHostnameLength} characters of [A-Za-z0-9._-]";
+            return $"the hostname '{me.Hostname}' can't go into the OCFS2 cluster record: it must be 1-{MaxHostnameLength} characters of [A-Za-z0-9._-], not starting with '.'";
         }
 
         if (!IsRecordName(me.NodeName, MaxNodeNameLength))
         {
-            return $"the Kubernetes node name '{me.NodeName}' can't go into the OCFS2 cluster record: it must be 1-{MaxNodeNameLength} characters of [A-Za-z0-9._-]";
+            return $"the Kubernetes node name '{me.NodeName}' can't go into the OCFS2 cluster record: it must be 1-{MaxNodeNameLength} characters of [A-Za-z0-9._-], not starting with '.'";
         }
 
         return null;
@@ -199,7 +202,54 @@ public static class ClusterRecordRules
 }
 
 /// <summary>A node directory under <c>cluster/&lt;name&gt;/node/</c>.</summary>
-public sealed record ConfigfsNode(string Name, int Number, string Ip, int Port, bool Local);
+/// <param name="Unreadable">One of <c>num</c>, <c>ipv4_address</c>, <c>ipv4_port</c> couldn't be read: can't tell.</param>
+public sealed record ConfigfsNode(string Name, int Number, string Ip, int Port, bool Local, bool Unreadable = false);
+
+public enum NodeDirState
+{
+    /// <summary>port, address and num all set.</summary>
+    Complete,
+
+    /// <summary>An addition that never finished (or a fresh mkdir): finish it as an addition.</summary>
+    HalfMade,
+
+    /// <summary>An attribute couldn't be read: not ready, never treated as half-made, never removed.</summary>
+    Unreadable,
+}
+
+/// <summary>
+/// What a configfs node directory is. o2nm shows unset attributes as the kernel's zeroed defaults (<c>num</c> 0,
+/// <c>ipv4_address</c> 0.0.0.0, <c>ipv4_port</c> 0), so "unset" is read from those values. num is written last, so a
+/// directory with the record entry's address and port, num 0 and the entry's number not 0 (and not the local node)
+/// never got its num.
+/// </summary>
+public static class ConfigfsNodeRules
+{
+    public static NodeDirState Classify(ConfigfsNode node, SharedClusterNode? entry, int recordPort)
+    {
+        if (node.Unreadable)
+        {
+            return NodeDirState.Unreadable;
+        }
+
+        if (node.Number < 0 || node.Port == 0 || !HasAddress(node))
+        {
+            return NodeDirState.HalfMade;
+        }
+
+        if (node.Number == 0 && !node.Local && entry is { Number: not 0 } e && e.Ip == node.Ip && recordPort == node.Port)
+        {
+            return NodeDirState.HalfMade;
+        }
+
+        return NodeDirState.Complete;
+    }
+
+    /// <summary>Any attribute already written (the kernel refuses a second write, EBUSY): the dir must be made again.</summary>
+    public static bool HasAnyAttribute(ConfigfsNode node) => node.Port != 0 || HasAddress(node);
+
+    private static bool HasAddress(ConfigfsNode node) => node.Ip.Length > 0 && node.Ip != "0.0.0.0";
+}
 
 /// <summary>A heartbeat region directory; <see cref="Active"/> = its device is set (the heartbeat thread runs).</summary>
 public sealed record ConfigfsRegion(string Uuid, bool Active);
@@ -281,9 +331,13 @@ public static class AdoptRules
 
         foreach (var node in ours.Nodes)
         {
-            if (node.Number < 0 && record.Nodes.Any(n => n.Hostname == node.Name))
+            var byName = record.Nodes.FirstOrDefault(n => n.Hostname == node.Name);
+            switch (ConfigfsNodeRules.Classify(node, byName, record.Port))
             {
-                continue; // a half-made addition (no num yet): finished below as an addition
+                case NodeDirState.Unreadable:
+                    return new ClusterNotAdoptable($"the kernel's node {node.Name}'s attributes can't be read: can't tell whether it is complete; retrying");
+                case NodeDirState.HalfMade when byName is not null:
+                    continue; // a half-made addition: finished below as an addition
             }
 
             var recorded = record.Nodes.FirstOrDefault(n => n.Number == node.Number);
@@ -294,7 +348,8 @@ public static class AdoptRules
             }
         }
 
-        var known = ours.Nodes.Where(n => n.Number >= 0).Select(n => n.Number).ToHashSet();
+        var known = ours.Nodes.Where(n => ConfigfsNodeRules.Classify(n, record.Nodes.FirstOrDefault(r => r.Hostname == n.Name), record.Port) == NodeDirState.Complete)
+            .Select(n => n.Number).ToHashSet();
         return new AdoptCluster(record.Nodes.Where(n => !known.Contains(n.Number)).OrderBy(n => n.Number).ToList());
     }
 

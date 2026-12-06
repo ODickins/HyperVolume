@@ -14,6 +14,11 @@ public sealed class Ocfs2DocsTests
         Assert.Contains("**Guest shutdown time bound.**", runbook, StringComparison.Ordinal);
         Assert.Contains($"`TimeoutStopSec={LeaveScript.TimeoutStopSec}`", runbook, StringComparison.Ordinal);
         Assert.Contains($"eight scans of ≤ {LeaveScript.ScanTimeoutSec} s", runbook, StringComparison.Ordinal);
+        Assert.Contains("**best effort** in time", runbook, StringComparison.Ordinal);
+        Assert.Contains("D state", runbook, StringComparison.Ordinal);
+        Assert.Contains($"its own {LeaveScript.DeadlineSec} s deadline", runbook, StringComparison.Ordinal);
+        var design = File.ReadAllText(Path.Combine(Root, "docs", "reference", "csi-design.md"));
+        Assert.Contains("**best effort**, not a hard bound", design, StringComparison.Ordinal);
         Assert.Contains("**Re-join of an already-registered node**", runbook, StringComparison.Ordinal);
         Assert.Contains("record's **current** generation", runbook, StringComparison.Ordinal);
     }
@@ -23,6 +28,7 @@ public sealed class Ocfs2DocsTests
     {
         var progress = File.ReadAllText(Path.Combine(Root, "docs", "testing", "test-progress.md"));
         Assert.Contains("**(18) Worst-case guest shutdown time**", progress, StringComparison.Ordinal);
+        Assert.Contains("**(19) A shared attach job that outlives the agent's 15-minute pending window**", progress, StringComparison.Ordinal);
         Assert.Contains($"`TimeoutStopSec={LeaveScript.TimeoutStopSec}`", progress, StringComparison.Ordinal);
     }
 

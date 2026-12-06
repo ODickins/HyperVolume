@@ -36,9 +36,12 @@ public sealed class Ocfs2Stager(
     DeviceWaitOptions deviceWait,
     TimeProvider time,
     IOcfs2Events events,
-    ILogger<Ocfs2Stager> logger)
+    ILogger<Ocfs2Stager> logger,
+    string kubeletDir = Configuration.Ocfs2Options.DefaultKubeletDir)
 {
     public const string Operation = "NodeStage";
+
+    private readonly string _podsDir = Path.Combine(kubeletDir, "pods");
 
     public async Task<CsiStatus> StageAsync(Ocfs2StageRequest request, CancellationToken cancellationToken)
     {
@@ -139,7 +142,7 @@ public sealed class Ocfs2Stager(
             if (staging.Device == found.Number)
             {
                 // Same size check as after a mount: an earlier call may have failed it and been unable to unmount.
-                if (await PostMountSizeCheckAsync(volume, stagingPath, found, ct).ConfigureAwait(false) is { } sizeProblem)
+                if (await PostMountSizeCheckAsync(volume, stagingPath, found, fastPath: true, ct).ConfigureAwait(false) is { } sizeProblem)
                 {
                     return sizeProblem;
                 }
@@ -210,7 +213,7 @@ public sealed class Ocfs2Stager(
         }
 
         // Post-mount size check: a resize recorded before this mount must be visible here too (Grow waits only for slotmap nodes).
-        if (await PostMountSizeCheckAsync(volume, stagingPath, found, ct).ConfigureAwait(false) is { } postMount)
+        if (await PostMountSizeCheckAsync(volume, stagingPath, found, fastPath: false, ct).ConfigureAwait(false) is { } postMount)
         {
             return postMount;
         }
@@ -220,17 +223,29 @@ public sealed class Ocfs2Stager(
     }
 
     /// <summary>
-    /// The device must be at least the size <c>getSharedVolumeSize</c> records. A failed read counts as too small (never
-    /// "probably fine"). Too small → unmount and <c>Aborted</c>; an unmount that fails too → <c>Internal</c> (the volume
-    /// stays mounted at the wrong size; the next call's fast path checks again). Null = fine.
+    /// The device must be at least the size <c>getSharedVolumeSize</c> records. Null = fine.
+    /// <list type="bullet">
+    /// <item>Right after this call's own mount: a failed read counts as too small (never "probably fine"); too small →
+    /// unmount and <c>Aborted</c>; an unmount that fails too → <c>Internal</c> (the next call's fast path checks again).</item>
+    /// <item>On the fast path (staged earlier, maybe in use): a failed read → <c>Unavailable</c>/<c>Aborted</c>, never an
+    /// unmount; definitely too small → unmount only when no publish target under <c>&lt;kubeletDir&gt;/pods</c> is
+    /// mounted from the device, else <c>Aborted</c> with the mount left alone.</item>
+    /// </list>
     /// </summary>
-    private async Task<CsiStatus?> PostMountSizeCheckAsync(Ocfs2VolumeId volume, string stagingPath, BlockDevice found, CancellationToken ct)
+    private async Task<CsiStatus?> PostMountSizeCheckAsync(Ocfs2VolumeId volume, string stagingPath, BlockDevice found, bool fastPath, CancellationToken ct)
     {
         var recorded = await agent.GetSizeAsync(volume.Name, volume.StorageId, ct).ConfigureAwait(false);
         string reason;
         if (!Ocfs2ErrorMapping.TryGet(recorded, out var size, out var sizeFailure))
         {
             reason = $"the volume's recorded size can't be read after mounting ({Ocfs2ErrorMapping.Describe(sizeFailure)})";
+            if (fastPath)
+            {
+                var mapped = Ocfs2ErrorMapping.Map(Ocfs2Rpc.NodeStage, sizeFailure);
+                var code = mapped.Code == StatusCode.Unavailable ? StatusCode.Unavailable : StatusCode.Aborted;
+                logger.LogWarning("NodeStage {VolumeId}: {Reason}; the staged volume stays mounted", volume.VolumeId, reason);
+                return new CsiStatus(code, $"the volume's recorded size can't be read ({Ocfs2ErrorMapping.Describe(sizeFailure)}): {stagingPath} stays mounted; retrying");
+            }
         }
         else if (EnsureSize(found, size.SizeBytes) is null)
         {
@@ -239,6 +254,20 @@ public sealed class Ocfs2Stager(
         else
         {
             return null;
+        }
+
+        if (fastPath)
+        {
+            var mounts = await mounter.MountsOfAsync(found.Number, ct).ConfigureAwait(false);
+            if (mounts.Value is not DeviceMounts all)
+            {
+                return new CsiStatus(StatusCode.Aborted, $"{reason}; the device's mounts can't be read, so {stagingPath} stays mounted; retrying");
+            }
+
+            if (all.Entries.FirstOrDefault(m => m.Target.StartsWith(_podsDir + "/", StringComparison.Ordinal)) is { } published)
+            {
+                return new CsiStatus(StatusCode.Aborted, $"{reason}; it is published to {published.Target}, so {stagingPath} stays mounted; retrying after a rescan or the expand");
+            }
         }
 
         if ((await mounter.UnmountAsync(stagingPath, ct).ConfigureAwait(false)).Value is MountFailed unmount)

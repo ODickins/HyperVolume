@@ -53,12 +53,17 @@ public sealed partial class LinuxConfigfs(string root) : IConfigfs
             {
                 foreach (var node in Directory.EnumerateDirectories(nodeRoot).Order(StringComparer.Ordinal))
                 {
+                    // Unset attributes read as the kernel's zeroed defaults; a read that fails means "can't tell".
+                    var num = ReadInt(Path.Combine(node, "num"));
+                    var address = ReadText(Path.Combine(node, "ipv4_address"));
+                    var port = ReadInt(Path.Combine(node, "ipv4_port"));
                     nodes.Add(new ConfigfsNode(
                         Path.GetFileName(node),
-                        ReadInt(Path.Combine(node, "num")) ?? -1,
-                        ReadText(Path.Combine(node, "ipv4_address")) ?? "",
-                        ReadInt(Path.Combine(node, "ipv4_port")) ?? 0,
-                        ReadInt(Path.Combine(node, "local")) == 1));
+                        num ?? -1,
+                        address ?? "",
+                        port ?? 0,
+                        ReadInt(Path.Combine(node, "local")) == 1,
+                        Unreadable: num is null || address is null || port is null));
                 }
             }
 

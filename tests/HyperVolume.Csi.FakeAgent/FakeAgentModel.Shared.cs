@@ -339,10 +339,21 @@ public sealed partial class FakeAgentModel
     private static bool SameUuid(string a, string? b) =>
         b is not null && Guid.TryParse(a, out var x) && Guid.TryParse(b, out var y) ? x == y : string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// As the agent while it may not release holder leases (the pending window after an agent restart): a shared detach
+    /// still removes the disk but keeps the caller's holder lease and answers <c>notReady</c>.
+    /// </summary>
+    public bool HolderReleaseBlocked { get; set; }
+
     private AgentResponse DetachShared(FakeVm vm, FakePool pool, string name)
     {
         var volume = SharedVolumes.GetValueOrDefault((pool.Name, name));
         var was = volume is not null && volume.AttachedTo.Remove(vm.VmId);
+        if (HolderReleaseBlocked && volume is not null && volume.Holders.Contains(vm.VmId))
+        {
+            return Error(ErrorCode.NotReady, "The disk was removed, but the holder lease can't be released yet (the agent restarted recently); retry later.");
+        }
+
         volume?.Holders.Remove(vm.VmId);
         return new VolumeDetachedResponse { Pool = pool.Name, Name = name, WasAttached = was };
     }
@@ -617,19 +628,19 @@ public sealed partial class FakeAgentModel
         }
 
         static bool RecordName(string? value, int max) =>
-            !string.IsNullOrEmpty(value) && value.Length <= max && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+            !string.IsNullOrEmpty(value) && value.Length <= max && value[0] != '.' && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 
         foreach (var node in record.Nodes)
         {
             // The agent's name rule (hostname 1-64, nodeName 1-63, both [A-Za-z0-9._-]), with its messages.
             if (!RecordName(node.Hostname, 64))
             {
-                return "a node's hostname must be 1-64 characters of [A-Za-z0-9._-].";
+                return "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).";
             }
 
             if (!RecordName(node.NodeName, 63))
             {
-                return $"node {node.Hostname}'s nodeName must be 1-63 characters of [A-Za-z0-9._-].";
+                return $"node {node.Hostname}'s nodeName must be 1-63 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).";
             }
 
             if (string.IsNullOrEmpty(node.Hostname) || node.Hostname.Length > 64 || string.IsNullOrEmpty(node.NodeName) || node.NodeName.Length > 63

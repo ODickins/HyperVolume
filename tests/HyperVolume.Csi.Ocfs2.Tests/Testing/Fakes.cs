@@ -436,6 +436,9 @@ public sealed class FakeConfigfs : IConfigfs
     /// <summary>Every successful write, in order.</summary>
     public List<string> Writes { get; } = [];
 
+    /// <summary>Node dirs whose attributes can't be read.</summary>
+    public HashSet<string> UnreadableNodes { get; } = new(StringComparer.Ordinal);
+
     public void AddCluster(string name, IEnumerable<ConfigfsNode> nodes, string? region, bool active, (int Idle, int Keepalive, int Reconnect, int Dead)? timeouts = null)
     {
         Dirs.Add($"cluster/{name}");
@@ -475,10 +478,12 @@ public sealed class FakeConfigfs : IConfigfs
             var nodes = Dirs.Where(d => d.StartsWith(cluster + "/node/", StringComparison.Ordinal) && d.Count(c => c == '/') == 3)
                 .Select(d => new ConfigfsNode(
                     d[(cluster + "/node/").Length..],
-                    int.Parse(Values.GetValueOrDefault(d + "/num", "-1"), System.Globalization.CultureInfo.InvariantCulture),
-                    Values.GetValueOrDefault(d + "/ipv4_address", ""),
+                    // The kernel's zeroed defaults for unset attributes (o2nm): num 0, address 0.0.0.0, port 0.
+                    int.Parse(Values.GetValueOrDefault(d + "/num", "0"), System.Globalization.CultureInfo.InvariantCulture),
+                    Values.GetValueOrDefault(d + "/ipv4_address", "0.0.0.0"),
                     int.Parse(Values.GetValueOrDefault(d + "/ipv4_port", "0"), System.Globalization.CultureInfo.InvariantCulture),
-                    Values.GetValueOrDefault(d + "/local") == "1"))
+                    Values.GetValueOrDefault(d + "/local") == "1",
+                    UnreadableNodes.Contains(d)))
                 .ToList();
             var regions = Dirs.Where(d => d.StartsWith(cluster + "/heartbeat/", StringComparison.Ordinal) && d.Count(c => c == '/') == 3)
                 .Select(d => new ConfigfsRegion(d[(cluster + "/heartbeat/").Length..], Values.GetValueOrDefault(d + "/pid", "0") != "0"))
