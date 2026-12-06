@@ -3,6 +3,7 @@ using HyperVolume.Agent.Configuration;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.Logs;
 using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Shared;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Support;
 using HyperVolume.Agent.Volumes;
@@ -50,6 +51,7 @@ public static class AgentCommandLine
         AuthCommand.Name,
         PoolCommand.Name,
         VolumeCommand.Name,
+        SharedCommand.Name,
         LogsCommand.Name,
         SupportCommand.Name,
     ];
@@ -132,6 +134,7 @@ public static class AgentCommandLine
         writer.WriteLine(CliStyle.Heading, "Volumes");
         Entry(writer, $"{VolumeCommand.Name} {VolumeCommand.Show}", "Show a volume's size, lease, attachments and how to free it (read-only).");
         Entry(writer, $"{VolumeCommand.Name} {VolumeCommand.ReleaseLease}", $"Release a volume's lease by hand when its VM or host is gone (needs {VolumeCommand.ConfirmFlag}).");
+        Entry(writer, SharedCommand.Name, "Shared (OCFS2) volumes: show, release a holder lease, the OCFS2 cluster record, enable or disable.");
         writer.WriteLine();
 
         writer.WriteLine(CliStyle.Heading, "Troubleshooting");

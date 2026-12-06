@@ -7,6 +7,7 @@ using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Logs;
 using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Shared;
 using HyperVolume.Agent.Storage;
 using HyperVolume.Agent.Support;
 using HyperVolume.Agent.Volumes;
@@ -124,6 +125,28 @@ static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter st
             var cim = new CimHyperVHost(NullLogger<CimHyperVHost>.Instance, new ScsiControllerResolver(NullLogger<ScsiControllerResolver>.Instance), settings.Agent);
             var hyperV = new GuardedHyperVHost(cim, settings.Agent.HyperVTimeout, TimeProvider.System, NullLogger<GuardedHyperVHost>.Instance);
             return await VolumeCommand.RunAsync(rest, new VolumeCommandContext(
+                settingsPath,
+                Environment.MachineName,
+                TimeProvider.System,
+                () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
+                hyperV,
+                stdout,
+                stderr,
+                log,
+                WindowsIdentity.GetCurrent().Name,
+                new WindowsClusterVmLookup(settings.Agent.HyperVTimeout)));
+        }
+
+        case RunCommand { Name: SharedCommand.Name, Rest: var rest }:
+        {
+            // Plan 07: 'show' only reads; the other verbs change shared state and are audited. Hyper-V listings have the
+            // same timeout and guard as the service (a guard instance of its own).
+            var settingsPath = SettingsPaths.SettingsFile;
+            var settings = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings : AgentSettings.Defaults();
+            await using var log = LoggingSetup.CreateCommandLogger(settings.Logging);
+            var cim = new CimHyperVHost(NullLogger<CimHyperVHost>.Instance, new ScsiControllerResolver(NullLogger<ScsiControllerResolver>.Instance), settings.Agent);
+            var hyperV = new GuardedHyperVHost(cim, settings.Agent.HyperVTimeout, TimeProvider.System, NullLogger<GuardedHyperVHost>.Instance);
+            return await SharedCommand.RunAsync(rest, new SharedCommandContext(
                 settingsPath,
                 Environment.MachineName,
                 TimeProvider.System,

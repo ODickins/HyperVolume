@@ -298,6 +298,7 @@ public sealed class SetupCommandGoldenTests : IDisposable
               volume show        Show a volume's size, lease, attachments and how to free it (read-only).
               volume release-lease
                                  Release a volume's lease by hand when its VM or host is gone (needs --confirm).
+              shared             Shared (OCFS2) volumes: show, release a holder lease, the OCFS2 cluster record, enable or disable.
 
             Troubleshooting
               logs               Page through every log in the agent's log folder, merged by time. (no elevation needed)

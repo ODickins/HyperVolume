@@ -469,9 +469,17 @@ public static class PoolCommand
                 context.Error.ErrorLine("Refused:", $"pool '{pool}' still holds {count} volume(s) in '{poolPath}'.");
                 context.Error.InfoLine("Delete their PVCs (or move the workloads) first; a pool is removed only when it's empty. Its folder is never deleted by this command.");
                 return false;
-            default:
-                return true;
         }
+
+        // Plan 07: shared (OCFS2) volumes and the heartbeat volume count too. No _shared\<pool> → exactly as before.
+        if (Shared.SharedVolumeFiles.PoolInUse(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(poolPath)) ?? poolPath, pool) is { } shared)
+        {
+            context.Error.ErrorLine("Refused:", $"pool '{pool}' still has shared volumes ({shared}).");
+            context.Error.InfoLine("Delete its OCFS2 PVCs, let every node leave, then 'shared delete-o2hb' removes the heartbeat volume; a pool is removed only when it's empty.");
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>

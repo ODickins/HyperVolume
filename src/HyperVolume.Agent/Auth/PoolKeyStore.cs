@@ -409,6 +409,12 @@ public sealed class PoolKeyStore(IPoolKeyAclVerifier acl, Pools.IPoolFolderCreat
             return $"the pool folder's files can't be listed: {ex.Message}";
         }
 
+        // Plan 07: the pool's shared volumes count too. No _shared\<pool> → null, exactly as before.
+        if (Shared.SharedVolumeFiles.PoolInUse(PoolKeyFiles.RootOf(poolPath), PoolKeyFiles.PoolFolderOf(poolPath)) is { } shared)
+        {
+            return shared;
+        }
+
         var lockName = Path.GetFileName(PoolKeyFiles.LockPathFor(poolPath));
         var tempPrefix = Path.GetFileName(PoolKeyFiles.PathFor(poolPath)) + ".";
         try
