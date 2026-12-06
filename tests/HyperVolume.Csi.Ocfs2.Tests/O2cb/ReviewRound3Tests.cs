@@ -294,6 +294,11 @@ public sealed class ReviewRound3Tests : IDisposable
     [InlineData("worker 1", "w", false)]
     [InlineData("w", "worker/1", false)]
     [InlineData("w", "", false)]
+    [InlineData(".", "w", false)]
+    [InlineData("..", "w", false)]
+    [InlineData(".hidden", "w", false)]
+    [InlineData("w", "...", false)]
+    [InlineData("w.", "w..x", true)]       // dots after the first character are fine
     public void NameProblem_MirrorsTheAgentsRule(string hostname, string nodeName, bool ok) =>
         Assert.Equal(ok, ClusterRecordRules.NameProblem(new NodeIdentity(hostname, nodeName, TestIds.Vm1, "10.0.0.1")) is null);
 

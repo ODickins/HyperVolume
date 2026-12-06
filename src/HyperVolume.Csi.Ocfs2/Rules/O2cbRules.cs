@@ -89,9 +89,12 @@ public static class ClusterRecordRules
     public static SharedClusterRecord NextGeneration(SharedClusterRecord stored, SharedClusterRecord changed) =>
         changed with { Generation = stored.Generation + 1 };
 
-    /// <summary>The agent's rule for a record entry's names: ASCII letters, digits, '.', '_' and '-'.</summary>
+    /// <summary>
+    /// The agent's rule for a record entry's names: ASCII letters, digits, '.', '_' and '-', not starting with '.' (so
+    /// '.', '..' and any all-dots name are refused: the hostname becomes a configfs directory name).
+    /// </summary>
     public static bool IsRecordName(string value, int maxLength) =>
-        value.Length >= 1 && value.Length <= maxLength && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+        value.Length >= 1 && value.Length <= maxLength && value[0] != '.' && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 
     /// <summary>
     /// The driver's own check of this node's names before registering, as the agent checks them (hostname 1-64, node name
@@ -101,12 +104,12 @@ public static class ClusterRecordRules
     {
         if (!IsRecordName(me.Hostname, MaxHostnameLength))
         {
-            return $"the hostname '{me.Hostname}' can't go into the OCFS2 cluster record: it must be 1-{MaxHostnameLength} characters of [A-Za-z0-9._-]";
+            return $"the hostname '{me.Hostname}' can't go into the OCFS2 cluster record: it must be 1-{MaxHostnameLength} characters of [A-Za-z0-9._-], not starting with '.'";
         }
 
         if (!IsRecordName(me.NodeName, MaxNodeNameLength))
         {
-            return $"the Kubernetes node name '{me.NodeName}' can't go into the OCFS2 cluster record: it must be 1-{MaxNodeNameLength} characters of [A-Za-z0-9._-]";
+            return $"the Kubernetes node name '{me.NodeName}' can't go into the OCFS2 cluster record: it must be 1-{MaxNodeNameLength} characters of [A-Za-z0-9._-], not starting with '.'";
         }
 
         return null;
