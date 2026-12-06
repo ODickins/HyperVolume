@@ -107,6 +107,10 @@ public sealed class FakeVolume(string pool, string name, long sizeBytes)
 public sealed partial class FakeAgentModel(TimeProvider timeProvider)
 {
     public const string AgentVersion = "0.1.0-fake";
+
+    /// <summary>The reply to every shared-volume request (plan 07), as the real agent gives until they are implemented.</summary>
+    public const string SharedNotImplementedMessage = "shared volumes are not implemented yet";
+
     public const long MiB = 1024 * 1024;
     public static readonly TimeSpan LeaseTtl = TimeSpan.FromMinutes(5);
 
@@ -210,6 +214,10 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
                 CapacityRequest => Capacity(pool),
                 ListVolumesRequest => List(pool),
                 GetVolumeRequest get => Prelude(get.Name, get.ExpectedStorageId) ?? Get(vm, pool, get.Name),
+                CreateSharedVolumeRequest or AttachSharedVolumeRequest or FormatSharedVolumeRequest or DetachSharedVolumeRequest
+                    or ResizeSharedVolumeRequest or DeleteSharedVolumeRequest or GetSharedVolumeRequest or GetSharedVolumeSizeRequest
+                    or GetSharedNodeStatusRequest or GetSharedClusterRecordRequest or PutSharedClusterRecordRequest
+                    => Error(ErrorCode.InternalError, SharedNotImplementedMessage),
             };
             return (response, true);
         }

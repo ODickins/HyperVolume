@@ -696,6 +696,8 @@ public sealed class AgentConnectionPool : IAsyncDisposable
     {
         HandshakeResponse or VolumeResponse or VolumeAttachedResponse or VolumeDetachedResponse or VolumeDeletedResponse
             or CapacityResponse or VolumeListResponse or VolumeInfoResponse => true,
+            SharedVolumeResponse or SharedVolumeAttachedResponse or SharedVolumeFormatResponse or SharedVolumeInfoResponse
+            or SharedVolumeSizeResponse or SharedNodeStatusResponse or SharedClusterRecordResponse or SharedRefusedResponse => true,
         ErrorResponse error => error.Code is ErrorCode.InvalidArgument or ErrorCode.NotFound or ErrorCode.AlreadyExists
             or ErrorCode.VolumeInUse or ErrorCode.QuotaExceeded or ErrorCode.NoFreeSlot or ErrorCode.HyperVError
             or ErrorCode.ControllerUnresolved or ErrorCode.InsufficientSpace or ErrorCode.InvalidToken
@@ -721,6 +723,17 @@ public sealed class AgentConnectionPool : IAsyncDisposable
         CapacityRequest => CapacityRequest.TypeName,
         ListVolumesRequest => ListVolumesRequest.TypeName,
         GetVolumeRequest => GetVolumeRequest.TypeName,
+        CreateSharedVolumeRequest => CreateSharedVolumeRequest.TypeName,
+        AttachSharedVolumeRequest => AttachSharedVolumeRequest.TypeName,
+        FormatSharedVolumeRequest => FormatSharedVolumeRequest.TypeName,
+        DetachSharedVolumeRequest => DetachSharedVolumeRequest.TypeName,
+        ResizeSharedVolumeRequest => ResizeSharedVolumeRequest.TypeName,
+        DeleteSharedVolumeRequest => DeleteSharedVolumeRequest.TypeName,
+        GetSharedVolumeRequest => GetSharedVolumeRequest.TypeName,
+        GetSharedVolumeSizeRequest => GetSharedVolumeSizeRequest.TypeName,
+        GetSharedNodeStatusRequest => GetSharedNodeStatusRequest.TypeName,
+        GetSharedClusterRecordRequest => GetSharedClusterRecordRequest.TypeName,
+        PutSharedClusterRecordRequest => PutSharedClusterRecordRequest.TypeName,
     };
 
     private static AgentTransportFailure Unreachable(string reason) => new(AgentTransportFailureKind.Unreachable, $"Can't connect to the agent: {reason}.");

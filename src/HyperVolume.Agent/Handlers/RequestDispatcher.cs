@@ -1,6 +1,7 @@
 using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.Pools;
+using HyperVolume.Agent.Shared;
 using HyperVolume.Protocol;
 
 namespace HyperVolume.Agent.Handlers;
@@ -15,8 +16,11 @@ public sealed record DispatchResult(AgentResponse Response, bool Authorised);
 public sealed class RequestDispatcher(
     RequestAuthoriser authoriser,
     HandshakeHandler handshake, VolumeRequestHandler volumes, PoolRequestHandler pools, ProtocolErrorLog protocolErrors,
-    ILogger<RequestDispatcher> logger)
+    ILogger<RequestDispatcher> logger,
+    SharedVolumeRequestHandler? shared = null)
 {
+    private readonly SharedVolumeRequestHandler _shared = shared ?? new SharedVolumeRequestHandler();
+
     public Task<AgentResponse> DispatchAsync(ReadOnlySpan<byte> line, CallerContext caller, CancellationToken cancellationToken) =>
         ResponseOf(DispatchRequestAsync(line, caller, cancellationToken));
 
@@ -85,6 +89,17 @@ public sealed class RequestDispatcher(
                 CapacityRequest capacity => await pools.CapacityAsync(capacity, caller, cancellationToken).ConfigureAwait(false),
                 ListVolumesRequest list => await pools.ListVolumesAsync(list, caller, cancellationToken).ConfigureAwait(false),
                 GetVolumeRequest get => await pools.GetVolumeAsync(get, caller, cancellationToken).ConfigureAwait(false),
+                CreateSharedVolumeRequest create => await _shared.CreateAsync(create, caller, cancellationToken).ConfigureAwait(false),
+                AttachSharedVolumeRequest attach => await _shared.AttachAsync(attach, caller, cancellationToken).ConfigureAwait(false),
+                FormatSharedVolumeRequest format => await _shared.FormatAsync(format, caller, cancellationToken).ConfigureAwait(false),
+                DetachSharedVolumeRequest detach => await _shared.DetachAsync(detach, caller, cancellationToken).ConfigureAwait(false),
+                ResizeSharedVolumeRequest resize => await _shared.ResizeAsync(resize, caller, cancellationToken).ConfigureAwait(false),
+                DeleteSharedVolumeRequest delete => await _shared.DeleteAsync(delete, caller, cancellationToken).ConfigureAwait(false),
+                GetSharedVolumeRequest get => await _shared.GetAsync(get, caller, cancellationToken).ConfigureAwait(false),
+                GetSharedVolumeSizeRequest getSize => await _shared.GetSizeAsync(getSize, caller, cancellationToken).ConfigureAwait(false),
+                GetSharedNodeStatusRequest status => await _shared.GetNodeStatusAsync(status, caller, cancellationToken).ConfigureAwait(false),
+                GetSharedClusterRecordRequest getRecord => await _shared.GetClusterRecordAsync(getRecord, caller, cancellationToken).ConfigureAwait(false),
+                PutSharedClusterRecordRequest putRecord => await _shared.PutClusterRecordAsync(putRecord, caller, cancellationToken).ConfigureAwait(false),
             };
             return new DispatchResult(response, authorised);
         }

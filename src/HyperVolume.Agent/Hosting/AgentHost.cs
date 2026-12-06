@@ -10,6 +10,7 @@ using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Leases;
 using HyperVolume.Agent.Pools;
 using HyperVolume.Agent.Reconciliation;
+using HyperVolume.Agent.Shared;
 using HyperVolume.Agent.Volumes;
 using HyperVolume.Agent.Sockets;
 using HyperVolume.Agent.Storage;
@@ -240,6 +241,7 @@ public static class AgentHost
         services.AddSingleton<VolumeRequestHandler>();
         services.AddSingleton<CheckpointInspector>();
         services.AddSingleton<PoolRequestHandler>();
+        services.AddSingleton<SharedVolumeRequestHandler>();
         services.AddSingleton<ProtocolErrorLog>();
         services.AddSingleton<RequestDispatcher>();
         services.AddSingleton(ConnectionLimits.Default);

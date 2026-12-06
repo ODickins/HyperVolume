@@ -519,6 +519,17 @@ public sealed class FakeAgentServer : IAsyncDisposable
         CapacityRequest => CapacityRequest.TypeName,
         ListVolumesRequest => ListVolumesRequest.TypeName,
         GetVolumeRequest => GetVolumeRequest.TypeName,
+        CreateSharedVolumeRequest => CreateSharedVolumeRequest.TypeName,
+        AttachSharedVolumeRequest => AttachSharedVolumeRequest.TypeName,
+        FormatSharedVolumeRequest => FormatSharedVolumeRequest.TypeName,
+        DetachSharedVolumeRequest => DetachSharedVolumeRequest.TypeName,
+        ResizeSharedVolumeRequest => ResizeSharedVolumeRequest.TypeName,
+        DeleteSharedVolumeRequest => DeleteSharedVolumeRequest.TypeName,
+        GetSharedVolumeRequest => GetSharedVolumeRequest.TypeName,
+        GetSharedVolumeSizeRequest => GetSharedVolumeSizeRequest.TypeName,
+        GetSharedNodeStatusRequest => GetSharedNodeStatusRequest.TypeName,
+        GetSharedClusterRecordRequest => GetSharedClusterRecordRequest.TypeName,
+        PutSharedClusterRecordRequest => PutSharedClusterRecordRequest.TypeName,
     };
 
     /// <summary>The reply's <c>type</c>, plus the code or reason for errors (e.g. <c>error:notFound</c>).</summary>
