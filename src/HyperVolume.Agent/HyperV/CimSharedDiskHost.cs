@@ -123,8 +123,9 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
             var (result, error) = InvokeAndWait(session, service, "ValidatePersistentReservationSupport", parameters);
             using (result)
             {
-                // A job that ends in an error state means "not supported here"; a failed call (returned N) is an error
-                // (for example a folder argument Hyper-V doesn't accept: the caller then validates the .vhds itself).
+                // A job that ends in an error state means "not supported here"; a failed call (returned N) is an error.
+                // Hyper-V may refuse a folder argument either way: the caller validates the .vhds itself after any
+                // folder result that isn't "supported", and decides only from that.
                 return error switch
                 {
                     null => new SharedStorageSupported(),
@@ -145,11 +146,12 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
         return RunAsync<DiskAttachResult>($"Hyper-V WMI call attaching shared disk {path}", cancellationToken, session => Attach(session, vmId, path));
     }
 
-    public Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken)
+    public Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, IReadOnlyCollection<string> recordedMembers, CancellationToken cancellationToken)
     {
-        if (root.Path is not { } rootPath || SharedVolumeFiles.ParseDisk(rootPath, disk.Path) is null)
+        // Last line of defence (the guard refuses first): the .vhds, or a member volume.json records; never another .avhdx.
+        if (root.Path is not { } rootPath || !SharedVolumeFiles.IsRemovable(rootPath, disk.Path, recordedMembers))
         {
-            return Task.FromResult<DiskRemovalResult>(new HyperVError($"Refusing to remove {disk.Path} from VM {vmId}: not a shared volume's disk."));
+            return Task.FromResult<DiskRemovalResult>(new HyperVError($"Refusing to remove {disk.Path} from VM {vmId}: not a shared volume's disk.vhds or recorded member."));
         }
 
         return RunAsync<DiskRemovalResult>($"Hyper-V WMI call removing shared disk {disk.Path} from VM {vmId}", cancellationToken, session =>

@@ -70,15 +70,16 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
         return _guard.RunAsync($"attaching shared disk {path} to VM {vmId}", JobBudget, token => _inner.AttachSharedDiskAsync(vmId, path, token), e => e, r => r.Value as HyperVError, cancellationToken);
     }
 
-    public Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken)
+    public Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, IReadOnlyCollection<string> recordedMembers, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(disk);
-        if (_root.Path is not { } root || SharedVolumeFiles.ParseDisk(root, disk.Path) is null)
+        ArgumentNullException.ThrowIfNull(recordedMembers);
+        if (_root.Path is not { } root || !SharedVolumeFiles.IsRemovable(root, disk.Path, recordedMembers))
         {
-            return Task.FromResult<DiskRemovalResult>(new HyperVError($"Refusing to remove {disk.Path} from VM {vmId} as a shared disk: it isn't a shared volume's disk.vhds or VHD Set member under VhdRoot\\_shared\\."));
+            return Task.FromResult<DiskRemovalResult>(new HyperVError($"Refusing to remove {disk.Path} from VM {vmId} as a shared disk: it isn't a shared volume's disk.vhds, or a VHD Set member its volume.json records, under VhdRoot\\_shared\\."));
         }
 
-        return _guard.RunAsync($"removing shared disk {disk.Path} from VM {vmId}", JobBudget, token => _inner.RemoveSharedDiskAsync(vmId, disk, token), e => e, r => r.Value as HyperVError, cancellationToken);
+        return _guard.RunAsync($"removing shared disk {disk.Path} from VM {vmId}", JobBudget, token => _inner.RemoveSharedDiskAsync(vmId, disk, recordedMembers, token), e => e, r => r.Value as HyperVError, cancellationToken);
     }
 
     public Task<DiskResizeResult> ResizeVhdSetAsync(string path, long sizeBytes, CancellationToken cancellationToken) =>

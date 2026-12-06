@@ -17,18 +17,11 @@ public static class SharedPoolUsage
 {
     public static SharedUsageResult Measure(string root, string pool)
     {
-        IEnumerable<string> folders;
-        try
+        // Never through a reparse point: _shared or the pool folder being one, or unlistable, is "unknown" (fail closed).
+        if (SharedVolumeFiles.IsReparsePoint(SharedVolumeFiles.SharedRoot(root))
+            || SharedVolumeFiles.SafeSubfolders(SharedVolumeFiles.PoolFolder(root, pool)) is not { } folders)
         {
-            folders = [.. Directory.EnumerateDirectories(SharedVolumeFiles.PoolFolder(root, pool))];
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return new SharedUsageNow(0, 0);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new SharedUsageUnknown($"the shared volumes of pool {pool} can't be listed: {ex.Message}");
+            return new SharedUsageUnknown($"the shared volumes of pool {pool} can't be listed (or a folder is a reparse point)");
         }
 
         long bytes = 0;

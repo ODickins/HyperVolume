@@ -124,8 +124,78 @@ public sealed class SharedVolumeServiceTests : IDisposable
 
         Assert.Equal(SharedRefusalReason.SharedVolumesUnavailable, RefusedOf(await _f.Create("pvc-a")).Reason);
         Assert.False(File.Exists(_f.DiskPath("pvc-a")));
-        Assert.Empty(Directory.EnumerateFiles(_f.Folder("pvc-a"), "disk_*"));
         Assert.Null(_f.Record("pvc-a"));
+
+        // Every file this create made is gone, and the (then empty) folder it made too: nothing blocks 'pool remove'.
+        Assert.False(Directory.Exists(_f.Folder("pvc-a")));
+        Assert.Null(SharedVolumeFiles.PoolInUse(_f.Root, Pool));
+    }
+
+    [Fact]
+    public async Task Create_FolderJobErrorFallsBackToTheVhds_AndOnlyTheVhdsResultDecides()
+    {
+        await _f.InventoryAsync();
+
+        // Hyper-V refusing a folder argument as a failed job looks like "unsupported": the .vhds is asked, and decides.
+        _f.SharedDisks.Validate = path => path.EndsWith(SharedVolumeFiles.DiskFileName, StringComparison.Ordinal)
+            ? new SharedStorageSupported()
+            : new SharedStorageUnsupported("job error 32768 (test)");
+        Assert.True(Assert.IsType<SharedVolumeResponse>((await _f.Create("pvc-a")).Value).Created);
+        Assert.Equal(["validate pvc-a", "validate disk.vhds"], _f.SharedDisks.Calls.Where(c => c.StartsWith("validate", StringComparison.Ordinal)));
+
+        // The .vhds unsupported: rolled back, whatever the folder said.
+        _f.SharedDisks.Validate = path => path.EndsWith(SharedVolumeFiles.DiskFileName, StringComparison.Ordinal)
+            ? new SharedStorageUnsupported("no persistent reservations (test)")
+            : new SharedStorageSupported();
+        _f.SharedDisks.Calls.Clear();
+        Assert.True(Assert.IsType<SharedVolumeResponse>((await _f.Create("pvc-b")).Value).Created); // the folder said supported
+        _f.SharedDisks.Validate = _ => new SharedStorageUnsupported("no (test)");
+        Assert.Equal(SharedRefusalReason.SharedVolumesUnavailable, RefusedOf(await _f.Create("pvc-c")).Reason);
+        Assert.False(Directory.Exists(_f.Folder("pvc-c")));
+    }
+
+    [Fact]
+    public async Task Create_ARefusedCreate_LeavesNoFolderBehind_AndTheLimitsComeFirst()
+    {
+        var small = _f.AddVm("small-1");
+        await _f.InventoryAsync();
+        Assert.Equal(ErrorCode.QuotaExceeded, CodeOf(await _f.Create("pvc-big", 4 * GiB, small)));
+        Assert.False(Directory.Exists(SharedVolumeFiles.SharedRoot(_f.Root)));
+
+        _f.SharedDisks.CreateError = "VHD Set create failed (test)";
+        Assert.Equal(ErrorCode.HyperVError, CodeOf(await _f.Create("pvc-a")));
+        Assert.True(File.Exists(SharedVolumeFiles.RecordPath(_f.Root, _f.Key("pvc-a")))); // 'creating' is kept for the retry
+    }
+
+    [Fact]
+    public async Task Create_ARetriedCreateOfAnExistingVolume_AnswersWhileTheOptInIsOff()
+    {
+        await _f.InventoryAsync();
+        await _f.Create("pvc-a");
+        _f.SharedOptions.Set(new Configuration.SharedVolumesOptions { Enabled = false });
+
+        Assert.False(Assert.IsType<SharedVolumeResponse>((await _f.Create("pvc-a")).Value).Created);
+        Assert.Equal(ErrorCode.AlreadyExists, CodeOf(await _f.Create("pvc-a", 2 * GiB)));
+        Assert.Equal(SharedRefusalReason.SharedVolumesUnavailable, RefusedOf(await _f.Create("pvc-b")).Reason);
+    }
+
+    [Fact]
+    public async Task Create_AStatThatCantTell_IsNotReady_AndTouchesNothing()
+    {
+        await _f.InventoryAsync();
+        var failing = new SharedVolumeService(_f.RootState, _f.Inventory, _f.PoolFolders, new PlainPoolFolderCreator(), _f.Listing, _f.SharedDisks, _f.Holders, _f.SharedLocks,
+            new Volumes.PoolLocks(), new Pools.PoolQuotaLock(new ListLogger<Pools.PoolQuotaLock>()),
+            new Pools.LivePoolSettings(TestPools.Catalog(_f.Pools, _f.ReconcilerOptions), _f.ClusterConfig, new ListLogger<Pools.LivePoolSettings>()), _f.VmLocks,
+            new Pools.PoolCapacity(_f.DiskSpace, Opt.Of(new Configuration.CapacityOptions()), new Reconciliation.VirtualDiskSizeCache(_f.HyperV)), Opt.Of(new Configuration.CapacityOptions()),
+            _f.SharedOptions, _f.ClusterConfig, _f.ClusterSettings, _f.Time, new ListLogger<SharedVolumeService>())
+        {
+            StatFile = _ => new VolumeFileStatFailed("The semaphore timeout period has expired. (test)", 121),
+        };
+
+        Assert.Equal(ErrorCode.NotReady, CodeOf(await _f.Check(failing.CreateAsync(new CreateSharedVolumeRequest { Name = "pvc-a", SizeBytes = GiB, Slots = 8 }, _f.As(), default))));
+        Assert.Equal(ErrorCode.NotReady, CodeOf(await _f.Check(failing.PutClusterRecordAsync(new PutSharedClusterRecordRequest { Record = Record(), ExpectedGeneration = 0 }, _f.As(), default))));
+        Assert.Empty(_f.SharedDisks.Calls);
+        Assert.False(Directory.Exists(SharedVolumeFiles.SharedRoot(_f.Root)));
     }
 
     [Fact]

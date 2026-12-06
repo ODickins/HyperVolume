@@ -116,6 +116,60 @@ public static class SharedVolumeFiles
     }
 
     /// <summary>
+    /// A path a shared removal may act on: the volume's <c>disk.vhds</c>, or a member <c>disk_&lt;GUID&gt;.avhdx</c> whose file
+    /// name <paramref name="recordedMembers"/> (its <c>volume.json</c>) records. Never any other <c>.avhdx</c>.
+    /// </summary>
+    public static bool IsRemovable(string root, string? path, IReadOnlyCollection<string> recordedMembers) =>
+        ParseDisk(root, path) switch
+        {
+            { IsMember: false } => true,
+            { IsMember: true } => recordedMembers.Contains(Path.GetFileName(VolumeFiles.NormalisePath(path)!), StringComparer.OrdinalIgnoreCase),
+            _ => false,
+        };
+
+    /// <summary>True when <paramref name="path"/> is a reparse point (junction, symlink), or can't be checked: walks never follow one.</summary>
+    public static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The subfolders of <paramref name="folder"/> that aren't reparse points, or null when <paramref name="folder"/> itself
+    /// is one or can't be listed. A missing folder has none.
+    /// </summary>
+    public static IReadOnlyList<string>? SafeSubfolders(string folder)
+    {
+        try
+        {
+            if (IsReparsePoint(folder))
+            {
+                return null;
+            }
+
+            return [.. Directory.EnumerateDirectories(folder).Where(d => !IsReparsePoint(d)).Order(StringComparer.Ordinal)];
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The files a volume folder may hold: <c>disk.vhds</c>, the recorded members, <c>volume.json</c>, <c>volume.lock</c>,
     /// holder leases, the agent's own write temps (<c>volume.json.*.tmp</c>, <c>cluster.json.*.tmp</c>) and, in
     /// <c>_o2hb</c>, the cluster record. Anything else is unexpected (the shared delete refuses).

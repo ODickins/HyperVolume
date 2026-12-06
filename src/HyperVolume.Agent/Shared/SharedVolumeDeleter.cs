@@ -1,3 +1,5 @@
+using HyperVolume.Agent.Volumes;
+
 namespace HyperVolume.Agent.Shared;
 
 /// <summary>The volume is gone (or its folder already was: <see cref="Existed"/> false).</summary>
@@ -38,13 +40,17 @@ public sealed record SharedAttachmentCheck(string? AttachedTo, string? ListingPr
 /// </summary>
 public static class SharedVolumeDeleter
 {
+    private const int FolderDeleteAttempts = 4;
+
     public static async Task<SharedDeleteOutcome> DeleteAsync(
         string root,
         SharedVolumeKey key,
         Func<CancellationToken, Task<SharedAttachmentCheck>> attachedHere,
         CancellationToken cancellationToken,
-        TimeSpan? lockTimeout = null)
+        TimeSpan? lockTimeout = null,
+        Func<string, VolumeFileStat>? stat = null)
     {
+        var statFile = stat ?? VolumeFiles.Stat;
         var folder = SharedVolumeFiles.VolumeFolder(root, key);
         IDisposable volumeLock;
         switch ((await SharedFileStore.LockAsync(folder, cancellationToken, lockTimeout).ConfigureAwait(false)).Value)
@@ -64,9 +70,12 @@ public static class SharedVolumeDeleter
         try
         {
             List<string> files;
+            HashSet<string> subfolders;
             try
             {
-                files = [.. Directory.EnumerateFileSystemEntries(folder).Select(Path.GetFileName).OfType<string>()];
+                var entries = new DirectoryInfo(folder).EnumerateFileSystemInfos().ToList();
+                files = [.. entries.Select(e => e.Name)];
+                subfolders = [.. entries.Where(e => e is DirectoryInfo || e.Attributes.HasFlag(FileAttributes.ReparsePoint)).Select(e => e.Name)];
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -91,13 +100,16 @@ public static class SharedVolumeDeleter
             }
 
             IReadOnlyList<string> members;
+            bool recordPresent;
             switch (SharedFileStore.ReadRecord(Path.Combine(folder, SharedVolumeFiles.RecordFileName), key).Value)
             {
                 case SharedRecordFound found:
                     members = found.Record.Members;
+                    recordPresent = true;
                     break;
                 case SharedRecordAbsent:
                     members = [];
+                    recordPresent = false;
                     break;
                 case SharedRecordUnreadable unreadable:
                     return new SharedDeleteNotReady(unreadable.Reason);
@@ -105,8 +117,12 @@ public static class SharedVolumeDeleter
                     return new SharedDeleteNotReady("unexpected record state");
             }
 
-            var unexpected = files.Where(f => !SharedVolumeFiles.IsKnownFile(f, [.. members], key.IsHeartbeat)
-                    || Directory.Exists(Path.Combine(folder, f)))
+            // Without a record nothing proves a disk.vhds or a member is this volume's: both are unexpected then (a
+            // half-deleted folder has neither: the .vhds goes first, the record last).
+            var unexpected = files
+                .Where(f => !SharedVolumeFiles.IsKnownFile(f, [.. members], key.IsHeartbeat)
+                    || subfolders.Contains(f)
+                    || (!recordPresent && (string.Equals(f, SharedVolumeFiles.DiskFileName, StringComparison.OrdinalIgnoreCase) || SharedVolumeFiles.IsMemberFileName(f))))
                 .Order(StringComparer.Ordinal).ToList();
             if (unexpected.Count > 0)
             {
@@ -114,62 +130,72 @@ public static class SharedVolumeDeleter
             }
 
             var removed = new List<string>();
-            var disk = Path.Combine(folder, SharedVolumeFiles.DiskFileName);
-            try
+            switch (statFile(Path.Combine(folder, SharedVolumeFiles.DiskFileName)).Value)
             {
-                if (File.Exists(disk))
-                {
-                    File.Delete(disk);
-                    removed.Add(SharedVolumeFiles.DiskFileName);
-                }
-            }
-            catch (IOException ex) when ((ex.HResult & 0xFFFF) is 32 or 33)
-            {
-                return new SharedDeleteInUse(ex.Message);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return new SharedDeleteInUse(ex.Message);
+                case VolumeFileStatFailed failed:
+                    return new SharedDeleteNotReady($"whether disk.vhds exists can't be told: {failed.Reason}");
+                case VolumeFileFound:
+                    try
+                    {
+                        File.Delete(Path.Combine(folder, SharedVolumeFiles.DiskFileName));
+                        removed.Add(SharedVolumeFiles.DiskFileName);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // A sharing violation (open somewhere) or anything else: stopped before anything was deleted.
+                        return new SharedDeleteInUse(ex.Message);
+                    }
+
+                    break;
             }
 
-            try
+            var rest = members
+                .Concat(files.Where(f => SharedVolumeFiles.IsTempOf(f, SharedVolumeFiles.RecordFileName) || SharedVolumeFiles.IsTempOf(f, SharedVolumeFiles.ClusterRecordFileName)))
+                .Concat(key.IsHeartbeat ? [SharedVolumeFiles.RecordFileName, SharedVolumeFiles.ClusterRecordFileName] : new[] { SharedVolumeFiles.RecordFileName });
+            foreach (var name in rest)
             {
-                foreach (var name in members.Concat(files.Where(f => SharedVolumeFiles.IsTempOf(f, SharedVolumeFiles.RecordFileName) || SharedVolumeFiles.IsTempOf(f, SharedVolumeFiles.ClusterRecordFileName))))
+                var path = Path.Combine(folder, name);
+                try
                 {
-                    var path = Path.Combine(folder, name);
-                    if (File.Exists(path))
+                    switch (statFile(path).Value)
                     {
-                        File.Delete(path);
-                        removed.Add(name);
+                        case VolumeFileStatFailed failed:
+                            return new SharedDeleteFailed($"whether {name} exists can't be told ({failed.Reason}; deleted so far: {string.Join(", ", removed)}); retry to finish");
+                        case VolumeFileFound:
+                            File.Delete(path);
+                            removed.Add(name);
+                            break;
                     }
                 }
-
-                foreach (var name in key.IsHeartbeat ? [SharedVolumeFiles.RecordFileName, SharedVolumeFiles.ClusterRecordFileName] : new[] { SharedVolumeFiles.RecordFileName })
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    var path = Path.Combine(folder, name);
-                    if (File.Exists(path))
-                    {
-                        File.Delete(path);
-                        removed.Add(name);
-                    }
+                    return new SharedDeleteFailed($"{ex.Message} (deleted so far: {string.Join(", ", removed)}); retry to finish");
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return new SharedDeleteFailed($"{ex.Message} (deleted so far: {string.Join(", ", removed)}); retry to finish");
-            }
 
-            // The lock file goes with its handle (DeleteOnClose), then the folder.
+            // The lock file goes with its handle (DeleteOnClose), then the folder (retried briefly: the lock file's
+            // delete can still be pending on a CSV node for a moment).
             volumeLock.Dispose();
             lockOpen = false;
-            try
+            for (var attempt = 1; attempt <= FolderDeleteAttempts; attempt++)
             {
-                Directory.Delete(folder, recursive: false);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Something appeared meanwhile (another host took the lock again, a new holder): the volume's files are gone.
-                return new SharedDeleted(Existed: true, removed);
+                try
+                {
+                    Directory.Delete(folder, recursive: false);
+                    break;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    break;
+                }
+                catch (Exception ex) when (attempt < FolderDeleteAttempts && ex is IOException or UnauthorizedAccessException)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt), cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Something appeared meanwhile (another host took the lock again, a new holder): the volume's files are gone.
+                }
             }
 
             return new SharedDeleted(Existed: true, removed);

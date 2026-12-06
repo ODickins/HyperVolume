@@ -57,16 +57,21 @@ public sealed class GuardedSharedDiskHostTests : IDisposable
     }
 
     [Fact]
-    public async Task RemoveSharedDisk_OnlyTheVhdsOrItsMember_UnderShared_NeverAnyOtherAvhdx()
+    public async Task RemoveSharedDisk_OnlyTheVhdsOrItsRecordedMember_UnderShared_NeverAnyOtherAvhdx()
     {
+        const string member = "disk_6F1C9B9E-34B5-4B8E-9E0F-0C7E3A1B2C3D.avhdx";
         var guard = Guard();
-        Assert.IsType<HyperVError>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Path.Combine(_root.Path, "_default", "pvc-a.vhdx")), default)).Value);
-        Assert.IsType<HyperVError>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Path.Combine(_root.Path, "_default", "pvc-a_6F1C9B9E-34B5-4B8E-9E0F-0C7E3A1B2C3D.avhdx")), default)).Value);
-        Assert.IsType<HyperVError>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Shared("_default", "pvc-a", "snapshot.avhdx")), default)).Value);
+        Assert.IsType<HyperVError>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Path.Combine(_root.Path, "_default", "pvc-a.vhdx")), [member], default)).Value);
+        Assert.IsType<HyperVError>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Path.Combine(_root.Path, "_default", "pvc-a_6F1C9B9E-34B5-4B8E-9E0F-0C7E3A1B2C3D.avhdx")), [member], default)).Value);
+        Assert.IsType<HyperVError>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Shared("_default", "pvc-a", "snapshot.avhdx")), [member], default)).Value);
+
+        // A member-shaped file volume.json doesn't record: refused (a checkpoint or backup product may have added it).
+        Assert.IsType<HyperVError>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Shared("_default", "pvc-a", member)), [], default)).Value);
+        Assert.IsType<HyperVError>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Shared("_default", "pvc-a", member)), ["disk_11111111-1111-1111-1111-111111111111.avhdx"], default)).Value);
         Assert.Empty(_inner.Calls);
 
-        Assert.IsType<DiskRemoved>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Shared("_default", "pvc-a", "disk.vhds")), default)).Value);
-        Assert.IsType<DiskRemoved>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Shared("_default", "pvc-a", "disk_6F1C9B9E-34B5-4B8E-9E0F-0C7E3A1B2C3D.avhdx")), default)).Value);
+        Assert.IsType<DiskRemoved>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Shared("_default", "pvc-a", "disk.vhds")), [], default)).Value);
+        Assert.IsType<DiskRemoved>((await guard.RemoveSharedDiskAsync(Guid.NewGuid(), Disk(Shared("_default", "pvc-a", member)), [member.ToLowerInvariant()], default)).Value);
     }
 
     [Fact]
@@ -144,7 +149,7 @@ public sealed class GuardedSharedDiskHostTests : IDisposable
 
         public Task<DiskAttachResult> AttachSharedDiskAsync(Guid vmId, string path, CancellationToken cancellationToken) => Answer("attach", (DiskAttachResult)FakeHyperVHost.Disk(path));
 
-        public Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken) => Answer("remove", (DiskRemovalResult)new DiskRemoved());
+        public Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, IReadOnlyCollection<string> recordedMembers, CancellationToken cancellationToken) => Answer("remove", (DiskRemovalResult)new DiskRemoved());
 
         public Task<DiskResizeResult> ResizeVhdSetAsync(string path, long sizeBytes, CancellationToken cancellationToken) => Answer("resize", (DiskResizeResult)new VirtualDiskResized(path, sizeBytes));
 

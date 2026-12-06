@@ -261,54 +261,69 @@ public sealed class SharedVolumeReconciler(
             return false;
         }
 
-        using var volumeLock = await locks.TryAcquireAsync(key, VolumeLockWait, cancellationToken).ConfigureAwait(false);
-        if (volumeLock is null || locks.ChangedSince(key, stamp))
+        bool kept;
+        using (var volumeLock = await locks.TryAcquireAsync(key, VolumeLockWait, cancellationToken).ConfigureAwait(false))
         {
-            // A request holds or just changed it: only renew what this host already holds for the VM (as rule S1).
-            return await RenewOwnAsync(key, vm, cancellationToken).ConfigureAwait(false);
-        }
-
-        switch (vm.State)
-        {
-            case VmState.Running or VmState.Paused:
-                var kept = await EnsureLeaseAsync(key, vm, cancellationToken).ConfigureAwait(false);
-                if (vm.State == VmState.Paused && _errors.ShouldLog($"paused:{errorKey}"))
-                {
-                    logger.LogError("VM {VmName} holds OCFS2 volume {Volume} and is Paused: resuming it after other nodes recovered its journal can corrupt the filesystem; turn it off instead", vm.Name, key);
-                }
-
-                if (vm.State == VmState.Running)
-                {
-                    await CheckHolderSettingsAsync(root, vm, key, errorKey, cancellationToken).ConfigureAwait(false);
-                }
-
-                return kept;
-
-            case VmState.Saved:
-                var pinned = (await holders.PinAsync(key, vm.Id, vm.Name, PinReasons.VmSaved, cancellationToken).ConfigureAwait(false)).Value is LeaseAcquired;
-                if (_errors.ShouldLog($"saved:{errorKey}"))
-                {
-                    logger.LogError("VM {VmName} holds OCFS2 volume {Volume} and is Saved: resuming it after other nodes recovered its journal can corrupt the filesystem; turn it off instead (its holder lease is pinned)", vm.Name, key);
-                }
-
-                return pinned;
-
-            case VmState.Off:
-                await HandleOffAsync(root, vm, disk, parsed, cancellationToken).ConfigureAwait(false);
-                return false;
-
-            default:
-                // Transitioning/Unknown: hold, never acquire or release.
+            if (volumeLock is null || locks.ChangedSince(key, stamp))
+            {
+                // A request holds or just changed it: only renew what this host already holds for the VM (as rule S1).
                 return await RenewOwnAsync(key, vm, cancellationToken).ConfigureAwait(false);
+            }
+
+            switch (vm.State)
+            {
+                case VmState.Running or VmState.Paused:
+                    kept = await EnsureLeaseAsync(root, key, vm, pin: false, cancellationToken).ConfigureAwait(false);
+                    if (vm.State == VmState.Paused && _errors.ShouldLog($"paused:{errorKey}"))
+                    {
+                        logger.LogError("VM {VmName} holds OCFS2 volume {Volume} and is Paused: resuming it after other nodes recovered its journal can corrupt the filesystem; turn it off instead", vm.Name, key);
+                    }
+
+                    break;
+
+                case VmState.Saved:
+                    kept = await EnsureLeaseAsync(root, key, vm, pin: true, cancellationToken).ConfigureAwait(false);
+                    if (_errors.ShouldLog($"saved:{errorKey}"))
+                    {
+                        logger.LogError("VM {VmName} holds OCFS2 volume {Volume} and is Saved: resuming it after other nodes recovered its journal can corrupt the filesystem; turn it off instead (its holder lease is pinned)", vm.Name, key);
+                    }
+
+                    return kept;
+
+                case VmState.Off:
+                    await HandleOffAsync(root, vm, disk, parsed, cancellationToken).ConfigureAwait(false);
+                    return false;
+
+                default:
+                    // Transitioning/Unknown: hold, never acquire or release.
+                    return await RenewOwnAsync(key, vm, cancellationToken).ConfigureAwait(false);
+            }
         }
+
+        // The settings checks only log, and some lookups are slow (root\MSCluster): never under the volume's lock, which
+        // requests wait for while holding the pool locks and _quota.lock.
+        if (vm.State == VmState.Running)
+        {
+            await CheckHolderSettingsAsync(root, vm, key, errorKey, cancellationToken).ConfigureAwait(false);
+        }
+
+        return kept;
     }
 
-    /// <summary>Running/Paused: acquire if missing, renew when due, at once if another host wrote it or it is pinned.</summary>
-    private async Task<bool> EnsureLeaseAsync(SharedVolumeKey key, VirtualMachine vm, CancellationToken cancellationToken)
+    /// <summary>How long a cycle waits for a volume's <c>volume.lock</c> before leaving a lease to create for the next cycle.</summary>
+    internal TimeSpan FileLockWait { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Running/Paused: acquire if missing, renew when due, at once if another host wrote it or it is pinned. Saved
+    /// (<paramref name="pin"/>): written pinned. Creating or taking over a holder lease happens under <c>volume.lock</c>,
+    /// like an attach's, so a delete on another host (which refuses while any holder lease file exists, under that lock)
+    /// can never run between its check and the new lease ("attached ⇒ a holder lease exists"); busy → left for the next cycle.
+    /// </summary>
+    private async Task<bool> EnsureLeaseAsync(string root, SharedVolumeKey key, VirtualMachine vm, bool pin, CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
         var current = (await holders.ReadAsync(key, vm.Id, cancellationToken).ConfigureAwait(false)).Value;
-        if (current is LeaseFound { Lease: var lease } && !lease.IsPinned && !lease.IsExpired(now)
+        if (!pin && current is LeaseFound { Lease: var lease } && !lease.IsPinned && !lease.IsExpired(now)
             && string.Equals(lease.HostName, _hostName, StringComparison.OrdinalIgnoreCase) && lease.RenewedUtc + RenewInterval > now)
         {
             return true;
@@ -319,28 +334,51 @@ public sealed class SharedVolumeReconciler(
             return _held.Any(h => h.Key == key && h.VmId == vm.Id);
         }
 
-        switch ((await holders.TryAcquireAsync(key, vm.Id, vm.Name, cancellationToken).ConfigureAwait(false)).Value)
+        IDisposable? fileLock = null;
+        if (current is NoLease or LeaseCorrupt)
         {
-            case LeaseAcquired acquired:
-                if (acquired.Kind == AcquireKind.AlreadyOwned)
-                {
-                    logger.LogDebug("Renewed the holder lease of VM {VmName} on shared volume {Volume}", vm.Name, key);
-                }
-                else
-                {
-                    logger.LogInformation("Took the holder lease of VM {VmName} ({VmId}) on shared volume {Volume} ({Kind})", vm.Name, vm.Id, key, acquired.Kind);
-                }
+            switch ((await SharedFileStore.LockAsync(SharedVolumeFiles.VolumeFolder(root, key), cancellationToken, FileLockWait).ConfigureAwait(false)).Value)
+            {
+                case SharedLockHeld held:
+                    fileLock = held.Handle;
+                    break;
+                case SharedLockBusy busy:
+                    logger.LogDebug("volume.lock of shared volume {Volume} is busy ({Reason}); the holder lease of VM {VmName} is taken next cycle", key, busy.Reason, vm.Name);
+                    return false;
+                default:
+                    logger.LogDebug("Shared volume {Volume}'s folder is gone; no holder lease taken for VM {VmName}", key, vm.Name);
+                    return false;
+            }
+        }
 
-                return true;
-            case LeaseCorrupt corrupt:
-                if (_errors.ShouldLog($"corrupt:{vm.Id}/{key}"))
-                {
-                    logger.LogWarning("The holder lease of VM {VmName} on shared volume {Volume} is unreadable ({Reason}); taken over after {HeldUntil:o}", vm.Name, key, corrupt.Reason, corrupt.HeldUntilUtc);
-                }
+        using (fileLock)
+        {
+            var result = pin
+                ? (await holders.PinAsync(key, vm.Id, vm.Name, PinReasons.VmSaved, cancellationToken).ConfigureAwait(false)).Value
+                : (await holders.TryAcquireAsync(key, vm.Id, vm.Name, cancellationToken).ConfigureAwait(false)).Value;
+            switch (result)
+            {
+                case LeaseAcquired acquired:
+                    if (acquired.Kind == AcquireKind.AlreadyOwned)
+                    {
+                        logger.LogDebug("Renewed the holder lease of VM {VmName} on shared volume {Volume}", vm.Name, key);
+                    }
+                    else
+                    {
+                        logger.LogInformation("Took the holder lease of VM {VmName} ({VmId}) on shared volume {Volume} ({Kind}{Pinned})", vm.Name, vm.Id, key, acquired.Kind, pin ? ", pinned" : "");
+                    }
 
-                return false;
-            default:
-                return _held.Any(h => h.Key == key && h.VmId == vm.Id);
+                    return true;
+                case LeaseCorrupt corrupt:
+                    if (_errors.ShouldLog($"corrupt:{vm.Id}/{key}"))
+                    {
+                        logger.LogWarning("The holder lease of VM {VmName} on shared volume {Volume} is unreadable ({Reason}); taken over after {HeldUntil:o}", vm.Name, key, corrupt.Reason, corrupt.HeldUntilUtc);
+                    }
+
+                    return false;
+                default:
+                    return _held.Any(h => h.Key == key && h.VmId == vm.Id);
+            }
         }
     }
 
@@ -356,10 +394,12 @@ public sealed class SharedVolumeReconciler(
     private async Task HandleOffAsync(string root, VirtualMachine vm, AttachedVirtualDisk disk, SharedDiskPath parsed, CancellationToken cancellationToken)
     {
         var key = parsed.Key;
+        IReadOnlyList<string> members = [];
         if (parsed.IsMember)
         {
             var record = SharedFileStore.ReadRecord(SharedVolumeFiles.RecordPath(root, key), key).Value as SharedRecordFound;
-            if (record is null || !record.Record.Members.Contains(Path.GetFileName(disk.Path), StringComparer.OrdinalIgnoreCase))
+            members = record?.Record.Members ?? [];
+            if (!SharedVolumeFiles.IsRemovable(root, disk.Path, members))
             {
                 if (_errors.ShouldLog($"member:{vm.Id}/{key}"))
                 {
@@ -370,7 +410,7 @@ public sealed class SharedVolumeReconciler(
             }
         }
 
-        if ((await disks.RemoveSharedDiskAsync(vm.Id, disk, cancellationToken).ConfigureAwait(false)).Value is HyperVError error)
+        if ((await disks.RemoveSharedDiskAsync(vm.Id, disk, members, cancellationToken).ConfigureAwait(false)).Value is HyperVError error)
         {
             logger.LogError("Could not detach shared volume {Volume} from VM {VmName} ({VmId}), which is off: {Error}", key, vm.Name, vm.Id, error.Message);
             return;
@@ -524,34 +564,15 @@ public sealed class SharedVolumeReconciler(
     /// <summary>Every shared volume folder (valid pool folder and name, or <c>_o2hb</c>); unreadable folders are skipped.</summary>
     private static IEnumerable<SharedVolumeKey> VolumeKeys(string root)
     {
-        IEnumerable<string> poolFolders;
-        try
-        {
-            poolFolders = [.. Directory.EnumerateDirectories(SharedVolumeFiles.SharedRoot(root))];
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            yield break;
-        }
-
-        foreach (var poolFolder in poolFolders)
+        // Never through a reparse point, at any level (_shared itself, pool folders, volume folders).
+        foreach (var poolFolder in SharedVolumeFiles.SafeSubfolders(SharedVolumeFiles.SharedRoot(root)) ?? [])
         {
             if (VolumeFiles.PoolFolderOrNull(Path.GetFileName(poolFolder)) is not { } pool)
             {
                 continue;
             }
 
-            IEnumerable<string> volumes;
-            try
-            {
-                volumes = [.. Directory.EnumerateDirectories(poolFolder)];
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                continue;
-            }
-
-            foreach (var volume in volumes)
+            foreach (var volume in SharedVolumeFiles.SafeSubfolders(poolFolder) ?? [])
             {
                 var name = Path.GetFileName(volume);
                 if (name == SharedVolumeFiles.HeartbeatName || SharedVolumeFiles.ValidateName(name) is null)

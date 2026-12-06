@@ -51,8 +51,11 @@ public interface ISharedDiskHost
     /// </summary>
     Task<DiskAttachResult> AttachSharedDiskAsync(Guid vmId, string path, CancellationToken cancellationToken);
 
-    /// <summary>Removes a shared disk (and its drive) from the VM. Never deletes a file.</summary>
-    Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, CancellationToken cancellationToken);
+    /// <summary>
+    /// Removes a shared disk (and its drive) from the VM. Never deletes a file. A VHD Set member path is removed only when
+    /// its file name is in <paramref name="recordedMembers"/> (the volume's <c>volume.json</c>); any other <c>.avhdx</c> is refused.
+    /// </summary>
+    Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, IReadOnlyCollection<string> recordedMembers, CancellationToken cancellationToken);
 
     /// <summary><c>ResizeVirtualHardDisk</c> on the <c>.vhds</c> (online; <b>verify on a host</b>).</summary>
     Task<DiskResizeResult> ResizeVhdSetAsync(string path, long sizeBytes, CancellationToken cancellationToken);
