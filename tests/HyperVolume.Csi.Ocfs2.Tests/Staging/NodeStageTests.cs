@@ -30,7 +30,7 @@ public sealed class NodeStageTests : IDisposable
         return volume;
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Formatted_Mounts_WithThePinnedOptions_AndNeverFormats()
     {
         Volume(formatted: true, uuid: "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c");
@@ -46,7 +46,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Empty(_node.Agent.Formats);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Blank_UnderOurClaim_Renews_Formats_Done_ThenMounts()
     {
         var volume = Volume();
@@ -66,7 +66,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.True(_node.Inspector.Flushes >= 1);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task AnotherNodesClaim_IsAborted_AndNeverMountsOrFormats()
     {
         var volume = Volume();
@@ -79,7 +79,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Empty(_node.Agent.Formats);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task AnExpiredClaim_IsTakenOver_WithTheNextGeneration()
     {
         var volume = Volume();
@@ -91,7 +91,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.All(_node.Agent.Formats, f => Assert.Equal(5, f.Generation));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task OwnCurrentClaimUuid_OnDisk_IsWipedAndFormattedAgain()
     {
         var volume = Volume();
@@ -106,7 +106,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Equal(SharedFormatAction.Done, _node.Agent.Formats.Last().Action);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task PreviousClaimUuid_AfterItExpired_IsWipedAndFormattedAgain()
     {
         var volume = Volume();
@@ -120,7 +120,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Equal(2, _node.Agent.Formats.Last().Generation);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task PreviousClaimUuid_AfterAPlainAbandon_IsNotOurs_AndIsNeverWiped()
     {
         var volume = Volume();
@@ -134,7 +134,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("wipefs", StringComparison.Ordinal) || c.StartsWith("mkfs", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task RecordedUuid_OfOurCurrentClaim_IsReused_AndItsSignatureWiped()
     {
         var volume = Volume();
@@ -148,7 +148,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Equal(recorded, volume.FsUuid);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ForeignOcfs2Signature_AbandonsTheClaim_DetachesAndRefuses()
     {
         var volume = Volume();
@@ -166,7 +166,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.True(_node.Events.Has(Ocfs2EventReasons.Format));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task UnknownData_IsNeverFormattedOver()
     {
         Volume();
@@ -178,7 +178,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("mkfs", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task MkfsFailure_FlushesThenAbandonsAfterFailedMkfs()
     {
         var volume = Volume();
@@ -194,7 +194,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("mount", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task MkfsFailure_WithAFailedFlush_DoesNotAbandon_TheClaimExpires()
     {
         var volume = Volume();
@@ -208,7 +208,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.False(volume.Claim!.Abandoned);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ShuttingDown_StartsNoMkfs_AndIsAborted()
     {
         Volume();
@@ -220,7 +220,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.DoesNotContain(_node.Agent.Formats, f => f.Action is SharedFormatAction.Done or SharedFormatAction.Abandon);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task SlotExhaustion_RaisesAnEvent_Detaches_AndIsFailedPrecondition()
     {
         var volume = Volume(formatted: true);
@@ -237,7 +237,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Empty(volume.AttachedTo);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task OtherMountFailure_IsInternalAfterTheDetach()
     {
         Volume(formatted: true);
@@ -249,14 +249,14 @@ public sealed class NodeStageTests : IDisposable
         Assert.Equal(StatusCode.Internal, (await _node.StageAsync("pvc-1")).Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NotFound_IsFinal()
     {
         var status = await _node.StageAsync("pvc-missing");
         Assert.Equal(StatusCode.NotFound, status.Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NoFreeSlot_IsResourceExhausted_WithAnEvent()
     {
         Volume();
@@ -268,7 +268,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.True(_node.Events.Has(Ocfs2EventReasons.NoFreeSlots));
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(VmCriticalErrorAction.Pause, VmStopAction.ShutDown)]
     [InlineData(VmCriticalErrorAction.None, VmStopAction.Save)]
     public async Task VmSettingRefusals_AreAborted(VmCriticalErrorAction critical, VmStopAction stop)
@@ -283,7 +283,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Contains("sharedRefused", status.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task O2cbNotReady_IsUnavailable_BeforeTheAgentIsAsked()
     {
         Volume();
@@ -295,7 +295,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Empty(_node.Agent.Sent);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ShortDevice_IsRescannedOnce_ThenAborted()
     {
         var volume = Volume(formatted: true);
@@ -311,7 +311,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("mount", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ShortDevice_ThatARescanFixes_Mounts()
     {
         var volume = Volume(formatted: true);
@@ -325,7 +325,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.True((await _node.StageAsync("pvc-1")).IsOk);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task FilesystemLargerThanTheDevice_IsNeverMounted()
     {
         Volume(formatted: true);
@@ -337,7 +337,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("mount", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task RecordedUuidMismatch_IsAborted()
     {
         Volume(formatted: true, uuid: "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c");
@@ -347,7 +347,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Equal(StatusCode.Aborted, (await _node.StageAsync("pvc-1")).Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ResizedWhileMounting_PostMountCheck_UnmountsAndAborts()
     {
         var volume = Volume(formatted: true);
@@ -368,7 +368,7 @@ public sealed class NodeStageTests : IDisposable
         Assert.Contains(_node.Staging("pvc-1"), _node.Mounter.Unmounted);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task AlreadyStaged_IsOk()
     {
         Volume(formatted: true);
@@ -380,13 +380,13 @@ public sealed class NodeStageTests : IDisposable
         Assert.Empty(_node.Operations.Calls);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("5d0c4a5e-0f4b-4c7a-9b1e-2f6a8e3d7c11/pvc-1", StatusCode.NotFound)] // the existing driver's ID
     [InlineData("", StatusCode.InvalidArgument)]
     public async Task BadIds(string id, StatusCode expected) =>
         Assert.Equal(expected, (await _node.Stager.StageAsync(new HyperVolume.Csi.Ocfs2.Staging.Ocfs2StageRequest(id, "/s", NodeHarness.Capability()), CancellationToken.None)).Code);
 
-    [Fact]
+    [LinuxFact]
     public async Task ReadWriteOncePod_IsInvalidArgument() =>
         Assert.Equal(StatusCode.InvalidArgument, (await _node.StageAsync("pvc-1",
             Rules.CapabilityRulesTests.Mount(global::Csi.V1.VolumeCapability.Types.AccessMode.Types.Mode.SingleNodeSingleWriter))).Code);

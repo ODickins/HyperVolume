@@ -38,7 +38,7 @@ public sealed class FakeAgentRulesTests
     private static ErrorCode? CodeOf<T>(SharedResult<T> result)
         where T : class => result.Value is AgentError error ? error.Code : null;
 
-    [Fact]
+    [LinuxFact]
     public async Task RenewAfterFormatted_IsAccepted_AndSaysFormatted()
     {
         var generation = await ClaimAsync();
@@ -47,7 +47,7 @@ public sealed class FakeAgentRulesTests
         Assert.True(reply.Formatted);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task DoneAfterFormatted_WithAnotherUuid_IsLeaseConflict_WithoutAUuid_IsAccepted()
     {
         var generation = await ClaimAsync();
@@ -57,7 +57,7 @@ public sealed class FakeAgentRulesTests
         Assert.Equal(Uuid, reply.FsUuid);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Uuids_CompareAsGuids()
     {
         var generation = await ClaimAsync();
@@ -66,7 +66,7 @@ public sealed class FakeAgentRulesTests
         Assert.Null(CodeOf(await Format(generation, SharedFormatAction.Done, "{" + Uuid + "}")));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task MalformedUuid_IsInvalidArgument_DoneWithoutUuidBeforeFormatting_IsInvalidArgument()
     {
         var generation = await ClaimAsync();
@@ -74,7 +74,7 @@ public sealed class FakeAgentRulesTests
         Assert.Equal(ErrorCode.InvalidArgument, CodeOf(await Format(generation, SharedFormatAction.Done, null)));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ExpiredClaim_CantRenew_AndAnAbandonedClaimIsNotOnTheWire()
     {
         var generation = await ClaimAsync();
@@ -98,7 +98,7 @@ public sealed class FakeAgentRulesTests
     private static SharedRefusalReason? RefusalOf(SharedResult<SharedClusterRecordResponse> result) =>
         result.Value is SharedRefusedResponse refused ? refused.Reason : null;
 
-    [Fact]
+    [LinuxFact]
     public async Task DuplicateHostname_IsCheckedCaseInsensitively()
     {
         var stored = await SeedRecordAsync();
@@ -110,7 +110,7 @@ public sealed class FakeAgentRulesTests
         Assert.Equal(SharedRefusalReason.ClusterRecordChangeRefused, RefusalOf(await other.PutClusterRecordAsync(clash, reply.Record!.Generation, TestIds.StorageId, default)));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task AtMostOneEntryChange_PerPut()
     {
         var stored = await SeedRecordAsync();
@@ -122,7 +122,7 @@ public sealed class FakeAgentRulesTests
         Assert.Equal(SharedRefusalReason.ClusterRecordChangeRefused, RefusalOf(await _agent.PutClusterRecordAsync(two, stored.Generation, TestIds.StorageId, default)));
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("vm a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
     [InlineData("vm/a", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
     [InlineData("vm-ä", "a", "a node's hostname must be 1-64 characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).")]
@@ -142,7 +142,7 @@ public sealed class FakeAgentRulesTests
         Assert.Contains(message, refused.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task RecordNames_WithDotsUnderscoresAndDashes_AreAccepted()
     {
         var stored = await SeedRecordAsync();
@@ -150,7 +150,7 @@ public sealed class FakeAgentRulesTests
         Assert.True(Ocfs2ErrorMapping.TryGet(await _agent.PutClusterRecordAsync(good, stored.Generation, TestIds.StorageId, default), out _, out _));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CarryingARebindApproval_IsRefused_UnlessItIsTheStoredOne()
     {
         var stored = await SeedRecordAsync();

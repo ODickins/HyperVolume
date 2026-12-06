@@ -22,7 +22,7 @@ public sealed class ReviewFixesTests
         ClusterRecordRules.NewRecord(O2cbSeed.Default) with { Generation = 4, Nodes = nodes, NextNodeNumber = nodes.Length };
 
     // Finding 1: configfs write order (port, address, num, local), checked; a failure removes the half-made node dir.
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_WritesPortAddressThenNum_TheOrderTheKernelAccepts()
     {
         var node = Node(0, TestIds.Vm1);
@@ -37,7 +37,7 @@ public sealed class ReviewFixesTests
         Assert.False(node.Configfs.Values.ContainsKey("cluster/hvocfs2/node/vm-1/local")); // a peer is never local
     }
 
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_SetsLocal_ForThisNodeOnly()
     {
         var node = Node(0, TestIds.Vm1);
@@ -46,7 +46,7 @@ public sealed class ReviewFixesTests
         Assert.Equal("cluster/hvocfs2/node/vm-0/local", node.Configfs.Writes.Last());
     }
 
-    [Fact]
+    [LinuxFact]
     public void FakeConfigfs_RefusesNumBeforeAddressAndPort_AsTheKernelDoes()
     {
         var configfs = new FakeConfigfs();
@@ -54,7 +54,7 @@ public sealed class ReviewFixesTests
         Assert.Equal(22, Assert.IsType<ConfigfsFailed>(configfs.Write("cluster/c/node/x/num", "1").Value).Errno);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_AFailedWrite_RemovesTheHalfMadeNodeDir()
     {
         var node = Node(0, TestIds.Vm1);
@@ -67,7 +67,7 @@ public sealed class ReviewFixesTests
     }
 
     // Round 2, item 6: o2nm refuses a second write of port, address or num (EBUSY), as the fake now does.
-    [Theory]
+    [LinuxTheory]
     [InlineData("ipv4_port", "7777")]
     [InlineData("ipv4_address", "10.0.0.9")]
     [InlineData("num", "3")]
@@ -81,7 +81,7 @@ public sealed class ReviewFixesTests
         Assert.Equal(16, Assert.IsType<ConfigfsFailed>(configfs.Write($"cluster/c/node/x/{attribute}", value).Value).Errno);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_AHalfMadeNodeDir_IsRemovedAndMadeAgain()
     {
         var node = Node(0, TestIds.Vm1);
@@ -97,7 +97,7 @@ public sealed class ReviewFixesTests
         Assert.Equal("10.0.0.2", node.Configfs.Values["cluster/hvocfs2/node/vm-1/ipv4_address"]);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_AnEmptyNodeDir_IsUsedAsItIs()
     {
         var node = Node(0, TestIds.Vm1);
@@ -109,7 +109,7 @@ public sealed class ReviewFixesTests
         Assert.DoesNotContain("cluster/hvocfs2/node/vm-1", node.Configfs.Removed);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_AHalfMadeNodeDirThatCantBeRemoved_IsAProblem()
     {
         var node = Node(0, TestIds.Vm1);
@@ -123,7 +123,7 @@ public sealed class ReviewFixesTests
     }
 
     // Finding 5: a half-made node dir (no num) is an addition to finish, not a changed entry.
-    [Fact]
+    [LinuxFact]
     public void Adopt_AHalfMadeNodeDir_IsFinishedAsAnAddition()
     {
         var a = new SharedClusterNode("vm-0", "node-0", TestIds.Vm1, "10.0.0.1", 0);
@@ -139,7 +139,7 @@ public sealed class ReviewFixesTests
 
     // Finding 2: two nodes registering at almost the same time both pass the barrier (no heartbeat yet); each adds the
     // other after its own start-heartbeat, before reporting ready.
-    [Fact]
+    [LinuxFact]
     public async Task NearSimultaneousJoiners_EachAddTheOther_BeforeReady()
     {
         var first = Node(0, TestIds.Vm1);
@@ -159,7 +159,7 @@ public sealed class ReviewFixesTests
     }
 
     // Finding 11: idle/keepalive written in an order that never violates idle > keepalive.
-    [Theory]
+    [LinuxTheory]
     [InlineData(60000, 2000, 90000, 30000)] // idle grows past the old idle, keepalive past the old idle too: idle first
     [InlineData(60000, 30000, 20000, 10000)] // idle shrinks below the old keepalive: keepalive first
     public void WriteTimeouts_NeverPassThroughAnInvalidPair(int oldIdle, int oldKeepalive, int newIdle, int newKeepalive)
@@ -174,7 +174,7 @@ public sealed class ReviewFixesTests
     }
 
     // Finding 3: the leave uses the record's cluster name, not the Helm seed's; every region counts.
-    [Fact]
+    [LinuxFact]
     public async Task Leave_UsesTheRecordsName_WhenTheSeedDiffers()
     {
         var node = Node(0, TestIds.Vm1);
@@ -188,7 +188,7 @@ public sealed class ReviewFixesTests
         Assert.Empty(_model.SharedVolume(TestIds.Pool, FakeAgentModel.HeartbeatName)!.AttachedTo);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Leave_WithoutAName_TakesTheSingleClusterInConfigfs()
     {
         var configfs = new FakeConfigfs();
@@ -199,7 +199,7 @@ public sealed class ReviewFixesTests
         Assert.Contains("cluster/prodocfs", configfs.Removed);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Leave_NeverDetachesTheHeartbeat_WhileAnyClustersRegionIsActive()
     {
         var agent = new ModelSharedAgent(_model, TestIds.Vm1);
@@ -215,7 +215,7 @@ public sealed class ReviewFixesTests
         Assert.NotEmpty(_model.SharedVolume(TestIds.Pool, FakeAgentModel.HeartbeatName)!.AttachedTo);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Leave_WithoutAName_AndSeveralClusters_IsRefused()
     {
         var configfs = new FakeConfigfs();
@@ -227,7 +227,7 @@ public sealed class ReviewFixesTests
     }
 
     // Finding 4: uname -n, not Environment.MachineName (which stops at the first dot on Linux).
-    [Fact]
+    [LinuxFact]
     public void Hostname_IsTheFullUtsName()
     {
         var proc = Directory.CreateTempSubdirectory("hvo-proc").FullName;
@@ -246,7 +246,7 @@ public sealed class ReviewFixesTests
     }
 
     // Finding 7: a namespace is "seen" only after its mountinfo was read.
-    [Fact]
+    [LinuxFact]
     public void MountScanner_ANamespaceWhoseFirstProcessCantBeRead_IsReadThroughTheNext()
     {
         var proc = Directory.CreateTempSubdirectory("hvo-mountinfo").FullName;
@@ -272,7 +272,7 @@ public sealed class ReviewFixesTests
     }
 
     // Finding 6: renewals stop when FormatAsync throws.
-    [Fact]
+    [LinuxFact]
     public async Task ClaimedFormat_StopsRenewing_WhenFormatThrows()
     {
         var volume = _model.AddSharedVolume(TestIds.Pool, "pvc-1", 2L << 30);
@@ -289,7 +289,7 @@ public sealed class ReviewFixesTests
     }
 
     // Finding 13: NodeUnstage of a volume the agent no longer knows still unmounts its staging path.
-    [Fact]
+    [LinuxFact]
     public async Task Unstage_OfADeletedVolume_StillUnmountsTheStagingPath()
     {
         using var node = new NodeHarness(_model, TestIds.Vm1);

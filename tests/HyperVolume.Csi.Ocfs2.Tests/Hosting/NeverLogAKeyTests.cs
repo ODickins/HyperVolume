@@ -21,7 +21,7 @@ namespace HyperVolume.Csi.Ocfs2.Tests.Hosting;
 /// </summary>
 public sealed partial class NeverLogAKeyTests
 {
-    [Fact]
+    [LinuxFact]
     public void Ocfs2Source_NeverLogsMessagesOrSecrets()
     {
         var source = Path.Combine(RepoRoot(), "src", "HyperVolume.Csi.Ocfs2");
@@ -51,7 +51,7 @@ public sealed partial class NeverLogAKeyTests
         Assert.Empty(offending);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("""logger.LogInformation("Key {Key}", key);""")]
     [InlineData("""logger.LogDebug("Got {Request}", request);""")]
     [InlineData("""logger.LogWarning("Read {Text}", File.ReadAllText(options.KeyFile));""")]
@@ -59,12 +59,12 @@ public sealed partial class NeverLogAKeyTests
     [InlineData("""logger.LogDebug("Token {Token}", token);""")]
     public void TheScan_CatchesTheseLines(string line) => Assert.NotNull(Offence(LogCall().Match(line).Groups["args"].Value));
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("""logger.LogInformation("Staged OCFS2 volume {VolumeId} at {StagingPath}", volumeId, stagingPath);""")]
     [InlineData("""logger.LogDebug("This node's OCFS2 Lease couldn't be published: {Reason}", failure.Reason);""")]
     public void TheScan_AllowsTheseLines(string line) => Assert.Null(Offence(LogCall().Match(line).Groups["args"].Value));
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeMode_AtTrace_NeverLogsTheKey()
     {
         const string key = "5f1c0e7a-3b9d-4c2e-8a6f-0d4b2c9e7a13";

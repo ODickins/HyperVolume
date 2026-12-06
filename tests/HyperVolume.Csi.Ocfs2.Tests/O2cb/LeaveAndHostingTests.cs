@@ -35,7 +35,7 @@ public sealed class LeaveTests
 
     private FakeSharedVolume Heartbeat => _model.SharedVolume(TestIds.Pool, FakeAgentModel.HeartbeatName)!;
 
-    [Fact]
+    [LinuxFact]
     public async Task NothingMounted_TearsDownInOrder_RemovesTheUnit_DetachesTheHeartbeat()
     {
         var outcome = await Leaver().LeaveAsync("hvocfs2", TestIds.StorageId, CancellationToken.None);
@@ -46,7 +46,7 @@ public sealed class LeaveTests
         Assert.Empty(Heartbeat.AttachedTo);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task AMountInAnotherNamespace_Stays_AndTouchesNothing()
     {
         var outcome = await Leaver(new Ocfs2Mount("mnt:[4026532999]", "/data", "/dev/sdc", 777)).LeaveAsync("hvocfs2", TestIds.StorageId, CancellationToken.None);
@@ -57,7 +57,7 @@ public sealed class LeaveTests
         Assert.DoesNotContain("remove unit", _host.Calls);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Ebusy_RefusesTheLeave_NeverForced_AndKeepsTheHeartbeatDisk()
     {
         _configfs.BusyOn.Add("cluster/hvocfs2/heartbeat/ABC");
@@ -70,7 +70,7 @@ public sealed class LeaveTests
         Assert.True(_events.Has(Kubernetes.Ocfs2EventReasons.Leave));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task HostShuttingDown_LeavesTheUnitInPlace()
     {
         _host.Stopping = true;
@@ -78,7 +78,7 @@ public sealed class LeaveTests
         Assert.DoesNotContain("remove unit", _host.Calls);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task UnknownStorageId_LeavesTheHeartbeatDiskAttached_Harmlessly()
     {
         var outcome = await Leaver().LeaveAsync("hvocfs2", null, CancellationToken.None);
@@ -86,7 +86,7 @@ public sealed class LeaveTests
         Assert.NotEmpty(Heartbeat.AttachedTo);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task AnotherCluster_IsLeftAlone()
     {
         _configfs.AddCluster("legacy", [new ConfigfsNode("x", 0, "10.0.0.9", 7777, true)], "DEF", active: true);
@@ -94,7 +94,7 @@ public sealed class LeaveTests
         Assert.Contains("cluster/legacy", _configfs.Dirs);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ProcScanner_ReadsThisMachinesNamespaces()
     {
         var scan = new ProcMountScanner().Scan();
@@ -104,7 +104,7 @@ public sealed class LeaveTests
 
 public sealed class HostingTests
 {
-    [Fact]
+    [LinuxFact]
     public void Metrics_HaveTheirOwnPrefix_AndNeverTheExistingDriversSeries()
     {
         using var exporter = new Ocfs2PrometheusExporter();
@@ -123,7 +123,7 @@ public sealed class HostingTests
         Assert.DoesNotContain("hypervolume_csi_", text, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void TheExistingExporter_NeverSeesOcfs2Series()
     {
         using var existing = new PrometheusExporter();
@@ -132,7 +132,7 @@ public sealed class HostingTests
         Assert.DoesNotContain("ocfs2", existing.Render(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ResizerMode_ServesReadyz_AndMetrics_WithoutHypervolumeCsiSeries()
     {
         var dir = ShortDir();
@@ -158,7 +158,7 @@ public sealed class HostingTests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public void NodeMode_WiresItsOwnServices_NeverTheExistingDriversMetrics()
     {
         var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
@@ -186,7 +186,7 @@ public sealed class OptionsTests
 {
     private static Ocfs2OptionsResult Load(params string[] args) => Ocfs2OptionsLoader.Load(args, []);
 
-    [Fact]
+    [LinuxFact]
     public void Node_Defaults()
     {
         var options = Assert.IsType<Ocfs2Options>(Load("--mode", "node", "--key-file", "/k").Value);
@@ -195,10 +195,10 @@ public sealed class OptionsTests
         Assert.Equal("/var/lib/kubelet/plugins/ocfs2.hypervolume.io/locks/ocfs2-node", options.NodeLockPath);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Resizer_NeedsNoKey() => Assert.IsType<Ocfs2Options>(Load("--mode=resizer").Value);
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("--mode", "bogus")]
     [InlineData("--mode", "node")]                                          // no key file
     [InlineData("--mode", "resizer", "--cluster-name", "far-too-long-cluster-name")]
@@ -208,7 +208,7 @@ public sealed class OptionsTests
     [InlineData("--mode", "resizer", "--mode", "node")]
     public void Invalid(params string[] args) => Assert.IsType<Ocfs2OptionsInvalid>(Load(args).Value);
 
-    [Fact]
+    [LinuxFact]
     public void Environment_AndDownwardApi()
     {
         var options = Assert.IsType<Ocfs2Options>(Ocfs2OptionsLoader.Load([], [
@@ -250,7 +250,7 @@ public sealed class SharedAgentClientWireTests : IAsyncLifetime
         Directory.Delete(_dir, recursive: true);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CreateAttachClaimFormatDone_OverTheWire()
     {
         var volume = SharedVolumeRef.Data("pvc-1");
@@ -265,7 +265,7 @@ public sealed class SharedAgentClientWireTests : IAsyncLifetime
         Assert.True(Ocfs2ErrorMapping.Is(conflict, ErrorCode.LeaseConflict));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task ClusterRecord_CompareAndSwap_OverTheWire()
     {
         var record = ClusterRecordRules.NewRecord(O2cbSeed.Default);
@@ -278,7 +278,7 @@ public sealed class SharedAgentClientWireTests : IAsyncLifetime
         Assert.Equal(SharedRefusalReason.ClusterRecordChangeRefused, Assert.IsType<SharedRefusedResponse>(refused.Value).Reason);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task StorageIdMismatch_IsRefused_BeforeAnythingIsTouched()
     {
         Assert.False(Ocfs2ErrorMapping.TryGet(await _client.CreateAsync(SharedVolumeRef.Data("pvc-x"), 1L << 30, 8, Guid.NewGuid().ToString("D"), default), out _, out var failure));

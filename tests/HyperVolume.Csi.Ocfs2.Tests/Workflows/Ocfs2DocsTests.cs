@@ -7,7 +7,7 @@ public sealed class Ocfs2DocsTests
 {
     private static readonly string Root = RepoRoot();
 
-    [Fact]
+    [LinuxFact]
     public void Runbook_StatesTheShutdownBound_AndTheRejoinWait()
     {
         var runbook = File.ReadAllText(Path.Combine(Root, "docs", "reference", "runbook.md"));
@@ -23,7 +23,7 @@ public sealed class Ocfs2DocsTests
         Assert.Contains("record's **current** generation", runbook, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void TestProgress_HasTheWorstCaseShutdownTiming()
     {
         var progress = File.ReadAllText(Path.Combine(Root, "docs", "testing", "test-progress.md"));
@@ -34,7 +34,7 @@ public sealed class Ocfs2DocsTests
         Assert.Contains($"`TimeoutStopSec={LeaveScript.TimeoutStopSec}`", progress, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Releasing_HasThePerReleaseOcfs2PackageBump()
     {
         var releasing = File.ReadAllText(Path.Combine(Root, "docs", "reference", "releasing.md"));

@@ -91,7 +91,7 @@ public sealed class ManagerTests
 
     private SharedClusterRecord Record => _model.ClusterRecords[TestIds.Pool];
 
-    [Fact]
+    [LinuxFact]
     public async Task FirstNode_CreatesTheRecord_Registers_FormatsTheHeartbeat_AndStarts()
     {
         var node = Node(0, TestIds.Vm1);
@@ -115,7 +115,7 @@ public sealed class ManagerTests
         Assert.True(node.Events.Has(Ocfs2EventReasons.Ready));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task SecondNode_GetsTheNextNumber_AndPassesTheBarrier_OnceThePeerAppliedIt()
     {
         var first = Node(0, TestIds.Vm1);
@@ -141,7 +141,7 @@ public sealed class ManagerTests
         Assert.Equal(1, second.State.Me!.Number);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task FailingPreflight_NeverTakesANodeNumber()
     {
         _model.SharedSettings(TestIds.Vm1).CriticalErrorAction = VmCriticalErrorAction.Pause;
@@ -155,7 +155,7 @@ public sealed class ManagerTests
         Assert.False(node.State.IsReady);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task MissingKernelModule_IsNotReady_NamingThePackage()
     {
         var node = Node(0, TestIds.Vm1);
@@ -164,7 +164,7 @@ public sealed class ManagerTests
         Assert.Empty(_model.ClusterRecords);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task IpChange_OfARegisteredNode_IsRefused()
     {
         Assert.Null(await Node(0, TestIds.Vm1).BringUpAsync());
@@ -174,7 +174,7 @@ public sealed class ManagerTests
         Assert.True(moved.Events.Has(Ocfs2EventReasons.Registration));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Rebind_WithoutTheAdminsApproval_IsRefused_WithTheCommand()
     {
         Assert.Null(await Node(0, TestIds.Vm1).BringUpAsync());
@@ -187,7 +187,7 @@ public sealed class ManagerTests
         Assert.Equal(TestIds.Vm1, Record.Nodes.Single().VmId);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Rebind_WithApproval_AndAnIdleSlot_RebindsTheEntry()
     {
         Assert.Null(await Node(0, TestIds.Vm1).BringUpAsync());
@@ -199,7 +199,7 @@ public sealed class ManagerTests
         Assert.Equal((TestIds.Vm3, 0), (Record.Nodes.Single().VmId, Record.Nodes.Single().Number));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Rebind_WhileTheSlotStillHeartbeats_IsRefused()
     {
         Assert.Null(await Node(0, TestIds.Vm1).BringUpAsync());
@@ -212,7 +212,7 @@ public sealed class ManagerTests
         Assert.Equal(TestIds.Vm1, Record.Nodes.Single().VmId);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task LiveKernelCluster_IsAdopted_WithAdditions_WithoutRestartingTheHeartbeat()
     {
         var first = Node(0, TestIds.Vm1);
@@ -235,7 +235,7 @@ public sealed class ManagerTests
         Assert.DoesNotContain(restarted.Host.Calls, c => c.StartsWith("start-heartbeat", StringComparison.Ordinal) || c.StartsWith("register-cluster", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task StaleKernelCluster_IsTornDown_AndRebuilt()
     {
         var node = Node(0, TestIds.Vm1);
@@ -246,7 +246,7 @@ public sealed class ManagerTests
         Assert.Contains("start-heartbeat hvocfs2", node.Host.Calls);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task AnotherCluster_InTheKernel_IsNeverTouched()
     {
         var node = Node(0, TestIds.Vm1);
@@ -256,7 +256,7 @@ public sealed class ManagerTests
         Assert.Empty(node.Configfs.Removed);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Timeouts_ComeFromTheRecord_NotHelm()
     {
         var seeded = ClusterRecordRules.NewRecord(O2cbSeed.Default with { DeadThreshold = 91, IdleTimeoutMs = 90000 });
@@ -269,7 +269,7 @@ public sealed class ManagerTests
         Assert.True(node.Events.Has(Ocfs2EventReasons.RecordSeed));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task OwnSlotAdvancing_Waits_ThenRefuses()
     {
         var node = Node(0, TestIds.Vm1);
@@ -284,7 +284,7 @@ public sealed class ManagerTests
         Assert.True(node.Events.Has(Ocfs2EventReasons.Barrier));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task OwnEntryChanged_WhileLive_GoesNotReady()
     {
         var node = Node(0, TestIds.Vm1);
@@ -297,7 +297,7 @@ public sealed class ManagerTests
         Assert.True(node.State.EverReady);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task HeartbeatBeingFormattedByAnotherNode_Waits()
     {
         var other = new ModelSharedAgent(_model, TestIds.Vm2);
@@ -307,7 +307,7 @@ public sealed class ManagerTests
         Assert.Contains("another node is formatting the heartbeat volume", await Node(0, TestIds.Vm1).BringUpAsync(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Sizes_InTheLease_AreThisNodesDeviceSizes()
     {
         var node = Node(0, TestIds.Vm1);

@@ -14,7 +14,7 @@ public class ClusterRecordRulesTests
     private static SharedClusterRecord Record(params SharedClusterNode[] nodes) =>
         ClusterRecordRules.NewRecord(Seed) with { Generation = 5, Nodes = nodes, NextNodeNumber = nodes.Length == 0 ? 0 : nodes.Max(n => n.Number) + 1 };
 
-    [Fact]
+    [LinuxFact]
     public void NoRecord_CreatesOne_FromTheSeed()
     {
         var create = Assert.IsType<CreateRecord>(ClusterRecordRules.Register(null, Me, Seed).Value);
@@ -22,7 +22,7 @@ public class ClusterRecordRulesTests
         Assert.Equal(SharedFenceMethod.Reset, create.Record.FenceMethod);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Append_TakesNextNodeNumber_AndIncrementsIt()
     {
         var record = Record(new SharedClusterNode("vm-b", "node-b", TestIds.Vm2, "10.0.0.2", 3));
@@ -33,26 +33,26 @@ public class ClusterRecordRulesTests
         Assert.Equal(4, put.Record.Nodes.Single(n => n.VmId == TestIds.Vm1).Number);
     }
 
-    [Fact]
+    [LinuxFact]
     public void NumbersAreNeverReused()
     {
         var record = Record(new SharedClusterNode("vm-b", "node-b", TestIds.Vm2, "10.0.0.2", 0)) with { NextNodeNumber = 7 };
         Assert.Equal(7, Assert.IsType<PutRecord>(ClusterRecordRules.Register(record, Me, Seed).Value).Record.Nodes.Last().Number);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ExactMatch_IsAlreadyRegistered()
     {
         var entry = new SharedClusterNode(Me.Hostname, Me.NodeName, Me.VmId, Me.Ip, 2);
         Assert.Equal(entry, Assert.IsType<AlreadyRegistered>(ClusterRecordRules.Register(Record(entry), Me, Seed).Value).Entry);
     }
 
-    [Fact]
+    [LinuxFact]
     public void IpChange_OfARegisteredNode_IsRefused() =>
         Assert.Contains("offline reset", Assert.IsType<RecordRegistrationRefused>(ClusterRecordRules.Register(
             Record(new SharedClusterNode(Me.Hostname, Me.NodeName, Me.VmId, "10.0.0.9", 2)), Me, Seed).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void NodeNameOnlyChange_OfTheCallersOwnEntry_IsAPut()
     {
         var record = Record(new SharedClusterNode(Me.Hostname, "old-name", Me.VmId, Me.Ip, 2));
@@ -61,7 +61,7 @@ public class ClusterRecordRulesTests
         Assert.Equal(2, put.Record.Nodes.Single().Number);
     }
 
-    [Fact]
+    [LinuxFact]
     public void RebuiltVm_SameHostnameNumberAndIp_NeedsARebind()
     {
         var old = new SharedClusterNode(Me.Hostname, Me.NodeName, TestIds.Vm3, Me.Ip, 2);
@@ -71,7 +71,7 @@ public class ClusterRecordRulesTests
         Assert.Equal(2, rebind.Record.Nodes.Single().Number);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("vm-x", "node-x", "10.0.0.1", "IP 10.0.0.1")]       // duplicate ip
     [InlineData("vm-x", "node-a", "10.0.0.5", "Kubernetes node")]   // node name taken by another hostname
     public void PartialMatches_AreRefused_NamingTheClash(string hostname, string nodeName, string ip, string expected)
@@ -80,19 +80,19 @@ public class ClusterRecordRulesTests
         Assert.Contains(expected, Assert.IsType<RecordRegistrationRefused>(ClusterRecordRules.Register(record, Me, Seed).Value).Reason);
     }
 
-    [Fact]
+    [LinuxFact]
     public void SameVm_UnderAnotherHostname_IsRefused() =>
         Assert.Contains("hostname change", Assert.IsType<RecordRegistrationRefused>(ClusterRecordRules.Register(
             Record(new SharedClusterNode("vm-old", "node-old", Me.VmId, "10.0.0.7", 0)), Me, Seed).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void The33rdNode_IsRefused()
     {
         var nodes = Enumerable.Range(0, 32).Select(i => new SharedClusterNode($"h{i}", $"n{i}", Guid.NewGuid(), $"10.1.0.{i + 1}", i)).ToArray();
         Assert.Contains("at most 32", Assert.IsType<RecordRegistrationRefused>(ClusterRecordRules.Register(Record(nodes), Me, Seed).Value).Reason);
     }
 
-    [Fact]
+    [LinuxFact]
     public void NumbersExhausted_AreRefused_AndRunningOutWarns()
     {
         var record = Record() with { NextNodeNumber = 255 };
@@ -101,7 +101,7 @@ public class ClusterRecordRulesTests
         Assert.False(ClusterRecordRules.NumbersRunningOut(record with { NextNodeNumber = 199 }));
     }
 
-    [Fact]
+    [LinuxFact]
     public void SeedDifferences_ListTheFixedFields()
     {
         var record = ClusterRecordRules.NewRecord(Seed);
@@ -111,7 +111,7 @@ public class ClusterRecordRulesTests
         Assert.Contains(differences, d => d.StartsWith("deadThreshold", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public void LongHostname_IsRefused() =>
         Assert.IsType<RecordRegistrationRefused>(ClusterRecordRules.Register(null, Me with { Hostname = new string('h', 65) }, Seed).Value);
 }
@@ -135,49 +135,49 @@ public class AdoptRulesTests
 
     private static ConfigfsNode K(SharedClusterNode n, bool local = false, int port = 7777) => new(n.Hostname, n.Number, n.Ip, port, local);
 
-    [Fact]
+    [LinuxFact]
     public void Empty_IsFresh() => Assert.IsType<FreshCluster>(AdoptRules.Decide(ConfigfsSnapshot.Empty, Record(A), Me).Value);
 
-    [Fact]
+    [LinuxFact]
     public void AnotherClusterName_IsNeverTornDown() =>
         Assert.Contains("never torn down", Assert.IsType<ClusterNotAdoptable>(AdoptRules.Decide(Kernel("other", true, [K(A, true)]), Record(A), Me).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void NoActiveRegion_IsStale() =>
         Assert.IsType<StaleCluster>(AdoptRules.Decide(Kernel("hvocfs2", false, [K(A, true)]), Record(A), Me).Value);
 
-    [Fact]
+    [LinuxFact]
     public void Live_WithAdditionsOnly_IsAdopted_WithThem()
     {
         var adopt = Assert.IsType<AdoptCluster>(AdoptRules.Decide(Kernel("hvocfs2", true, [K(A, true), K(B)]), Record(A, B, C), Me).Value);
         Assert.Equal([C], adopt.Additions);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Live_WithAChangedEntry_IsNotAdopted() =>
         Assert.Contains("changed or removed", Assert.IsType<ClusterNotAdoptable>(AdoptRules.Decide(
             Kernel("hvocfs2", true, [K(A, true), K(B with { Ip = "10.0.0.99" })]), Record(A, B), Me).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void Live_WithARemovedEntry_IsNotAdopted() =>
         Assert.IsType<ClusterNotAdoptable>(AdoptRules.Decide(Kernel("hvocfs2", true, [K(A, true), K(B)]), Record(A), Me).Value);
 
-    [Fact]
+    [LinuxFact]
     public void Live_WithAnotherLocalNumber_IsNeverRenumbered() =>
         Assert.Contains("never re-numbered", Assert.IsType<ClusterNotAdoptable>(AdoptRules.Decide(
             Kernel("hvocfs2", true, [K(A), K(B, true)]), Record(A, B), Me).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void Live_WithAnotherRegion_IsNotAdopted() =>
         Assert.Contains("heartbeat region", Assert.IsType<ClusterNotAdoptable>(AdoptRules.Decide(
             Kernel("hvocfs2", true, [K(A, true)], region: "DEADBEEF"), Record(A), Me).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void Live_WithOtherTimeouts_IsNotAdopted() =>
         Assert.Contains("timeouts", Assert.IsType<ClusterNotAdoptable>(AdoptRules.Decide(
             Kernel("hvocfs2", true, [K(A, true)], timeouts: Timeouts with { DeadThreshold = 31 }), Record(A), Me).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void RegionName_IsUppercaseHexWithoutDashes() =>
         Assert.Equal("0B9C6C1E7C2A4F559C1B2D3E4F5A6B7C", AdoptRules.RegionName(Uuid));
 }
@@ -201,12 +201,12 @@ public class JoinBarrierRulesTests
     private static Dictionary<string, PeerLease> Lease(string node, long generation, bool ready, DateTimeOffset? renewed) =>
         new() { [node] = new PeerLease(node, Record.Nodes.Single(n => n.NodeName == node).VmId, generation, ready, new Dictionary<string, long>(), renewed) };
 
-    [Fact]
+    [LinuxFact]
     public void ReadyPeer_WithAFreshLease_ButAStalledSlot_OnAnOlderGeneration_Waits() =>
         Assert.Contains("stalled writes", Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 10)), 0, Record, 7,
             Lease("node-b", 6, true, Now - TimeSpan.FromSeconds(10)), null, Now).Value).Reason);
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(6, true, 31)]   // the Lease is older than 30 s: not counted as live
     [InlineData(6, false, 5)]   // not ready
     [InlineData(7, true, 5)]    // applied the generation
@@ -214,11 +214,11 @@ public class JoinBarrierRulesTests
         Assert.IsType<BarrierProceed>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 10)), 0, Record, 7,
             Lease("node-b", generation, ready, Now - TimeSpan.FromSeconds(ageSeconds)), null, Now).Value);
 
-    [Fact]
+    [LinuxFact]
     public void OwnFreshLease_OnAnOlderGeneration_DoesNotBlockItself() =>
         Assert.IsType<BarrierProceed>(JoinBarrierRules.Decide(Sample(), Sample(), 0, Record, 7, Lease("node-a", 6, true, Now), null, Now).Value);
 
-    [Fact]
+    [LinuxFact]
     public void LivePeer_WhoseLeaseNamesAnotherVm_IsIgnored_AndWaits()
     {
         var forged = new Dictionary<string, PeerLease> { ["node-b"] = new("node-b", TestIds.Vm3, 7, true, new Dictionary<string, long>(), Now) };
@@ -227,41 +227,41 @@ public class JoinBarrierRulesTests
         Assert.Contains(TestIds.Vm3.ToString("D"), wait.Reason, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void LivePeer_WhoseLeaseHasNoVmId_IsIgnored_AndWaits() =>
         Assert.Contains("names no VM ID", Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 11)), 0, Record, 7,
             new Dictionary<string, PeerLease> { ["node-b"] = new("node-b", null, 7, true, new Dictionary<string, long>(), Now) }, null, Now).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void LivePeer_KeyedUnderItsNameButNamingAnotherNode_IsIgnored_AndWaits() =>
         Assert.Contains("names node node-x", Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 11)), 0, Record, 7,
             new Dictionary<string, PeerLease> { ["node-b"] = new("node-x", TestIds.Vm2, 7, true, new Dictionary<string, long>(), Now) }, null, Now).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void NobodyHeartbeating_Proceeds() =>
         Assert.IsType<BarrierProceed>(JoinBarrierRules.Decide(Sample(), Sample(), 0, Record, 7, Leases(), null, Now).Value);
 
-    [Fact]
+    [LinuxFact]
     public void LivePeer_ThatAppliedOurGeneration_Proceeds() =>
         Assert.IsType<BarrierProceed>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 11)), 0, Record, 7, Leases(("node-b", 7)), null, Now).Value);
 
-    [Fact]
+    [LinuxFact]
     public void LivePeer_OnAnOlderGeneration_Waits() =>
         Assert.Contains("generation 6", Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 11)), 0, Record, 7, Leases(("node-b", 6)), null, Now).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void LivePeer_WithoutALease_Waits() =>
         Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 11)), 0, Record, 7, Leases(), null, Now).Value);
 
-    [Fact]
+    [LinuxFact]
     public void StoppedPeer_DoesNotCount() =>
         Assert.IsType<BarrierProceed>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 10)), 0, Record, 7, Leases(), null, Now).Value);
 
-    [Fact]
+    [LinuxFact]
     public void UnknownNumber_Heartbeating_Waits() =>
         Assert.Contains("isn't in the cluster record", Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((9, 1)), Sample((9, 2)), 0, Record, 7, Leases(), null, Now).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void OwnSlotAdvancing_WaitsUpToTheGrace_ThenRefuses()
     {
         var first = Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((0, 1)), Sample((0, 2)), 0, Record, 7, Leases(), null, Now).Value);
@@ -274,7 +274,7 @@ public class JoinBarrierRulesTests
             Assert.IsType<BarrierRefused>(JoinBarrierRules.Decide(Sample((0, 5)), Sample((0, 6)), 0, Record, 7, Leases(), Now, Now + grace + TimeSpan.FromSeconds(1)).Value).Reason);
     }
 
-    [Fact]
+    [LinuxFact]
     public void OwnSlotStopped_AfterAQuickRejoin_Proceeds() =>
         Assert.IsType<BarrierProceed>(JoinBarrierRules.Decide(Sample((0, 9)), Sample((0, 9)), 0, Record, 7, Leases(), Now, Now + TimeSpan.FromSeconds(30)).Value);
 }
@@ -289,13 +289,13 @@ public class PreflightRulesTests
             CheckpointCount = checkpoints, SharedDisks = [],
         };
 
-    [Fact]
+    [LinuxFact]
     public void GoodVm_Passes() => Assert.Empty(PreflightRules.Check(Status()));
 
-    [Fact]
+    [LinuxFact]
     public void ClusteredAndOk_Passes() => Assert.Empty(PreflightRules.Check(Status(clustered: true, ok: true)));
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(VmCriticalErrorAction.Pause, VmStopAction.ShutDown, false, null, 0, "critical error action is Pause")]
     [InlineData(VmCriticalErrorAction.Unknown, VmStopAction.ShutDown, false, null, 0, "can't be read")]
     [InlineData(VmCriticalErrorAction.None, VmStopAction.Save, false, null, 0, "AutomaticStopAction ShutDown")]
@@ -310,25 +310,25 @@ public class NodeIdentityRulesTests
 {
     private static readonly IPAddress[] Addresses = [IPAddress.Parse("192.168.1.20"), IPAddress.Parse("10.20.0.7"), IPAddress.Parse("10.20.0.5"), IPAddress.Parse("fe80::1")];
 
-    [Fact]
+    [LinuxFact]
     public void Cidr_PicksTheLowestAddressInside() =>
         Assert.Equal("10.20.0.5", Assert.IsType<IpChosen>(NodeIdentityRules.ChooseIp("10.20.0.0/24", Addresses, "192.168.1.20").Value).Ip);
 
-    [Fact]
+    [LinuxFact]
     public void Cidr_WithNoAddressInside_IsRefused() =>
         Assert.Contains("static address or a DHCP reservation", Assert.IsType<IpRefused>(NodeIdentityRules.ChooseIp("172.16.0.0/16", Addresses, null).Value).Reason);
 
-    [Fact]
+    [LinuxFact]
     public void NoCidr_UsesHostIp() => Assert.Equal("192.168.1.20", Assert.IsType<IpChosen>(NodeIdentityRules.ChooseIp(null, Addresses, "192.168.1.20").Value).Ip);
 
-    [Fact]
+    [LinuxFact]
     public void Ipv6HostIp_IsRefused() =>
         Assert.Contains("IPv4-only", Assert.IsType<IpRefused>(NodeIdentityRules.ChooseIp(null, Addresses, "fd00::5").Value).Reason);
 }
 
 public class LeaseNameAndGrowRulesTests
 {
-    [Fact]
+    [LinuxFact]
     public void LeaseName_IsValid_AndUniquePerNode()
     {
         var name = NodeLeaseNames.For("worker-1.example.internal");
@@ -339,10 +339,10 @@ public class LeaseNameAndGrowRulesTests
         Assert.Equal(18 + 40 + 1 + 8, longName.Length); // a DNS subdomain name (≤ 253)
     }
 
-    [Fact]
+    [LinuxFact]
     public void LeaseName_TrimsTrailingDashesOfTheHead() => Assert.DoesNotContain("--", NodeLeaseNames.For(new string('a', 39) + ".b"));
 
-    [Fact]
+    [LinuxFact]
     public void Sizes_RoundTrip()
     {
         var sizes = new Dictionary<string, long> { ["pvc-b"] = 2, ["pvc-a"] = 1 };
@@ -357,21 +357,21 @@ public class LeaseNameAndGrowRulesTests
 
     private static PeerLease L(string node, long size) => new(node, Record.Nodes.Single(n => n.NodeName == node).VmId, 1, true, new Dictionary<string, long> { ["v"] = size }, null);
 
-    [Fact]
+    [LinuxFact]
     public void Grow_ALeaseNamingAnotherVm_DoesNotCount()
     {
         var leases = new Dictionary<string, PeerLease> { ["node-a"] = L("node-a", 200), ["node-b"] = L("node-b", 200) with { VmId = TestIds.Vm1 } };
         Assert.Equal(["vm-b (#1)"], Assert.IsType<GrowWaiting>(GrowRules.Decide([0, 1], Record, leases, "v", 200).Value).Waiting);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Grow_ALeaseNamingAnotherNode_DoesNotCount()
     {
         var leases = new Dictionary<string, PeerLease> { ["node-a"] = L("node-a", 200), ["node-b"] = L("node-b", 200) with { NodeName = "node-a" } };
         Assert.IsType<GrowWaiting>(GrowRules.Decide([0, 1], Record, leases, "v", 200).Value);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Grow_WaitsFor_EverySlotmapNode()
     {
         var leases = new Dictionary<string, PeerLease> { ["node-a"] = L("node-a", 200), ["node-b"] = L("node-b", 100) };
@@ -379,28 +379,28 @@ public class LeaseNameAndGrowRulesTests
         Assert.Equal(["vm-b (#1)"], waiting.Waiting);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Grow_IgnoresNodesNotInTheSlotmap() =>
         Assert.IsType<GrowReady>(GrowRules.Decide([0], Record, new Dictionary<string, PeerLease> { ["node-a"] = L("node-a", 200), ["node-c"] = L("node-c", 1) }, "v", 200).Value);
 
-    [Fact]
+    [LinuxFact]
     public void Grow_ASlotmapNodeWithoutALease_KeepsWaiting() =>
         Assert.IsType<GrowWaiting>(GrowRules.Decide([0, 2], Record, new Dictionary<string, PeerLease> { ["node-a"] = L("node-a", 200) }, "v", 200).Value);
 }
 
 public class LeaveRulesTests
 {
-    [Fact]
+    [LinuxFact]
     public void NoMounts_Leaves() => Assert.IsType<LeaveNow>(LeaveRules.Decide(new MountScan([], true)).Value);
 
-    [Fact]
+    [LinuxFact]
     public void AMountInAnotherNamespace_Stays() =>
         Assert.IsType<StayInCluster>(LeaveRules.Decide(new MountScan([new Ocfs2Mount("mnt:[4026532001]", "/data", "/dev/sdc", 4242)], true)).Value);
 
-    [Fact]
+    [LinuxFact]
     public void AnIncompleteScan_Stays() => Assert.IsType<StayInCluster>(LeaveRules.Decide(new MountScan([], false, "denied")).Value);
 
-    [Fact]
+    [LinuxFact]
     public void Teardown_RegionsThenNodesThenCluster()
     {
         var cluster = new ConfigfsCluster("hvocfs2",
@@ -414,7 +414,7 @@ public class LeaveRulesTests
 
 public class ClaimUuidTests
 {
-    [Fact]
+    [LinuxFact]
     public void Deterministic_PerVolumeAndGeneration()
     {
         var a = ClaimUuids.For(TestIds.StorageId, "pvc-1", 1);
@@ -425,7 +425,7 @@ public class ClaimUuidTests
         Assert.True(Guid.TryParse(a, out _));
     }
 
-    [Fact]
+    [LinuxFact]
     public void Same_IgnoresCaseAndDashes() => Assert.True(ClaimUuids.Same("0B9C6C1E7C2A4F559C1B2D3E4F5A6B7C", "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c"));
 }
 
@@ -439,16 +439,16 @@ public class StageRulesTests
 
     private static readonly DateTimeOffset Later = DateTimeOffset.UtcNow.AddMinutes(10);
 
-    [Fact]
+    [LinuxFact]
     public void Formatted_Mounts() => Assert.IsType<MountFormatted>(Ocfs2StageRules.Claim(Attached(true, null, "u")).Value);
 
-    [Fact]
+    [LinuxFact]
     public void OurClaim_Formats() => Assert.Equal(3, Assert.IsType<FormatUnderClaim>(Ocfs2StageRules.Claim(Attached(false, new SharedFormatClaim(3, Later, true))).Value).Generation);
 
-    [Fact]
+    [LinuxFact]
     public void AnotherNodesClaim_IsNotOurs() => Assert.IsType<ClaimNotOurs>(Ocfs2StageRules.Claim(Attached(false, new SharedFormatClaim(3, Later, false))).Value);
 
-    [Fact]
+    [LinuxFact]
     public void NoClaimWhileUnformatted_IsNotOurs() => Assert.IsType<ClaimNotOurs>(Ocfs2StageRules.Claim(Attached(false, null)).Value);
 
     private const string Current = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -466,7 +466,7 @@ public class StageRulesTests
         { "shutting-down", typeof(RetryLater) },
     };
 
-    [Theory]
+    [LinuxTheory]
     [MemberData(nameof(SignatureTable))]
     public void Signature_Table(string situation, Type expected)
     {
@@ -483,11 +483,11 @@ public class StageRulesTests
         Assert.IsType(expected, Ocfs2StageRules.Signature(decision, found, Current, Previous).Value);
     }
 
-    [Fact]
+    [LinuxFact]
     public void PreviousUuid_OnlyCountsWhenThereIsAPreviousGeneration() =>
         Assert.IsType<AbandonForeign>(Ocfs2StageRules.Signature(new MountExisting("ocfs2"), Previous, Current, null).Value);
 
-    [Theory]
+    [LinuxTheory]
     //          exit                              mounted  detach? ifDetached
     [InlineData(StageExit.ForeignData, false, true, Grpc.Core.StatusCode.FailedPrecondition)]
     [InlineData(StageExit.SlotsExhausted, false, true, Grpc.Core.StatusCode.FailedPrecondition)]
@@ -507,7 +507,7 @@ public class StageRulesTests
         Assert.Equal(Grpc.Core.StatusCode.Aborted, plan.Answer(detachSucceeded: false).Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public void EveryExit_HasARow()
     {
         foreach (var exit in Enum.GetValues<StageExit>())

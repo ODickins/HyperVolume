@@ -7,7 +7,7 @@ public sealed partial class ReleaseWorkflowTests
 {
     private static readonly string Workflows = Path.Combine(RepoRoot(), ".github", "workflows");
 
-    [Fact]
+    [LinuxFact]
     public void TheGitHubRelease_WaitsForTheOcfs2ImagePush()
     {
         var release = Job(File.ReadAllText(Path.Combine(Workflows, "release.yml")), "release");
@@ -15,7 +15,7 @@ public sealed partial class ReleaseWorkflowTests
         Assert.Contains("publish-image", Needs(release));
     }
 
-    [Fact]
+    [LinuxFact]
     public void Assemble_CollectsTheOcfs2ImageAssets_IntoTheReleaseAndSha256Sums()
     {
         var assemble = Job(File.ReadAllText(Path.Combine(Workflows, "release-build.yml")), "assemble");
@@ -31,7 +31,7 @@ public sealed partial class ReleaseWorkflowTests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public void TheOcfs2ImageJob_UploadsTheAssetsAssembleDownloads()
     {
         var job = Job(File.ReadAllText(Path.Combine(Workflows, "release-build.yml")), "ocfs2-image");
@@ -40,7 +40,7 @@ public sealed partial class ReleaseWorkflowTests
         Assert.Contains("dist/hypervolume-ocfs2-$VERSION-linux-amd64.dbg", job, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void TheOcfs2TopologyJob_ChecksTheKindDownload()
     {
         var job = Job(File.ReadAllText(Path.Combine(Workflows, "ci.yml")), "ocfs2-topology");

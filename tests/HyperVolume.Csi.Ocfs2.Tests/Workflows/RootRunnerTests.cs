@@ -5,7 +5,7 @@ public sealed class RootRunnerTests
 {
     private static readonly string Root = RepoRoot();
 
-    [Fact]
+    [LinuxFact]
     public void Runner_RunsOnTheDriverImagesBase_SoItCoversTheImagesOcfs2Tools()
     {
         var script = File.ReadAllText(Path.Combine(Root, "tools", "run-root-tests-ocfs2.sh"));
@@ -36,7 +36,7 @@ public sealed class RootRunnerTests
         Assert.Contains("http://snapshot.debian.org/archive/debian/$SNAPSHOT", script, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void RootTests_TakeTheHostnameFromTheKernel_NotMachineName()
     {
         foreach (var file in Directory.EnumerateFiles(Path.Combine(Root, "tests", "HyperVolume.Csi.Ocfs2.Tests", "Root"), "*.cs"))

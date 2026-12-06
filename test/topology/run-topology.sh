@@ -38,7 +38,8 @@ labelled="${workers[0]}"; unlabelled="${workers[1]}"
 
 echo "==> topology host image"
 context="$(mktemp -d)"
-dotnet publish "$repo/tests/HyperVolume.Csi.Ocfs2.TopologyHost" -c Release -o "$context/app" -v q >/dev/null
+# Self-contained: the host references the driver executables, which publish self-contained (NETSDK1151 otherwise).
+dotnet publish "$repo/tests/HyperVolume.Csi.Ocfs2.TopologyHost" -c Release -r linux-x64 --self-contained -o "$context/app" -v q >/dev/null
 docker build -q -f "$repo/test/topology/Dockerfile" -t "$image" "$context" >/dev/null
 rm -rf "$context"
 kind load docker-image --name "$cluster" "$image" >/dev/null

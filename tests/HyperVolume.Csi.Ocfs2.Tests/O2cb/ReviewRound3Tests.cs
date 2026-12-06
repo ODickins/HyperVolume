@@ -37,7 +37,7 @@ public sealed class ReviewRound3Tests : IDisposable
             new DetachedOperations(), Log.For<LeaveOnShutdown>()).StoppedAsync(default);
 
     // 1. Bring-up never read the record (agent down), the kernel runs a foreign cluster: SIGTERM tears nothing down.
-    [Fact]
+    [LinuxFact]
     public async Task Sigterm_AfterABringUpThatNeverReadTheRecord_LeavesAForeignClusterAlone()
     {
         var (node, _) = await NodeWithAForeignClusterAsync();
@@ -53,7 +53,7 @@ public sealed class ReviewRound3Tests : IDisposable
     }
 
     // 1. Bring-up read the record but didn't get ready (the foreign cluster can't be adopted): only the record's name counts.
-    [Fact]
+    [LinuxFact]
     public async Task Sigterm_AfterABringUpThatReadTheRecordButFailed_LeavesOnlyTheRecordsCluster()
     {
         var (node, _) = await NodeWithAForeignClusterAsync();
@@ -67,7 +67,7 @@ public sealed class ReviewRound3Tests : IDisposable
         Assert.NotEmpty(_model.SharedVolume(TestIds.Pool, FakeAgentModel.HeartbeatName)!.AttachedTo); // a region is active
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Leave_WithoutAName_RefusesUnlessTheSingleClusterFallbackIsAsked()
     {
         var configfs = new FakeConfigfs();
@@ -80,7 +80,7 @@ public sealed class ReviewRound3Tests : IDisposable
     }
 
     // 2. Post-mount size check failing and the unmount failing too → Internal; the fast path checks the size again.
-    [Fact]
+    [LinuxFact]
     public async Task PostMountSizeCheck_WithAFailedUnmount_IsInternal_AndTheFastPathChecksAgain()
     {
         using var node = new NodeHarness(_model, TestIds.Vm1);
@@ -105,7 +105,7 @@ public sealed class ReviewRound3Tests : IDisposable
         Assert.True((await node.StageAsync("pvc-1")).IsOk);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task FastPath_ADeviceSmallerThanTheRecordedSize_Unmounts_AndAborts()
     {
         using var node = new NodeHarness(_model, TestIds.Vm1);
@@ -123,7 +123,7 @@ public sealed class ReviewRound3Tests : IDisposable
     }
 
     // 3. KILL goes only to processes found again after the TERM grace: a process that exits on TERM is never killed.
-    [Fact]
+    [LinuxFact]
     public void Script_KillsOnlyTheProcessesStillUsingAMount_AfterTheGrace()
     {
         var dir = Directory.CreateTempSubdirectory("ocfs2-leave-recompute").FullName;
@@ -169,7 +169,7 @@ public sealed class ReviewRound3Tests : IDisposable
     }
 
     // 3. The second pass: container processes only, a namespace counted as read only after a read worked, maps bounded.
-    [Fact]
+    [LinuxFact]
     public void Script_SecondPass_IsForContainerProcesses_AndCountsANamespaceOnlyOnceRead()
     {
         var script = LeaveScript.Script("hvocfs2");
@@ -181,7 +181,7 @@ public sealed class ReviewRound3Tests : IDisposable
         Assert.Contains("timeout 15 sh -c \"$maps_scan\"", script, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_InContainer_ReadsTheCgroup()
     {
         // Run only in_container from the script against fake /proc/<pid>/cgroup files.
@@ -209,7 +209,7 @@ public sealed class ReviewRound3Tests : IDisposable
     }
 
     // 7. A complete node dir (num set) that disagrees with the record is never remade online: not ready, with an event.
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_ACompleteNodeDirThatDisagrees_IsNotReady_AndUntouched()
     {
         var node = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1");
@@ -226,7 +226,7 @@ public sealed class ReviewRound3Tests : IDisposable
     }
 
     // 8. Grow's own size entry goes when the disk leaves this node's status, or when the volume is unstaged.
-    [Fact]
+    [LinuxFact]
     public async Task SizeOverride_IsDropped_WhenTheDiskIsNoLongerAttached_OrForgotten()
     {
         var leases = new FakeLeases();
@@ -245,7 +245,7 @@ public sealed class ReviewRound3Tests : IDisposable
         Assert.NotEqual(7 * GiB, (await node.Manager.SizesAsync(default)).GetValueOrDefault("pvc-1"));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Unstage_ForgetsGrowsSizeForTheVolume()
     {
         using var node = new NodeHarness(_model, TestIds.Vm1);
@@ -273,7 +273,7 @@ public sealed class ReviewRound3Tests : IDisposable
     }
 
     // The agent's record name rule, checked by the driver before registering: refused with an event naming the value.
-    [Theory]
+    [LinuxTheory]
     [InlineData("vm 0", "node-0", "the hostname 'vm 0'")]
     [InlineData("vm-0", "node:0", "the Kubernetes node name 'node:0'")]
     public async Task BringUp_ANameOutsideTheAgentsRule_IsRefusedBeforeRegistering(string hostname, string nodeName, string named)
@@ -288,7 +288,7 @@ public sealed class ReviewRound3Tests : IDisposable
         Assert.False(_model.ClusterRecords.ContainsKey(TestIds.Pool)); // nothing put
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("worker-1.example.internal", "worker-1.example.internal", true)]
     [InlineData("Worker_1", "worker_1", true)]
     [InlineData("worker 1", "w", false)]
@@ -303,7 +303,7 @@ public sealed class ReviewRound3Tests : IDisposable
         Assert.Equal(ok, ClusterRecordRules.NameProblem(new NodeIdentity(hostname, nodeName, TestIds.Vm1, "10.0.0.1")) is null);
 
     // Round 4, item 2: on the fast path a definitely short device is unmounted only when no pod uses it.
-    [Fact]
+    [LinuxFact]
     public async Task FastPath_ShortDevice_PublishedToAPod_IsAborted_WithoutUnmounting()
     {
         using var node = new NodeHarness(_model, TestIds.Vm1);
@@ -321,7 +321,7 @@ public sealed class ReviewRound3Tests : IDisposable
         Assert.DoesNotContain(node.Staging("pvc-1"), node.Mounter.Unmounted);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task FastPath_AFailedSizeRead_NeverUnmounts()
     {
         using var node = new NodeHarness(_model, TestIds.Vm1);

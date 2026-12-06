@@ -12,7 +12,7 @@ public class VolumeIdTests
 {
     private const string Storage = "5d0c4a5e-0f4b-4c7a-9b1e-2f6a8e3d7c11";
 
-    [Fact]
+    [LinuxFact]
     public void Format_And_Parse_RoundTrip()
     {
         var id = Ocfs2VolumeIds.Format(Storage, "pvc-1");
@@ -21,11 +21,11 @@ public class VolumeIdTests
         Assert.Equal(("pvc-1", Storage), (parsed.Name, parsed.StorageId));
     }
 
-    [Fact]
+    [LinuxFact]
     public void TheExistingDriversParse_RejectsTheOcfs2Shape() =>
         Assert.IsType<MalformedVolumeId>(VolumeIds.Parse(Ocfs2VolumeIds.Format(Storage, "pvc-1")).Value);
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("")]
     [InlineData("5d0c4a5e-0f4b-4c7a-9b1e-2f6a8e3d7c11/pvc-1")] // the existing driver's shape
     [InlineData("5d0c4a5e-0f4b-4c7a-9b1e-2f6a8e3d7c11/xfs/pvc-1")]
@@ -34,7 +34,7 @@ public class VolumeIdTests
     [InlineData("5d0c4a5e-0f4b-4c7a-9b1e-2f6a8e3d7c11/ocfs2/a/b")]
     public void Parse_RefusesOtherShapes(string id) => Assert.IsType<MalformedVolumeId>(Ocfs2VolumeIds.Parse(id).Value);
 
-    [Fact]
+    [LinuxFact]
     public void Names_AreAtMost85Chars_ElseHashed()
     {
         var max = new string('a', 85);
@@ -60,7 +60,7 @@ public class CapabilityRulesTests
         return capability;
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(AccessMode.MultiNodeMultiWriter, "ocfs2", true)]
     [InlineData(AccessMode.SingleNodeWriter, "ocfs2", true)]
     [InlineData(AccessMode.SingleNodeMultiWriter, "", true)] // empty fstype = ocfs2
@@ -81,18 +81,18 @@ public class CapabilityRulesTests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public void ReadWriteOncePod_SaysToUseAnXfsOrExt4Class() =>
         Assert.Contains("xfs or ext4", Assert.IsType<CsiStatus>(Ocfs2CapabilityRules.Check(Mount(AccessMode.SingleNodeSingleWriter)).Value).Message);
 
-    [Fact]
+    [LinuxFact]
     public void Block_IsRefused() => Assert.IsType<CsiStatus>(Ocfs2CapabilityRules.Check(new VolumeCapability
     {
         Block = new VolumeCapability.Types.BlockVolume(),
         AccessMode = new VolumeCapability.Types.AccessMode { Mode = AccessMode.MultiNodeMultiWriter },
     }).Value);
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(new[] { "noatime" }, true)]
     [InlineData(new[] { "noatime,nodiratime" }, true)]
     [InlineData(new[] { "relatime" }, true)]
@@ -103,7 +103,7 @@ public class CapabilityRulesTests
     public void MountFlags_Table(string[] flags, bool ok) =>
         Assert.Equal(ok, Ocfs2CapabilityRules.CheckMountFlags(flags).Value is Ocfs2MountFlags);
 
-    [Fact]
+    [LinuxFact]
     public void MountOptions_PinErrorsAndGlobalHeartbeat() =>
         Assert.Equal("noatime,errors=remount-ro,heartbeat=global", Ocfs2CapabilityRules.MountOptionString(["noatime"]));
 }
@@ -113,7 +113,7 @@ public class CreateRulesTests
     private const long MiB = 1024 * 1024;
     private const long GiB = 1024 * MiB;
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(0, 0, 8, 1 * GiB)]                       // default 1 GiB (8 × 64 MiB + 256 MiB = 768 MiB < 1 GiB)
     [InlineData(0, 0, 32, (32 * 64 + 256) * MiB)]        // 32 slots need 2304 MiB
     [InlineData(5 * GiB, 0, 8, 5 * GiB)]
@@ -123,13 +123,13 @@ public class CreateRulesTests
     public void Size_Table(long required, long limit, int slots, long expected) =>
         Assert.Equal(expected, Assert.IsType<SizeChosen>(Ocfs2CreateRules.ChooseSize(required, limit, slots).Value).Bytes);
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(16L * 1024 * GiB + MiB, 0, 8)]  // over 16 TiB
     [InlineData(0, 512 * MiB, 8)]               // the minimum is over the limit
     public void Size_OutOfRange(long required, long limit, int slots) =>
         Assert.Equal(StatusCode.OutOfRange, Assert.IsType<CsiStatus>(Ocfs2CreateRules.ChooseSize(required, limit, slots).Value).Code);
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(null, 8)]
     [InlineData("2", 2)]
     [InlineData("32", 32)]
@@ -139,21 +139,21 @@ public class CreateRulesTests
         Assert.Equal(expected, Assert.IsType<SlotsChosen>(Ocfs2CreateRules.Slots(parameters).Value).Slots);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData("1")]
     [InlineData("33")]
     [InlineData("eight")]
     public void Slots_OutOfRange_IsInvalidArgument(string value) =>
         Assert.Equal(StatusCode.InvalidArgument, Assert.IsType<CsiStatus>(Ocfs2CreateRules.Slots(new Dictionary<string, string> { [Ocfs2Driver.SlotsParameter] = value }).Value).Code);
 
-    [Fact]
+    [LinuxFact]
     public void UnknownParameters_AreRefused() =>
         Assert.IsType<CsiStatus>(Ocfs2CreateRules.Slots(new Dictionary<string, string> { ["blocksize"] = "4k" }).Value);
 
-    [Fact]
+    [LinuxFact]
     public void Topology_NoRequirement_IsLocal() => Assert.True(Ocfs2CreateRules.CheckTopology(null, TestIds.StorageId).IsOk);
 
-    [Fact]
+    [LinuxFact]
     public void Topology_OtherStorage_IsResourceExhausted()
     {
         var requirement = new TopologyRequirement();
@@ -161,7 +161,7 @@ public class CreateRulesTests
         Assert.Equal(StatusCode.ResourceExhausted, Ocfs2CreateRules.CheckTopology(requirement, TestIds.StorageId).Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Topology_OurStorage_WithTheEnabledKey_IsLocal()
     {
         var requirement = new TopologyRequirement();
@@ -169,7 +169,7 @@ public class CreateRulesTests
         Assert.True(Ocfs2CreateRules.CheckTopology(requirement, TestIds.StorageId).IsOk);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Topology_TheExistingDriversKey_DoesNotCount()
     {
         var requirement = new TopologyRequirement();
@@ -177,7 +177,7 @@ public class CreateRulesTests
         Assert.False(Ocfs2CreateRules.CheckTopology(requirement, TestIds.StorageId).IsOk);
     }
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(2 * GiB, 0, true)]
     [InlineData(16L * 1024 * GiB + 1, 0, false)]
     [InlineData(0, 0, false)]
@@ -198,7 +198,7 @@ public class CreateRulesTests
 
 public class NodeInfoRulesTests
 {
-    [Theory]
+    [LinuxTheory]
     //          configured free  hbAttached expected noFree  why
     [InlineData(8, 60, false, 8, false)]   // configured wins
     [InlineData(8, 5, false, 4, false)]    // one slot kept for the heartbeat disk
@@ -227,12 +227,12 @@ public class ErrorMappingTests
         { ErrorCode.InternalError, StatusCode.Aborted },
     };
 
-    [Theory]
+    [LinuxTheory]
     [MemberData(nameof(NodeStageTable))]
     public void NodeStage_FinalCodeRule(ErrorCode code, StatusCode expected) =>
         Assert.Equal(expected, Ocfs2ErrorMapping.CodeFor(new AgentError(code, "x"), Ocfs2Rpc.NodeStage));
 
-    [Theory]
+    [LinuxTheory]
     [InlineData(Ocfs2Rpc.CreateVolume, StatusCode.FailedPrecondition)]
     [InlineData(Ocfs2Rpc.DeleteVolume, StatusCode.FailedPrecondition)]
     [InlineData(Ocfs2Rpc.ValidateVolumeCapabilities, StatusCode.FailedPrecondition)]
@@ -241,7 +241,7 @@ public class ErrorMappingTests
     public void SharedRefused_PerRpc(Ocfs2Rpc rpc, StatusCode expected) =>
         Assert.Equal(expected, Ocfs2ErrorMapping.CodeFor(new SharedRefusedResponse { Reason = SharedRefusalReason.VmCriticalErrorPause, Message = "m" }, rpc));
 
-    [Fact]
+    [LinuxFact]
     public void EveryNodeStageFinalCode_IsNotFoundOrFailedPrecondition()
     {
         foreach (var code in Enum.GetValues<ErrorCode>())
@@ -254,14 +254,14 @@ public class ErrorMappingTests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public void QuotaAtCreate_IsOutOfRange_DeleteOfMissing_IsOk()
     {
         Assert.Equal(StatusCode.OutOfRange, Ocfs2ErrorMapping.CodeFor(new AgentError(ErrorCode.QuotaExceeded, "q"), Ocfs2Rpc.CreateVolume));
         Assert.True(Ocfs2ErrorMapping.Map(Ocfs2Rpc.DeleteVolume, new AgentError(ErrorCode.NotFound, "n")).IsOk);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Describe_NamesTheRefusal() =>
         Assert.Equal("agent: sharedRefused: vmStopActionSave: m",
             Ocfs2ErrorMapping.Describe(new SharedRefusedResponse { Reason = SharedRefusalReason.VmStopActionSave, Message = "m" }));

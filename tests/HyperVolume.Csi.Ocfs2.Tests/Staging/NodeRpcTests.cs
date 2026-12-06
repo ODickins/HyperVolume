@@ -32,7 +32,7 @@ public sealed class UnstagePublishStatsTests : IDisposable
 
     public void Dispose() => _node.Dispose();
 
-    [Fact]
+    [LinuxFact]
     public async Task Unstage_Unmounts_DeletesTheDevice_AndDetaches()
     {
         Assert.True((await _node.StageAsync("pvc-1")).IsOk);
@@ -46,7 +46,7 @@ public sealed class UnstagePublishStatsTests : IDisposable
         Assert.Empty(_model.SharedVolume(TestIds.Pool, "pvc-1")!.Holders);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Unstage_BusyDevice_IsAborted_AndNotDetached()
     {
         Assert.True((await _node.StageAsync("pvc-1")).IsOk);
@@ -58,7 +58,7 @@ public sealed class UnstagePublishStatsTests : IDisposable
         Assert.NotEmpty(_model.SharedVolume(TestIds.Pool, "pvc-1")!.AttachedTo);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Unstage_DeviceNotFound_IsAborted_NeverABlindDetach()
     {
         Assert.True((await _node.StageAsync("pvc-1")).IsOk);
@@ -70,11 +70,11 @@ public sealed class UnstagePublishStatsTests : IDisposable
         Assert.NotEmpty(_model.SharedVolume(TestIds.Pool, "pvc-1")!.AttachedTo);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Unstage_OfADeletedVolume_IsOk() =>
         Assert.True((await _node.Unstager.UnstageAsync(NodeHarness.IdOf("pvc-gone"), _node.Staging("pvc-gone"), CancellationToken.None)).IsOk);
 
-    [Fact]
+    [LinuxFact]
     public async Task Unstage_NotAttachedHere_JustReleasesTheHolderLease()
     {
         _model.SharedVolume(TestIds.Pool, "pvc-1")!.Holders.Add(TestIds.Vm1);
@@ -82,7 +82,7 @@ public sealed class UnstagePublishStatsTests : IDisposable
         Assert.Empty(_model.SharedVolume(TestIds.Pool, "pvc-1")!.Holders);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Publish_NeedsTheStagingMount_ThenBindMounts()
     {
         var publisher = new Ocfs2Publisher(_node.Mounter, Log.For<Ocfs2Publisher>());
@@ -98,7 +98,7 @@ public sealed class UnstagePublishStatsTests : IDisposable
         Assert.False(_node.Mounter.IsMounted(target));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Publish_ManyTargets_AreAllowed_ForMultiWriter()
     {
         var publisher = new Ocfs2Publisher(_node.Mounter, Log.For<Ocfs2Publisher>());
@@ -109,7 +109,7 @@ public sealed class UnstagePublishStatsTests : IDisposable
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Stats_OfAnUnknownId_IsNotFound()
     {
         var stats = new Ocfs2Stats(_node.Mounter, new LinuxVolumeHealthProbe());
@@ -117,7 +117,7 @@ public sealed class UnstagePublishStatsTests : IDisposable
         Assert.Equal(StatusCode.NotFound, Assert.IsType<CsiStatus>(outcome.Value).Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Stats_OfAMountedVolume_ReportsUsage()
     {
         var stats = new Ocfs2Stats(_node.Mounter, new LinuxVolumeHealthProbe());
@@ -164,7 +164,7 @@ public sealed class ExpandTests : IDisposable
     private void Lease(string node, long size) =>
         _node.Leases.ByNodeName[node] = new PeerLease(node, node == "node-1" ? TestIds.Vm2 : TestIds.Vm1, 1, true, new Dictionary<string, long> { ["pvc-1"] = size }, DateTimeOffset.UtcNow);
 
-    [Fact]
+    [LinuxFact]
     public async Task Expand_Resizes_Rescans_WaitsForEverySlotmapNode_ThenTunefs()
     {
         await StageAsync();
@@ -178,7 +178,7 @@ public sealed class ExpandTests : IDisposable
         Assert.Contains(_node.Operations.Calls, c => c.StartsWith("tunefs -S", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Expand_AStalledPeerInTheSlotmap_IsAborted_WithoutTunefs()
     {
         await StageAsync();
@@ -198,7 +198,7 @@ public sealed class ExpandTests : IDisposable
 
     // Round 4: tunefs grows to this node's device size; when that is larger than the target, every slotmap node must
     // report the larger size first.
-    [Fact]
+    [LinuxFact]
     public async Task Expand_DeviceHereLargerThanTheTarget_WaitsForTheLargerSize_ThenAborts()
     {
         var disk = await StageAsync();
@@ -212,7 +212,7 @@ public sealed class ExpandTests : IDisposable
         Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("tunefs", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Expand_DeviceHereLargerThanTheTarget_GrowsOnceEverySlotmapNodeReportsIt()
     {
         var disk = await StageAsync();
@@ -224,7 +224,7 @@ public sealed class ExpandTests : IDisposable
         Assert.Contains(_node.Operations.Calls, c => c.StartsWith("tunefs -S", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Expand_AttachedButNotMountedHolders_AreIgnored()
     {
         await StageAsync();
@@ -235,7 +235,7 @@ public sealed class ExpandTests : IDisposable
         Assert.IsType<VolumeExpanded>((await ExpandAsync(6 * GiB)).Value);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Expand_FilesystemAlreadyGrown_IsIdempotent()
     {
         await StageAsync();
@@ -245,7 +245,7 @@ public sealed class ExpandTests : IDisposable
         Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("tunefs", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Expand_Past16TiB_IsOutOfRange_BeforeTheAgentIsCalled()
     {
         var outcome = await ExpandAsync((16L * 1024 * GiB) + 1);
@@ -253,7 +253,7 @@ public sealed class ExpandTests : IDisposable
         Assert.Empty(_node.Agent.Sent);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Expand_WhenO2cbIsntReady_IsUnavailable()
     {
         _node.State.SetNotReady("x");
@@ -276,7 +276,7 @@ public sealed class NodeInfoAndProvisioningTests
         return cache;
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeGetInfo_WaitsThenUnavailable_UntilO2cbIsReady()
     {
         var state = new O2cbState();
@@ -286,7 +286,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Equal(StatusCode.Unavailable, status.Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeGetInfo_AnswersOnceReady_WhileWaiting()
     {
         var state = new O2cbState();
@@ -300,7 +300,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Equal((TestIds.Vm1.ToString("D"), TestIds.StorageId, 8L), (answer!.NodeId, answer.StorageId, answer.MaxVolumesPerNode));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeGetInfo_ReportsBothTopologyKeys()
     {
         using var node = new NodeHarness(TestIds.Model(), TestIds.Vm1);
@@ -312,7 +312,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Equal("true", response.AccessibleTopology.Segments["ocfs2.hypervolume.io/enabled"]);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task NodeGetInfo_NoFreeSlots_ReportsOne_WithAnEvent()
     {
         using var node = new NodeHarness(TestIds.Model(), TestIds.Vm1);
@@ -342,7 +342,7 @@ public sealed class NodeInfoAndProvisioningTests
         return request;
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CreateVolume_MakesASharedVolume_WithTheTwoKeys()
     {
         var (provisioner, model, node) = Provisioner();
@@ -355,7 +355,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Equal(4, model.SharedVolume(TestIds.Pool, "pvc-a")!.Slots);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CreateVolume_ReadWriteOncePod_IsInvalidArgument()
     {
         var (provisioner, _, node) = Provisioner();
@@ -363,7 +363,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Equal(StatusCode.InvalidArgument, (await provisioner.CreateAsync(Create(mode: AccessMode.SingleNodeSingleWriter), CancellationToken.None)).Status.Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CreateVolume_SizeLimits()
     {
         var (provisioner, model, node) = Provisioner();
@@ -374,7 +374,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Null(model.SharedVolume(TestIds.Pool, "pvc-big"));
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CreateVolume_WhenO2cbIsntReady_IsResourceExhausted()
     {
         var (provisioner, _, node) = Provisioner();
@@ -383,7 +383,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Equal(StatusCode.ResourceExhausted, (await provisioner.CreateAsync(Create(), CancellationToken.None)).Status.Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CreateVolume_FeatureDisabled_IsFailedPrecondition()
     {
         var (provisioner, model, node) = Provisioner();
@@ -394,7 +394,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Contains("sharedVolumesUnavailable", status.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task CreateVolume_LongNames_AreHashed()
     {
         var (provisioner, _, node) = Provisioner();
@@ -404,7 +404,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Matches("/ocfs2/v-[0-9a-f]{32}$", response!.Volume.VolumeId);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task DeleteVolume_InUse_IsFailedPrecondition_ThenDeletes()
     {
         var (provisioner, model, node) = Provisioner();
@@ -416,7 +416,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.True((await provisioner.DeleteAsync(NodeHarness.IdOf("pvc-a"), CancellationToken.None)).IsOk); // idempotent
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Validate_ConfirmsOnlyOcfs2MultiWriter()
     {
         var (provisioner, model, node) = Provisioner();
@@ -435,7 +435,7 @@ public sealed class NodeInfoAndProvisioningTests
         Assert.Equal(StatusCode.NotFound, (await provisioner.ValidateAsync(missing, CancellationToken.None)).Status.Code);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Capabilities_AreTheDesignsSet()
     {
         var plugin = Ocfs2Capabilities.Plugin(Configuration.Ocfs2Mode.Node);

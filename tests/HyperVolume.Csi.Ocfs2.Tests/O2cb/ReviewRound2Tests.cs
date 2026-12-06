@@ -16,7 +16,7 @@ public sealed class ReviewRound2Tests
     private const long GiB = 1L << 30;
 
     // 1. A failed getSharedVolumeSize after mount is treated like a short device: unmount + Aborted.
-    [Fact]
+    [LinuxFact]
     public async Task PostMountSizeCheck_AFailedRead_UnmountsAndAborts()
     {
         var model = TestIds.Model();
@@ -33,7 +33,7 @@ public sealed class ReviewRound2Tests
     }
 
     // 3. A failed record re-read after start-heartbeat is not ready, not skipped.
-    [Fact]
+    [LinuxFact]
     public async Task StepTwelve_AFailedRecordReRead_IsNotReady()
     {
         var model = TestIds.Model();
@@ -49,7 +49,7 @@ public sealed class ReviewRound2Tests
     }
 
     // 2. The unit is installed for the record's cluster, and removed without running its ExecStop.
-    [Fact]
+    [LinuxFact]
     public async Task ShutdownUnit_IsForTheRecordsCluster_AndRemovedWithoutStoppingIt()
     {
         var root = Directory.CreateTempSubdirectory("hvo-hostroot").FullName;
@@ -75,7 +75,7 @@ public sealed class ReviewRound2Tests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task BringUp_InstallsTheUnitForTheRecordsClusterName()
     {
         var model = TestIds.Model();
@@ -86,7 +86,7 @@ public sealed class ReviewRound2Tests
     }
 
     // 4. The heartbeat stop is decided from the final mount table: a mount still there → exit 1, regions untouched.
-    [Fact]
+    [LinuxFact]
     public void Script_AMountThatStays_KeepsTheHeartbeat()
     {
         var dir = Directory.CreateTempSubdirectory("ocfs2-leave-stays").FullName;
@@ -120,7 +120,7 @@ public sealed class ReviewRound2Tests
     }
 
     // 7. A Lease speaks for a node only under that node's own Lease name, and carries its VM ID for the rules to check.
-    [Fact]
+    [LinuxFact]
     public void ToPeer_ReadsTheVmId_AndIgnoresALeaseNotNamedForItsNode()
     {
         static LeaseObject Lease(string name, string? vmId) => new(

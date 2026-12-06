@@ -9,7 +9,7 @@ namespace HyperVolume.Csi.Ocfs2.Tests.O2cb;
 
 public class CommandsTests
 {
-    [Fact]
+    [LinuxFact]
     public void MkfsData_IsPinned_WithTheClaimUuid_AndNeverForced()
     {
         var args = Ocfs2Commands.MkfsData("/dev/sdb", 8, "hvocfs2", "u-1", "pvc-1");
@@ -22,7 +22,7 @@ public class CommandsTests
         Assert.Contains("clusterinfo", Ocfs2Commands.FsFeatures, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void MkfsHeartbeat_OneSlot_LabelO2hb()
     {
         var args = Ocfs2Commands.MkfsHeartbeat("/dev/sdc", "hvocfs2", "u-2");
@@ -34,7 +34,7 @@ public class CommandsTests
         Assert.DoesNotContain("-F", args);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Mount_And_Tunefs_Arguments()
     {
         Assert.Equal(["-t", "ocfs2", "-o", "noatime,errors=remount-ro,heartbeat=global", "/dev/sdb", "/staging"],
@@ -45,7 +45,7 @@ public class CommandsTests
         Assert.Equal(["-t", "1", "-m", "--", "modprobe", "-q", "ocfs2"], Ocfs2Commands.HostModprobe("ocfs2"));
     }
 
-    [Fact]
+    [LinuxFact]
     public void ToolList_IsTheDriversOwn_AndIncludesEveryToolItRuns()
     {
         foreach (var tool in new[] { "mkfs.ocfs2", "tunefs.ocfs2", "debugfs.ocfs2", "o2cb", "mount", "umount", "findmnt", "blkid", "wipefs", "blockdev", "nsenter" })
@@ -73,7 +73,7 @@ public class CommandsTests
         	Links: 0   Clusters: 262144
         """;
 
-    [Fact]
+    [LinuxFact]
     public void Stats_GiveTheFilesystemSize_AndSlots()
     {
         Assert.Equal(262144L << 12, Ocfs2Commands.ParseFilesystemSize(Stats));
@@ -81,7 +81,7 @@ public class CommandsTests
         Assert.Null(Ocfs2Commands.ParseFilesystemSize("garbage"));
     }
 
-    [Fact]
+    [LinuxFact]
     public void Slotmap_ListsTheNodesHoldingSlots()
     {
         const string output = "\tSlot#   Node#\n\t    0       3\n\t    1       0\n";
@@ -89,7 +89,7 @@ public class CommandsTests
         Assert.Null(Ocfs2Commands.ParseSlotmap("debugfs.ocfs2: error"));
     }
 
-    [Fact]
+    [LinuxFact]
     public void Heartbeat_LeavesEmptySlotsOut()
     {
         const string output = """
@@ -104,7 +104,7 @@ public class CommandsTests
         Assert.Equal(0x5a8d1f40UL, slots[3]);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ClusterConf_HasEveryNode_AndTheGlobalHeartbeatStanza()
     {
         var record = ClusterRecordRules.NewRecord(O2cbSeed.Default) with
@@ -120,7 +120,7 @@ public class CommandsTests
             Ocfs2Commands.RenderClusterConf(record));
     }
 
-    [Fact]
+    [LinuxFact]
     public void MountInfo_FindsOcfs2Lines()
     {
         Assert.Equal(("/var/lib/kubelet/plugins/x", "/dev/sdc"),
@@ -132,7 +132,7 @@ public class CommandsTests
 
 public class LeaveScriptTests
 {
-    [Fact]
+    [LinuxFact]
     public void Unit_IsOrderedAfterKubeletAndTheRuntime_AtShutdown()
     {
         var unit = LeaveScript.Unit();
@@ -148,7 +148,7 @@ public class LeaveScriptTests
         Assert.Contains("[Install]\nWantedBy=multi-user.target\n", unit, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_NeverSignalsPid1_OrItself_InEitherPass()
     {
         var script = LeaveScript.Script("hvocfs2");
@@ -163,7 +163,7 @@ public class LeaveScriptTests
         Assert.DoesNotContain("awk", script, StringComparison.Ordinal); // coreutils/util-linux only
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_StopsTheHeartbeat_OnlyWhenEveryUnmountWorked()
     {
         var script = LeaveScript.Script("hvocfs2");
@@ -176,7 +176,7 @@ public class LeaveScriptTests
         Assert.DoesNotContain("/sys/kernel/config/cluster/*/", script, StringComparison.Ordinal); // never a foreign cluster's regions
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_IsValidPosixSh()
     {
         var path = Path.Combine(Path.GetTempPath(), $"ocfs2-leave-{Guid.NewGuid():N}.sh");
@@ -194,7 +194,7 @@ public class LeaveScriptTests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_WithNoOcfs2Mounts_SignalsNothing()
     {
         // Run the script's first and second pass with a findmnt that finds nothing and a kill that records: no signal at all.
@@ -226,7 +226,7 @@ public class LeaveScriptTests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_StopsTheProcessesUsingAMountWithASpace_ThenUnmountsIt()
     {
         // A real child process with its cwd under a mount point containing a space; findmnt, kill, umount and sleep are
@@ -269,7 +269,7 @@ public class LeaveScriptTests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_IsForItsOwnCluster_AndRefusesAnUnsafeName()
     {
         Assert.Contains("cluster/prodocfs/heartbeat/*/", LeaveScript.Script("prodocfs"), StringComparison.Ordinal);
@@ -277,7 +277,7 @@ public class LeaveScriptTests
         Assert.Throws<ArgumentException>(() => LeaveScript.Script("x/../y"));
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_ForksNoReadlinkPerFile_AndBoundsItsListings()
     {
         var script = LeaveScript.Script("hvocfs2");
@@ -291,7 +291,7 @@ public class LeaveScriptTests
         Assert.Contains("findmnt -ln -t ocfs2 -o TARGET", script, StringComparison.Ordinal); // list output: no \x20 escapes
     }
 
-    [Fact]
+    [LinuxFact]
     public void Unit_PassesSystemdAnalyzeVerify_WhereAvailable()
     {
         if (!File.Exists("/usr/bin/systemd-analyze"))

@@ -18,7 +18,7 @@ public sealed class ReviewRound4Tests
     private static readonly SharedClusterNode Peer = new("vm-1", "node-1", TestIds.Vm2, "10.0.0.2", 1);
 
     // 3. Half-made detection from the kernel's zeroed defaults; unreadable = can't tell.
-    [Theory]
+    [LinuxTheory]
     [InlineData(0, "0.0.0.0", 0, false, false, NodeDirState.HalfMade)]   // a fresh mkdir as the kernel shows it
     [InlineData(0, "10.0.0.2", 0, false, false, NodeDirState.HalfMade)]  // address set, port not
     [InlineData(0, "0.0.0.0", 7777, false, false, NodeDirState.HalfMade)] // port set, address not
@@ -30,11 +30,11 @@ public sealed class ReviewRound4Tests
     public void Classify_UsesTheKernelsDefaults_AndUnreadableIsCantTell(int num, string ip, int port, bool local, bool unreadable, NodeDirState expected) =>
         Assert.Equal(expected, ConfigfsNodeRules.Classify(new ConfigfsNode("vm-1", num, ip, port, local, unreadable), Peer, 7777));
 
-    [Fact]
+    [LinuxFact]
     public void Classify_NumZero_ForAnEntryNumberedZero_IsComplete() =>
         Assert.Equal(NodeDirState.Complete, ConfigfsNodeRules.Classify(new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, false), new SharedClusterNode("vm-0", "node-0", TestIds.Vm1, "10.0.0.1", 0), 7777));
 
-    [Fact]
+    [LinuxFact]
     public void FakeConfigfs_AFreshNodeDir_ReadsTheKernelsZeroedDefaults()
     {
         var configfs = new FakeConfigfs();
@@ -44,7 +44,7 @@ public sealed class ReviewRound4Tests
         Assert.Equal((0, "0.0.0.0", 0, false), (node.Number, node.Ip, node.Port, node.Unreadable));
     }
 
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_PortAndAddressWrittenButNotNum_IsAConflict_NotReady_NeverRemade()
     {
         var node = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1");
@@ -61,7 +61,7 @@ public sealed class ReviewRound4Tests
         Assert.True(node.Events.Has(Ocfs2.Kubernetes.Ocfs2EventReasons.NotReady));
     }
 
-    [Fact]
+    [LinuxFact]
     public void ApplyAdditions_AnUnreadableNodeDir_IsNotReady_AndNeverRemoved()
     {
         var node = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1");
@@ -74,7 +74,7 @@ public sealed class ReviewRound4Tests
         Assert.DoesNotContain(node.Configfs.Writes, w => w.Contains("vm-1", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [LinuxFact]
     public void Adopt_AnUnreadableNodeDir_IsNotAdoptable()
     {
         var me = new SharedClusterNode("vm-0", "node-0", TestIds.Vm1, "10.0.0.1", 0);
@@ -87,7 +87,7 @@ public sealed class ReviewRound4Tests
         Assert.Contains("can't be read", refused.Reason, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Adopt_AKernelDefaultsHalfMadeDir_IsFinishedAsAnAddition()
     {
         var me = new SharedClusterNode("vm-0", "node-0", TestIds.Vm1, "10.0.0.1", 0);
@@ -101,7 +101,7 @@ public sealed class ReviewRound4Tests
     }
 
     // 6. A steady-state addition that fails makes the node not ready (with the event), as the docs say.
-    [Fact]
+    [LinuxFact]
     public async Task Steady_AFailedAddition_IsNotReady_WithAnEvent()
     {
         var leases = new FakeLeases();
@@ -120,7 +120,7 @@ public sealed class ReviewRound4Tests
     }
 
     // The agent answers detachSharedVolume with notReady while it may not release holder leases (disk removed, lease kept).
-    [Fact]
+    [LinuxFact]
     public async Task Unstage_DetachNotReady_IsRetryable_AndARetryWithNothingAttachedSucceeds()
     {
         using var node = new NodeHarness(_model, TestIds.Vm1);
@@ -142,7 +142,7 @@ public sealed class ReviewRound4Tests
         Assert.Empty(volume.Holders);
     }
 
-    [Fact]
+    [LinuxFact]
     public async Task Leave_HeartbeatDetachNotReady_LeavesTheRest_AndReportsIt()
     {
         var agent = new ModelSharedAgent(_model, TestIds.Vm1);
@@ -189,7 +189,7 @@ public sealed class ReviewRound4Tests
         return (sh.ExitCode, dir);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_UnmountsPodBindMountsBeforeTheStagingMount()
     {
         var (exit, dir) = RunScript("/var/lib/kubelet/plugins/x/staging/pvc-1\n/var/lib/kubelet/pods/uid/volumes/kubernetes.io~csi/pvc-1/mount\n", s => s);
@@ -205,7 +205,7 @@ public sealed class ReviewRound4Tests
         }
     }
 
-    [Fact]
+    [LinuxFact]
     public void Script_PastItsDeadline_StartsNoUmount_AndKeepsTheHeartbeat()
     {
         Assert.Contains($"deadline=$(( $(date +%s) + {LeaveScript.DeadlineSec} ))", LeaveScript.Script("hvocfs2"), StringComparison.Ordinal);

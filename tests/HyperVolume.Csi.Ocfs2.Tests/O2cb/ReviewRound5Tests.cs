@@ -27,7 +27,7 @@ public sealed class ReviewRound5Tests
         [new ConfigfsRegion(AdoptRules.RegionName(record.HeartbeatRegionUuid!), true)], new ConfigfsTimeouts(60000, 2000, 2000, 61))]);
 
     // 1. num 0 with address and port set, where the record has another number (re-numbered) or no entry: conflict, never remade.
-    [Fact]
+    [LinuxFact]
     public void Adopt_ARenumberedEntryThatReadsAsNumZero_IsNotAdoptable()
     {
         var renumbered = new SharedClusterNode("vm-1", "node-1", TestIds.Vm2, "10.0.0.2", 3);
@@ -36,16 +36,16 @@ public sealed class ReviewRound5Tests
         Assert.Contains("reads as number 0", Assert.IsType<ClusterNotAdoptable>(decision.Value).Reason, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [LinuxFact]
     public void Classify_NumZeroWithNoRecordEntry_IsAConflict() =>
         Assert.Equal(NodeDirState.Conflict, ConfigfsNodeRules.Classify(new ConfigfsNode("stranger", 0, "10.0.0.7", 7777, false), null, 7777));
 
-    [Fact]
+    [LinuxFact]
     public void Classify_EntryNumberZero_WithItsAddress_IsComplete_TheAcceptedLimit() =>
         Assert.Equal(NodeDirState.Complete, ConfigfsNodeRules.Classify(new ConfigfsNode("vm-9", 0, "10.0.0.9", 7777, false), new SharedClusterNode("vm-9", "node-9", TestIds.Vm3, "10.0.0.9", 0), 7777));
 
     // 2. Lease publication is serialised, and each publication reads the sizes inside the gate.
-    [Fact]
+    [LinuxFact]
     public async Task PublishLease_IsSerialised_WithTheSizesReadInsideIt()
     {
         var leases = new FakeLeases();
@@ -61,7 +61,7 @@ public sealed class ReviewRound5Tests
     }
 
     // 3. tunefs gets the verified target, not "grow to the device".
-    [Fact]
+    [LinuxFact]
     public async Task Grow_PassesTunefsTheVerifiedTarget()
     {
         using var node = new NodeHarness(_model, TestIds.Vm1);
@@ -78,7 +78,7 @@ public sealed class ReviewRound5Tests
     }
 
     // 4. A symlinked kubelet dir: the mount table shows publish targets under its real path; still recognised.
-    [Fact]
+    [LinuxFact]
     public async Task FastPath_ShortDevice_PublishedUnderASymlinkedKubeletDir_IsNotUnmounted()
     {
         var real = Directory.CreateTempSubdirectory("hvo-kubelet-real").FullName;
