@@ -38,8 +38,8 @@ public sealed class SharedFormatClaimsTests
 
         var second = SharedFormatClaims.DecideAtAttach(claimed.Record, B, Now.AddMinutes(1));
         Assert.False(second.Changed);
-        Assert.False(SharedFormatClaims.WireClaim(second.Record, B)!.Ours);
-        Assert.True(SharedFormatClaims.WireClaim(second.Record, A)!.Ours);
+        Assert.False(SharedFormatClaims.WireClaim(second.Record, B, Now.AddMinutes(1))!.Ours);
+        Assert.True(SharedFormatClaims.WireClaim(second.Record, A, Now.AddMinutes(1))!.Ours);
     }
 
     [Fact]
@@ -85,9 +85,9 @@ public sealed class SharedFormatClaimsTests
         Assert.Equal(2, next.Record.Claim!.Generation);
         Assert.Equal(B, next.Record.Claim.VmId);
         Assert.Equal(UuidA, next.Record.Claim.PreviousUuid);
-        var wire = SharedFormatClaims.WireClaim(next.Record, B)!;
+        var wire = SharedFormatClaims.WireClaim(next.Record, B, Now.AddMinutes(22))!;
         Assert.Equal(UuidA, wire.PreviousUuid);
-        Assert.Null(SharedFormatClaims.WireClaim(next.Record, A)!.PreviousUuid);
+        Assert.Null(SharedFormatClaims.WireClaim(next.Record, A, Now.AddMinutes(22))!.PreviousUuid);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public sealed class SharedFormatClaimsTests
 
         // Formatted: nothing to claim, no claim on the wire.
         Assert.False(SharedFormatClaims.DecideAtAttach(done.Record, B, Now.AddHours(1)).Changed);
-        Assert.Null(SharedFormatClaims.WireClaim(done.Record, A));
+        Assert.Null(SharedFormatClaims.WireClaim(done.Record, A, Now.AddHours(1)));
     }
 
     [Fact]

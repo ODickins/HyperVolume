@@ -23,12 +23,14 @@ public sealed class SharedReviewRound3Tests : IDisposable
     [Fact]
     public async Task ATimedOutAttach_KeepsTheHolderLease_ThroughAReconcilerCycleAndADetach_UntilTheCallEnds()
     {
+        // Past the startup window (round 4 item 1c, tested on its own): only the timed-out attach decides here.
+        var pending = new PendingSharedAttaches(_f.Time);
+        _f.Time.Advance(PendingSharedAttaches.PendingFor);
         await _f.InventoryAsync();
         await _f.Create("pvc-a");
 
         var guardTime = new ManualTimeProvider(_f.Time.GetUtcNow()) { ControlsTimers = true };
         var timeout = TimeSpan.FromSeconds(30);
-        var pending = new PendingSharedAttaches(_f.Time);
         var guard = new GuardedSharedDiskHost(_f.SharedDisks, _f.RootState, timeout, guardTime, new ListLogger<GuardedSharedDiskHost>(), pending);
         var service = _f.NewService(disks: guard, pending: pending);
         using var reconciler = _f.NewReconciler(disks: guard, pending: pending);
@@ -56,7 +58,7 @@ public sealed class SharedReviewRound3Tests : IDisposable
 
         // Hyper-V finishes the abandoned attach: the record clears, and the detach now removes the disk and the lease.
         _f.SharedDisks.AttachHang.SetResult();
-        for (var wait = 0; (pending.IsPending(_f.Key("pvc-a"), _f.Vm.Id) || guard.StuckCalls > 0) && wait < 2000; wait++)
+        for (var wait = 0; (pending.IsPending(_f.Key("pvc-a"), _f.Vm.Id) || pending.RunningAttaches > 0) && wait < 2000; wait++)
         {
             await Task.Delay(5);
         }
@@ -68,23 +70,27 @@ public sealed class SharedReviewRound3Tests : IDisposable
     }
 
     [Fact]
-    public void PendingAttaches_StuckCallsBlockEveryRelease_AndAnEntryExpires()
+    public void PendingAttaches_ARunningAttachBlocksEveryRelease_AndAnEntryExpires()
     {
         var pending = new PendingSharedAttaches(_f.Time);
+        _f.Time.Advance(PendingSharedAttaches.PendingFor);
         var key = _f.Key("pvc-a");
         Assert.True(pending.MayRelease(key, _f.Vm.Id));
 
-        pending.Add(key, _f.Vm.Id, stillRunning: null);
+        // A call that already ended without a definite answer: pending for PendingFor, then expired.
+        pending.Add(key, _f.Vm.Id, Task.FromResult<DiskAttachResult>(HyperVError.Timeout("job wait (test)")));
         Assert.False(pending.MayRelease(key, _f.Vm.Id));
         Assert.True(pending.MayRelease(_f.Key("pvc-b"), _f.Vm.Id));
         _f.Time.Advance(PendingSharedAttaches.PendingFor);
         Assert.True(pending.MayRelease(key, _f.Vm.Id));
 
-        var stuck = 1;
-        pending.StuckCalls = () => stuck;
+        // An attach call still running blocks every release, until it ends.
+        var running = new TaskCompletionSource<DiskAttachResult>();
+        pending.Add(key, _f.Vm.Id, running.Task);
         Assert.False(pending.MayRelease(_f.Key("pvc-b"), _f.Vm.Id));
-        stuck = 0;
+        running.SetResult(new NoFreeScsiSlot(1, 64));
         Assert.True(pending.MayRelease(_f.Key("pvc-b"), _f.Vm.Id));
+        Assert.True(pending.MayRelease(key, _f.Vm.Id));
     }
 
     // ---- 2: a rollback keeps the creating record until the files are confirmed gone ----
