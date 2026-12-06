@@ -35,6 +35,12 @@ version** (the notes of a pre-release say so).
    `appVersion` in `charts/hypervolume-csi/Chart.yaml`, and `newTag` in `deploy/kubernetes/kustomization.yaml` (plus the
    image tags in `daemonset-node.yaml`/`deployment-resizer.yaml` if they name it); commit, push, wait for CI (green,
    including its `Release dry run` job).
+   **OCFS2 image packages, at every release** (security fixes, e.g. libssl, reach the image only this way): in
+   `src/HyperVolume.Csi.Ocfs2/Dockerfile` bump `BASE_IMAGE` to the current `debian:trixie-slim` index digest, set
+   `DEBIAN_SNAPSHOT` to the timestamp in that image's `/etc/apt/sources.list.d/debian.sources`, and check
+   `OCFS2_TOOLS_VERSION` against the snapshot (`apt-cache policy ocfs2-tools` in the new image; a new version also needs
+   the root tests, `tools/run-root-tests-ocfs2.sh`, and a look at mkfs's defaults against `Ocfs2Commands.FsFeatures`).
+   Record the new values in `docs/reference/requirements.md`.
 2. Tag the commit CI passed and push the tag:
    ```bash
    git tag -a v0.1.0 -m "HyperVolume 0.1.0"      # or v0.1.0-rc.1
