@@ -76,6 +76,20 @@ public sealed class O2cbState
 
     public SharedClusterRecord? Record { get; private set; }
 
+    /// <summary>
+    /// The cluster record's name, set as soon as the record was read or created in this process (before adopt, and
+    /// whether or not bring-up got ready): the only cluster the shutdown leave may tear down.
+    /// </summary>
+    public string? KnownClusterName { get; private set; }
+
+    public void SetKnownClusterName(string clusterName)
+    {
+        lock (_gate)
+        {
+            KnownClusterName = clusterName;
+        }
+    }
+
     public SharedClusterNode? Me { get; private set; }
 
     public NodeIdentity? Identity { get; private set; }
@@ -184,13 +198,20 @@ public sealed class O2cbManager(
 
     public NodeLock? NodeLock { get; private set; }
 
+    /// <summary>Takes the node-wide lock if this process doesn't hold it yet (waits up to the lock wait).</summary>
+    internal async Task<bool> TakeNodeLockAsync(CancellationToken cancellationToken)
+    {
+        NodeLock ??= await O2cb.NodeLock.AcquireAsync(options.NodeLockPath, timings.NodeLockWait, time, logger, cancellationToken).ConfigureAwait(false);
+        return NodeLock is not null;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (NodeLock is null && !stoppingToken.IsCancellationRequested)
         {
             try
             {
-                NodeLock = await O2cb.NodeLock.AcquireAsync(options.NodeLockPath, timings.NodeLockWait, time, logger, stoppingToken).ConfigureAwait(false);
+                await TakeNodeLockAsync(stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -340,6 +361,7 @@ public sealed class O2cbManager(
         }
 
         var current = (SharedClusterRecord)record.Value!;
+        state.SetKnownClusterName(current.ClusterName);
         if (!_seedWarned && ClusterRecordRules.SeedDifferences(current, options.Seed) is { Count: > 0 } differences)
         {
             _seedWarned = true;
@@ -1038,8 +1060,9 @@ public sealed class LeaveOnShutdown(O2cbManager manager, O2cbState state, Cluste
             }
 
             state.SetNotReady("the OCFS2 driver is shutting down");
-            // The record's cluster name, never the Helm seed's (the record wins after its first creation).
-            var outcome = await leaver.LeaveAsync(state.Record?.ClusterName, state.StorageId, cancellationToken).ConfigureAwait(false);
+            // The record's cluster name, never the Helm seed's (the record wins after its first creation), and never "the
+            // single cluster in configfs": with the record never read in this process, the cluster there may be foreign.
+            var outcome = await leaver.LeaveAsync(state.Record?.ClusterName ?? state.KnownClusterName, state.StorageId, cancellationToken, singleClusterFallback: false).ConfigureAwait(false);
             logger.LogInformation("Shutdown leave: {Outcome}", outcome.Value switch
             {
                 LeftCluster left => "left (" + left.Detail + ")",

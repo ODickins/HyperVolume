@@ -271,8 +271,16 @@ public sealed class FakeMounter : IMounter
         return Task.FromResult<MountResult>(new MountDone());
     }
 
+    /// <summary>Every unmount fails (EBUSY) and leaves the mount.</summary>
+    public bool UnmountFails { get; set; }
+
     public Task<MountResult> UnmountAsync(string target, CancellationToken cancellationToken)
     {
+        if (UnmountFails && _mounts.ContainsKey(target))
+        {
+            return Task.FromResult<MountResult>(new MountFailed($"umount {target}: target is busy"));
+        }
+
         if (_mounts.TryRemove(target, out _))
         {
             Unmounted.Add(target);

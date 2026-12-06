@@ -13,7 +13,7 @@ namespace HyperVolume.Csi.Ocfs2.Tests.O2cb;
 /// <summary>One node's o2cb manager over fakes and the shared fake agent model.</summary>
 public sealed class ManagerNode
 {
-    public ManagerNode(FakeAgentModel model, Guid vmId, string hostname, string nodeName, string ip, FakeLeases? leases = null, O2cbSeed? seed = null)
+    public ManagerNode(FakeAgentModel model, Guid vmId, string hostname, string nodeName, string ip, FakeLeases? leases = null, O2cbSeed? seed = null, string? pluginDir = null)
     {
         Agent = new ModelSharedAgent(model, vmId);
         Locator = new FakeLocator(model, vmId);
@@ -28,6 +28,11 @@ public sealed class ManagerNode
             ScsiFreeSlots = 40,
         }, DateTimeOffset.UtcNow);
         var options = new Ocfs2Options { Mode = Ocfs2Mode.Node, NodeName = nodeName, HostIp = ip, Seed = seed ?? O2cbSeed.Default, KeyFile = "/k" };
+        if (pluginDir is not null)
+        {
+            options = options with { PluginDir = pluginDir };
+        }
+
         var timings = new O2cbTimings(TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(10), TimeSpan.Zero, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60),
             TimeSpan.FromSeconds(1), new DeviceWaitOptions(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(10)));
         var format = new ClaimedFormat(Agent, Inspector, Operations, TimeProvider.System, Log.For<ClaimedFormat>());

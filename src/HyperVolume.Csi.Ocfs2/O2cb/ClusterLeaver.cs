@@ -23,13 +23,24 @@ public union LeaveOutcome(LeftCluster, StayedInCluster, LeaveRefused);
 public sealed class ClusterLeaver(
     IMountScanner scanner, IConfigfs configfs, INodeHost host, ISharedAgentClient agent, IOcfs2Events? events, ILogger<ClusterLeaver> logger)
 {
-    /// <param name="clusterName">The cluster record's name; null = the single cluster in configfs (none or several → nothing torn down).</param>
-    public async Task<LeaveOutcome> LeaveAsync(string? clusterName, string? storageId, CancellationToken cancellationToken)
+    /// <param name="clusterName">The cluster record's name; null = unknown.</param>
+    /// <param name="singleClusterFallback">
+    /// With the name unknown: true (<c>--mode leave</c>, an administrator's command) tears down the single cluster in
+    /// configfs (none or several → nothing); false (the shutdown leave) refuses, since the cluster there may be foreign.
+    /// </param>
+    public async Task<LeaveOutcome> LeaveAsync(string? clusterName, string? storageId, CancellationToken cancellationToken, bool singleClusterFallback = true)
     {
         if (LeaveRules.Decide(scanner.Scan()).Value is StayInCluster stay)
         {
             logger.LogInformation("Not leaving the OCFS2 cluster: {Reason}", stay.Reason);
             return new StayedInCluster(stay.Reason);
+        }
+
+        if (clusterName is null && !singleClusterFallback)
+        {
+            const string unknown = "this process never read the cluster record, so it doesn't know which OCFS2 cluster is its own: nothing torn down, the heartbeat volume stays attached";
+            logger.LogWarning("Not leaving the OCFS2 cluster: {Reason}", unknown);
+            return new LeaveRefused(unknown);
         }
 
         var snapshot = configfs.Read();

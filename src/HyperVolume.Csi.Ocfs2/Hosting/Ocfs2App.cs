@@ -282,7 +282,7 @@ public static class Ocfs2App
             clusterName = recordReply.Record?.ClusterName;
         }
 
-        var outcome = await provider.GetRequiredService<ClusterLeaver>().LeaveAsync(clusterName, storageId, CancellationToken.None).ConfigureAwait(false);
+        var outcome = await provider.GetRequiredService<ClusterLeaver>().LeaveAsync(clusterName, storageId, CancellationToken.None, singleClusterFallback: true).ConfigureAwait(false);
         switch (outcome.Value)
         {
             case LeftCluster left:
