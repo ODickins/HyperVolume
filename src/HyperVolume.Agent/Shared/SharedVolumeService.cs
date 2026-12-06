@@ -44,7 +44,8 @@ public sealed class SharedVolumeService(
     IClusterVmSettingsLookup clusterSettings,
     TimeProvider timeProvider,
     ILogger<SharedVolumeService> logger,
-    LeaseHoldState? holdState = null)
+    LeaseHoldState? holdState = null,
+    PendingSharedAttaches? pendingAttaches = null)
 {
     /// <summary>Smallest shared volume: the OCFS2 driver asks for at least 1 GiB; the agent only needs a valid VHD Set.</summary>
     public const long MinSizeBytes = VolumeRequestHandler.MinSizeBytes;
@@ -290,7 +291,18 @@ public sealed class SharedVolumeService(
                 // only disk.vhds, the members the record lists and the one Hyper-V reported inside the folder, and the record.
                 logger.LogInformation("Rolling back shared volume {Volume} ('creating', {Made}): {Files}", target.Key, createdNow ? "made by this request" : "left by an earlier attempt",
                     string.Join(", ", record.Members.Union(previousMembers).Prepend(SharedVolumeFiles.DiskFileName)));
-                RollBack(target, record with { Members = [.. record.Members.Union(previousMembers, StringComparer.OrdinalIgnoreCase)] });
+                var rollBack = record with { Members = [.. record.Members.Union(previousMembers, StringComparer.OrdinalIgnoreCase)] };
+                if (!RollBack(target, rollBack))
+                {
+                    // Keep the members known to the record, so the retry can finish the roll-back.
+                    if (await SharedFileStore.WriteRecordAsync(target.RecordPath, rollBack, cancellationToken).ConfigureAwait(false) is { } keepError)
+                    {
+                        logger.LogWarning("Could not record the members of shared volume {Volume}: {Error}", target.Key, keepError);
+                    }
+
+                    return Error(ErrorCode.NotReady, $"Shared volume {target.Key} can't be created here (the storage doesn't support shared VHD Sets), and removing its files didn't finish; retry.");
+                }
+
                 return Refused(SharedRefusalReason.SharedVolumesUnavailable, UnavailableMessage);
             case HyperVError hyperVError:
                 logger.LogError("Could not validate persistent reservations for shared volume {Volume}: {Error}", target.Key, hyperVError.Message);
@@ -345,12 +357,26 @@ public sealed class SharedVolumeService(
     }
 
     /// <summary>Removes the files the same create just made (storage can't share): the <c>.vhds</c>, its member and the record.</summary>
-    private void RollBack(Target target, SharedVolumeRecord record)
+    /// <returns>
+    /// True when the disk, its members and the record are gone. The record goes last, and only once the disk and every
+    /// member are confirmed gone (three-way stat): otherwise the <c>creating</c> record stays, so a retry finishes it.
+    /// </returns>
+    private bool RollBack(Target target, SharedVolumeRecord record)
     {
-        foreach (var path in new[] { target.DiskPath }.Concat(record.Members.Select(m => Path.Combine(target.Folder, m))).Append(target.RecordPath))
+        var files = record.Members.Select(m => Path.Combine(target.Folder, m)).Prepend(target.DiskPath).ToList();
+        foreach (var path in files)
         {
             SharedFileStore.TryDelete(path);
         }
+
+        if (files.FirstOrDefault(path => StatFile(path).Value is not VolumeFileNotFound) is { } left)
+        {
+            logger.LogWarning("Rolling back shared volume {Volume}: {File} is still there (or can't be checked); its 'creating' record is kept for a retry", target.Key, Path.GetFileName(left));
+            return false;
+        }
+
+        SharedFileStore.TryDelete(target.RecordPath);
+        return true;
     }
 
     // ---- attach ----
@@ -686,6 +712,15 @@ public sealed class SharedVolumeService(
 
         using var volumeLock = await locks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
         using var changeMark = locks.MarkChangedOnExit(target.Key);
+
+        // A timed-out attach of this volume to this VM may still complete (or VHD Set calls are stuck): detaching and
+        // releasing now could leave the disk attached later with no holder lease. Nothing is done until it can't.
+        if (pendingAttaches?.MayRelease(target.Key, target.VmId) == false)
+        {
+            LogThrottled(target.VmId, "Detach of shared volume {Volume} for VM {VmId} waits: an earlier attach may still complete in Hyper-V (or VHD Set calls are stuck); answered notReady", target.Key, target.VmId);
+            return Error(ErrorCode.NotReady, $"An earlier attach of shared volume {target.Key} to this VM may still be completing in Hyper-V; retry the detach.");
+        }
+
         if (await FindMachinesAsync(target.VmId, cancellationToken).ConfigureAwait(false) is not { } machines)
         {
             return Error(ErrorCode.NotReady, VolumeRequestHandler.HyperVUnavailableMessage);
@@ -1217,8 +1252,16 @@ public sealed class SharedVolumeService(
             }
         }
 
+        // Setting heartbeatRegionUuid needs the heartbeat volume formatted with that UUID (its volume.json, same folder).
+        string? heartbeatFsUuid = null;
+        if (request.Record.HeartbeatRegionUuid is not null && stored?.HeartbeatRegionUuid is null
+            && (await SharedFileStore.ReadRecordAsync(target.RecordPath, target.Key, cancellationToken).ConfigureAwait(false)).Value is SharedRecordFound { Record: { Formatted: true, FsUuid: { } fsUuid } })
+        {
+            heartbeatFsUuid = fsUuid;
+        }
+
         var decision = SharedClusterRecordRules.Check(stored, request.Record, request.ExpectedGeneration, target.VmId, Enabled, now,
-            oldVm => holdsHeartbeat.GetValueOrDefault(oldVm, true));
+            oldVm => holdsHeartbeat.GetValueOrDefault(oldVm, true), heartbeatFsUuid);
         if (decision.Value is ClusterRecordPutAllowed allowed)
         {
             if ((await SharedFileStore.WriteAtomicAsync(recordPath, SharedFileStore.Serialize(allowed.Record), cancellationToken).ConfigureAwait(false)) is { } writeError)

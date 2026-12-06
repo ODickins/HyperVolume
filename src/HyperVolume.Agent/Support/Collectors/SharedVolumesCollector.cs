@@ -16,6 +16,27 @@ public sealed class SharedVolumesCollector : ISupportCollector
 
     public TimeSpan Timeout(SupportContext context) => context.Options.CollectorTimeout;
 
+    /// <summary>
+    /// <see cref="IfPresent"/> within the snapshot's root timeout (on a thread, as the root check: a hung CSV can't hold
+    /// the snapshot up); no answer in time → not registered.
+    /// </summary>
+    public static async Task<IReadOnlyList<ISupportCollector>> IfPresentAsync(string? root, TimeSpan timeout, TimeProvider time)
+    {
+        if (root is null)
+        {
+            return [];
+        }
+
+        try
+        {
+            return await Task.Run(() => IfPresent(root), CancellationToken.None).WaitAsync(timeout, time).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return [];
+        }
+    }
+
     /// <summary>The collector, only when <c>VhdRoot\_shared</c> exists (a failed stat counts as absent: nothing to add).</summary>
     public static IReadOnlyList<ISupportCollector> IfPresent(string? root)
     {

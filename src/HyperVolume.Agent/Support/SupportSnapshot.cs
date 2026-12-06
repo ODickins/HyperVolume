@@ -148,7 +148,7 @@ public sealed class SupportSnapshot(SupportEnvironment environment)
         var collectors = env.Collectors ?? DefaultCollectors();
 
         // Plan 07: the shared-volume metadata collector only when VhdRoot\_shared exists (no _shared → manifest unchanged).
-        if (env.Collectors is null && SharedVolumesCollector.IfPresent(root.Usable) is { Count: > 0 } shared)
+        if (env.Collectors is null && await SharedVolumesCollector.IfPresentAsync(root.Usable, env.RootTimeout, env.Time).ConfigureAwait(false) is { Count: > 0 } shared)
         {
             collectors = [.. collectors, .. shared];
         }

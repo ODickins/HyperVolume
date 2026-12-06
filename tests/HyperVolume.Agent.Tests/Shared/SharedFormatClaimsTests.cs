@@ -76,7 +76,11 @@ public sealed class SharedFormatClaimsTests
         Assert.Equal(ErrorCode.LeaseConflict, Assert.IsType<FormatRefused>(SharedFormatClaims.Apply(renewed, A, 1, SharedFormatAction.Renew, null, false, Now.AddMinutes(20)).Value).Code);
         Assert.Equal(ErrorCode.LeaseConflict, Assert.IsType<FormatRefused>(SharedFormatClaims.Apply(renewed, A, 1, SharedFormatAction.Done, UuidA, false, Now.AddMinutes(21)).Value).Code);
 
-        var next = SharedFormatClaims.DecideAtAttach(renewed, B, Now.AddMinutes(20));
+        // Within the clock-skew margin after expiry nobody else may claim yet (another host's clock may lag).
+        Assert.Equal(TimeSpan.FromMinutes(2), SharedFormatClaims.ClockSkewMargin);
+        Assert.False(SharedFormatClaims.DecideAtAttach(renewed, B, Now.AddMinutes(21)).Changed);
+
+        var next = SharedFormatClaims.DecideAtAttach(renewed, B, Now.AddMinutes(22));
         Assert.True(next.Changed);
         Assert.Equal(2, next.Record.Claim!.Generation);
         Assert.Equal(B, next.Record.Claim.VmId);
@@ -133,10 +137,10 @@ public sealed class SharedFormatClaimsTests
     public void Generation_OfAStaleClaimant_IsRefused_AfterATakeOver()
     {
         var first = ClaimedBy(A, Now);
-        var second = SharedFormatClaims.DecideAtAttach(first, A, Now.AddMinutes(21)).Record;
+        var second = SharedFormatClaims.DecideAtAttach(first, A, Now.AddMinutes(23)).Record;
         Assert.Equal(2, second.Claim!.Generation);
-        Assert.Equal(ErrorCode.LeaseConflict, Assert.IsType<FormatRefused>(SharedFormatClaims.Apply(second, A, 1, SharedFormatAction.Renew, null, false, Now.AddMinutes(22)).Value).Code);
-        Assert.IsType<FormatAccepted>(SharedFormatClaims.Apply(second, A, 2, SharedFormatAction.Renew, null, false, Now.AddMinutes(22)).Value);
+        Assert.Equal(ErrorCode.LeaseConflict, Assert.IsType<FormatRefused>(SharedFormatClaims.Apply(second, A, 1, SharedFormatAction.Renew, null, false, Now.AddMinutes(24)).Value).Code);
+        Assert.IsType<FormatAccepted>(SharedFormatClaims.Apply(second, A, 2, SharedFormatAction.Renew, null, false, Now.AddMinutes(24)).Value);
     }
 
     [Fact]

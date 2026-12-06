@@ -27,6 +27,9 @@ public sealed class FakeSharedDiskHost(FakeHyperVHost hyperV) : ISharedDiskHost
 
     public HyperVError? AttachError { get; set; }
 
+    /// <summary>When set, attaches hang until it completes (an abandoned call), then attach.</summary>
+    public TaskCompletionSource? AttachHang { get; set; }
+
     public string? InfoError { get; set; }
 
     public string? MembersError { get; set; }
@@ -73,6 +76,13 @@ public sealed class FakeSharedDiskHost(FakeHyperVHost hyperV) : ISharedDiskHost
     public async Task<DiskAttachResult> AttachSharedDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
     {
         Calls.Add($"attach {vmId}");
+        if (AttachHang is { } hang)
+        {
+            // Stuck in Hyper-V (ignores its token, as a hung native call does); attaches when released.
+            await hang.Task.ConfigureAwait(false);
+            return await hyperV.AttachDiskAsync(vmId, path, CancellationToken.None);
+        }
+
         if (AttachThenFail)
         {
             // Hyper-V attached the disk but the call still reported a failure.
@@ -242,19 +252,20 @@ public sealed class SharedFixture : IDisposable
 
     public VirtualMachine Vm { get; private set; }
 
-    public SharedVolumeService NewService(SharedVolumeLocks? locks = null) => new(
-        RootState, Inventory, PoolFolders, new PlainPoolFolderCreator(), Listing, SharedDisks, Holders, locks ?? SharedLocks, new PoolLocks(),
+    public SharedVolumeService NewService(SharedVolumeLocks? locks = null, ISharedDiskHost? disks = null, PendingSharedAttaches? pending = null, Func<string, VolumeFileStat>? statFile = null) => new(
+        RootState, Inventory, PoolFolders, new PlainPoolFolderCreator(), Listing, disks ?? SharedDisks, Holders, locks ?? SharedLocks, new PoolLocks(),
         new PoolQuotaLock(new ListLogger<PoolQuotaLock>()),
         new LivePoolSettings(TestPools.Catalog(Pools, ReconcilerOptions), ClusterConfig, new ListLogger<LivePoolSettings>()), VmLocks,
         new PoolCapacity(DiskSpace, Opt.Of(new CapacityOptions()), new VirtualDiskSizeCache(HyperV)), Opt.Of(new CapacityOptions()), SharedOptions,
-        ClusterConfig, ClusterSettings, Time, ServiceLog)
+        ClusterConfig, ClusterSettings, Time, ServiceLog, pendingAttaches: pending)
     {
+        StatFile = statFile ?? VolumeFiles.Stat,
         VolumeLockTimeout = TimeSpan.FromMilliseconds(300),
     };
 
-    public SharedVolumeReconciler NewReconciler(ListLogger<SharedVolumeReconciler>? log = null, SharedHyperVListing? listing = null) => new(
-        Opt.Of(ReconcilerOptions), Opt.Of(LeaseOptions), SharedOptions, RootState, ClusterConfig, listing ?? Listing, SharedDisks, Holders, SharedLocks,
-        TestPools.Catalog(Pools, ReconcilerOptions), ClusterSettings, ClusterVms, new SharedVolumeInventory(), Time, log ?? new ListLogger<SharedVolumeReconciler>())
+    public SharedVolumeReconciler NewReconciler(ListLogger<SharedVolumeReconciler>? log = null, SharedHyperVListing? listing = null, ISharedDiskHost? disks = null, PendingSharedAttaches? pending = null) => new(
+        Opt.Of(ReconcilerOptions), Opt.Of(LeaseOptions), SharedOptions, RootState, ClusterConfig, listing ?? Listing, disks ?? SharedDisks, Holders, SharedLocks,
+        TestPools.Catalog(Pools, ReconcilerOptions), ClusterSettings, ClusterVms, new SharedVolumeInventory(), Time, log ?? new ListLogger<SharedVolumeReconciler>(), pendingAttaches: pending)
     {
         VolumeLockWait = TimeSpan.FromMilliseconds(100),
     };

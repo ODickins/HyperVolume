@@ -46,7 +46,8 @@ public static class SharedClusterRecordRules
         Guid caller,
         bool sharedVolumesEnabled,
         DateTimeOffset now,
-        Func<Guid, bool> oldVmHoldsHeartbeat)
+        Func<Guid, bool> oldVmHoldsHeartbeat,
+        string? heartbeatFsUuid = null)
     {
         ArgumentNullException.ThrowIfNull(proposed);
         ArgumentNullException.ThrowIfNull(oldVmHoldsHeartbeat);
@@ -62,7 +63,9 @@ public static class SharedClusterRecordRules
                 return new ClusterRecordFeatureDisabled("Shared volumes aren't enabled on this storage (cluster.json SharedVolumes.Enabled), so a new cluster record can't be created.");
             }
 
-            return CheckCreate(proposed, caller);
+            return HeartbeatProblem(null, proposed, heartbeatFsUuid) is { } createProblem
+                ? new ClusterRecordChangeRefused(createProblem)
+                : CheckCreate(proposed, caller);
         }
 
         if (expectedGeneration != stored.Generation)
@@ -88,6 +91,11 @@ public static class SharedClusterRecordRules
         if (stored.HeartbeatRegionUuid is { } hb && !string.Equals(hb, proposed.HeartbeatRegionUuid, StringComparison.Ordinal))
         {
             return new ClusterRecordChangeRefused("heartbeatRegionUuid is set once and never changes.");
+        }
+
+        if (HeartbeatProblem(stored, proposed, heartbeatFsUuid) is { } heartbeatProblem)
+        {
+            return new ClusterRecordChangeRefused(heartbeatProblem);
         }
 
         var before = stored.Nodes.GroupBy(n => n.Number).ToDictionary(g => g.Key, g => g.First());
@@ -204,6 +212,27 @@ public static class SharedClusterRecordRules
         }
 
         return new ClusterRecordPutAllowed(proposed with { Generation = 1 }, Rebound: false);
+    }
+
+    /// <summary>
+    /// A put that sets <c>heartbeatRegionUuid</c> (none stored yet) must name the heartbeat volume's own filesystem: the
+    /// <c>_o2hb</c> volume is formatted and its <c>volume.json.fsUuid</c> (<paramref name="heartbeatFsUuid"/>; null when it
+    /// isn't formatted or has no record) equals it. Null = fine.
+    /// </summary>
+    private static string? HeartbeatProblem(SharedClusterRecord? stored, SharedClusterRecord proposed, string? heartbeatFsUuid)
+    {
+        if (proposed.HeartbeatRegionUuid is not { } uuid || stored?.HeartbeatRegionUuid is not null)
+        {
+            return null;
+        }
+
+        if (heartbeatFsUuid is null)
+        {
+            return "heartbeatRegionUuid can only be set once the heartbeat volume (_o2hb) is formatted.";
+        }
+
+        var same = Guid.TryParse(uuid, out var a) && Guid.TryParse(heartbeatFsUuid, out var b) ? a == b : string.Equals(uuid, heartbeatFsUuid, StringComparison.OrdinalIgnoreCase);
+        return same ? null : "heartbeatRegionUuid must be the heartbeat volume's filesystem UUID (its volume.json fsUuid).";
     }
 
     /// <summary>Field rules every stored record must meet (also used by the host commands before they write).</summary>

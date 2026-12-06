@@ -123,13 +123,12 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
             var (result, error) = InvokeAndWait(session, service, "ValidatePersistentReservationSupport", parameters);
             using (result)
             {
-                // A job that ends in an error state means "not supported here"; a failed call (returned N) is an error.
-                // Hyper-V may refuse a folder argument either way: the caller validates the .vhds itself after any
-                // folder result that isn't "supported", and decides only from that.
+                // Only a job error whose text clearly says "not supported" means unsupported storage; any other job
+                // error or failed call is a HyperVError (retryable; verify on a host which texts Hyper-V gives).
                 return error switch
                 {
                     null => new SharedStorageSupported(),
-                    { Code: var code } when code.StartsWith("job error", StringComparison.Ordinal) => new SharedStorageUnsupported(error.Description),
+                    _ when SaysNotSupported(error) => new SharedStorageUnsupported(error.Description),
                     _ => new HyperVError($"ValidatePersistentReservationSupport for {path}: {error}", error.Code),
                 };
             }
@@ -248,6 +247,26 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
             return new CriticalErrorActionRead(CriticalErrorActionFrom(settings.CimInstanceProperties["AutomaticCriticalErrorAction"]?.Value));
         });
 
+    /// <summary>
+    /// Only a job that clearly says the storage doesn't support persistent reservations is "unsupported" (the create is
+    /// then rolled back); any other failure is a <see cref="HyperVError"/> and the <c>creating</c> record stays for a retry.
+    /// <b>Verify on a host</b> the job's error code and text for unsupported storage; until then the match is on the text.
+    /// </summary>
+    internal static bool SaysNotSupported(WmiFailure error) =>
+        error.Code.StartsWith("job error", StringComparison.Ordinal)
+        && (error.Description.Contains("not supported", StringComparison.OrdinalIgnoreCase)
+            || error.Description.Contains("does not support", StringComparison.OrdinalIgnoreCase)
+            || error.Description.Contains("doesn't support", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The default SASD can carry a shared VHD Set (it has <c>PersistentReservationsSupported</c>), checked before a drive is
+    /// added so a host that can't share never gets an empty drive. Null = fine; otherwise why not.
+    /// </summary>
+    internal static string? SasdProblem(IEnumerable<string> propertyNames) =>
+        propertyNames.Contains("PersistentReservationsSupported", StringComparer.OrdinalIgnoreCase)
+            ? null
+            : "the default virtual hard disk settings have no PersistentReservationsSupported property (this host can't attach shared VHD Sets)";
+
     /// <summary><c>AutomaticCriticalErrorAction</c>: 0 None, 1 Pause (<b>verify on a host</b>).</summary>
     internal static VmCriticalErrorAction CriticalErrorActionFrom(object? value) =>
         (value is null ? null : Convert.ToString(value, CultureInfo.InvariantCulture)) switch
@@ -295,6 +314,11 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
             return new HyperVError("Hyper-V default disk drive / virtual hard disk settings not found");
         }
 
+        if (SasdProblem(diskDefault.CimInstanceProperties.Select(p => p.Name)) is { } sasdProblem)
+        {
+            return new HyperVError($"Not attaching shared disk {path}: {sasdProblem}");
+        }
+
         // The exclusive attach's slot rules (existing SCSI controllers only, lowest free location, one retry when
         // something outside the agent took the slot), with the same resolver and occupancy rule.
         IReadOnlyList<ScsiController> vmControllers = [];
@@ -332,18 +356,41 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
             return new HyperVError($"Adding a disk drive at SCSI {slot.ControllerNumber}:{slot.Location}: {driveError?.Description ?? "the new drive could not be found"}", driveError?.Code);
         }
 
-        using var disk = new CimInstance(diskDefault);
-        disk.CimInstanceProperties["Parent"].Value = CimHyperVHost.ObjectPath(RasdClass, driveId);
-        disk.CimInstanceProperties["HostResource"].Value = new[] { path };
-        // Shared VHD Set: persistent reservations on, no snapshot (plan 07 D2).
-        disk.CimInstanceProperties["PersistentReservationsSupported"].Value = true;
-        if (disk.CimInstanceProperties["SnapshotId"] is { } snapshot)
+        string? diskId;
+        WmiFailure? diskError;
+        try
         {
-            snapshot.Value = "";
+            using var disk = new CimInstance(diskDefault);
+            disk.CimInstanceProperties["Parent"].Value = CimHyperVHost.ObjectPath(RasdClass, driveId);
+            disk.CimInstanceProperties["HostResource"].Value = new[] { path };
+            // Shared VHD Set: persistent reservations on, no snapshot (plan 07 D2).
+            disk.CimInstanceProperties["PersistentReservationsSupported"].Value = true;
+            if (disk.CimInstanceProperties["SnapshotId"] is { } snapshot)
+            {
+                snapshot.Value = "";
+            }
+
+            (diskId, diskError) = AddResourceSetting(session, service, systemSettings, disk);
+            diskId ??= diskError is null ? FindChildInstanceId(session, SasdClass, vmId, driveId, location: null) : null;
+        }
+        catch
+        {
+            // Never leave an empty drive behind, whatever failed after it was added (best effort; the original error wins).
+            try
+            {
+                if (QuerySingle(session, $"SELECT * FROM {RasdClass} WHERE InstanceID = '{CimHyperVHost.EscapeWql(driveId)}'") is { } emptyDrive)
+                {
+                    RemoveResourceSettings(session, service, emptyDrive);
+                }
+            }
+            catch (Exception cleanupError) when (cleanupError is CimException or OperationCanceledException)
+            {
+                logger.LogWarning("Removing the empty drive left by a failed shared attach to VM {VmId} failed: {Error}", vmId, cleanupError.Message);
+            }
+
+            throw;
         }
 
-        var (diskId, diskError) = AddResourceSetting(session, service, systemSettings, disk);
-        diskId ??= diskError is null ? FindChildInstanceId(session, SasdClass, vmId, driveId, location: null) : null;
         if (diskError is not null || diskId is null)
         {
             var cleanup = QuerySingle(session, $"SELECT * FROM {RasdClass} WHERE InstanceID = '{CimHyperVHost.EscapeWql(driveId)}'") is { } emptyDrive
