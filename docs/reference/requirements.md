@@ -139,6 +139,12 @@ bash capture-sysfs.sh            # writes ./hypervolume-sysfs-capture.tar.gz
 | `livenessprobe` | v2.20.1 | `sha256:d06ac4f9242654f278d9c8a4e343b0516542bfc614218d469959c6428765e97f` | `--http-endpoint` (`--health-port` is deprecated) |
 | `csi-resizer` | v2.3.1 | `sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc` | Stage 10 (`deploy/kubernetes/deployment-resizer.yaml`; flags checked against `--help`: `--csi-address`, `--leader-election`, `--timeout`, `--handle-volume-inuse-error`, `--http-endpoint`) |
 
+- **OCFS2 driver image base (plan 07):** `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`
+  (pinned 2026-12-06; glibc 2.41, ocfs2-tools 1.8.8-3), the same base for the build stage (no Debian .NET 11 SDK image:
+  the SDK comes from dotnet-install at global.json's version; an AOT binary needs a glibc no newer than the runtime's).
+  Packages: `ocfs2-tools` `util-linux` `mount` `libssl3t64` `zlib1g` `libstdc++6` `libgcc-s1`. Build-time checks:
+  ocfs2-tools ≥ 1.8.7, `mkfs.ocfs2 -U`, the pinned mkfs arguments accepted, every tool resolves, no missing library.
+  `tools/run-root-tests-ocfs2.sh` runs in `mcr.microsoft.com/dotnet/sdk:11.0` (Ubuntu 26.04, ocfs2-tools 1.8.9).
 - **Driver image base:** `alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf`
   (3.24.4, multi-arch index digest, pinned 2026-12-03; musl 1.2.6, xfsprogs 7.0.1, e2fsprogs 1.47.4, util-linux 2.42.3).
   Build stage `mcr.microsoft.com/dotnet/sdk:11.0-alpine@sha256:52556c0fb9d0f609ae9aeab9efeeba96f4acc2f7038f7696f2235ccbdbb8e290`

@@ -10,6 +10,7 @@
     <Project Path="tests/HyperVolume.Agent.Tests/HyperVolume.Agent.Tests.csproj" />
     <Project Path="tests/HyperVolume.Csi.FakeAgent/HyperVolume.Csi.FakeAgent.csproj" />
     <Project Path="tests/HyperVolume.Csi.Ocfs2.Tests/HyperVolume.Csi.Ocfs2.Tests.csproj" />
+    <Project Path="tests/HyperVolume.Csi.Ocfs2.TopologyHost/HyperVolume.Csi.Ocfs2.TopologyHost.csproj" />
     <Project Path="tests/HyperVolume.Csi.SanityHost/HyperVolume.Csi.SanityHost.csproj" />
     <Project Path="tests/HyperVolume.Csi.Tests/HyperVolume.Csi.Tests.csproj" />
     <Project Path="tests/HyperVolume.Protocol.Tests/HyperVolume.Protocol.Tests.csproj" />

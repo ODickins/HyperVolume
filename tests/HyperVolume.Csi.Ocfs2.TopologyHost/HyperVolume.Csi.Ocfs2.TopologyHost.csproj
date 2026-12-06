@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Test-only host for test/topology (kind): the real OCFS2 driver (Ocfs2App, node mode, the chart's arguments) with an
+    in-process fake agent on a Unix socket and fake o2cb/device layers (the test project's fakes, compiled in), so the
+    external-provisioner and the scheduler can be exercised without Hyper-V or OCFS2. Never shipped.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\HyperVolume.Csi.Ocfs2.Tests\Testing\Fakes.cs" Link="Testing\Fakes.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\HyperVolume.Csi.Ocfs2\HyperVolume.Csi.Ocfs2.csproj" />
+    <ProjectReference Include="..\HyperVolume.Csi.FakeAgent\HyperVolume.Csi.FakeAgent.csproj" />
+  </ItemGroup>
+
+</Project>
