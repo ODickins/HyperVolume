@@ -16,16 +16,22 @@
     Push both tags instead of loading the image locally.
 .PARAMETER NoCache
     Build without the buildx layer cache.
+.PARAMETER Ocfs2
+    Build the OCFS2 driver image instead (src/HyperVolume.Csi.Ocfs2/Dockerfile, Debian trixie-slim + ocfs2-tools):
+    <Registry>/hypervolume-ocfs2:<Version> and :dev. Without it the existing image is built exactly as before.
 .EXAMPLE
     ./build-csi.ps1
 .EXAMPLE
     ./build-csi.ps1 -Registry registry.example.com/storage -Push
+.EXAMPLE
+    ./build-csi.ps1 -Ocfs2
 #>
 [CmdletBinding()]
 param(
     [string] $Registry = 'ghcr.io/odickins',
     [switch] $Push,
-    [switch] $NoCache
+    [switch] $NoCache,
+    [switch] $Ocfs2
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +39,7 @@ Set-StrictMode -Version Latest
 $PSNativeCommandUseErrorActionPreference = $true
 
 $root = $PSScriptRoot
-$dockerfile = Join-Path $root 'src' 'HyperVolume.Csi' 'Dockerfile'
+$dockerfile = if ($Ocfs2) { Join-Path $root 'src' 'HyperVolume.Csi.Ocfs2' 'Dockerfile' } else { Join-Path $root 'src' 'HyperVolume.Csi' 'Dockerfile' }
 
 # The single product version (CLAUDE.md "Coding conventions"), read without needing the .NET SDK.
 $props = [xml](Get-Content -Raw (Join-Path $root 'Directory.Build.props'))
@@ -50,7 +56,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
     catch { $revision = 'unknown' }   # not a git checkout (e.g. a source archive)
 }
 
-$image = "$($Registry.TrimEnd('/'))/hypervolume-csi"
+$image = "$($Registry.TrimEnd('/'))/$(if ($Ocfs2) { 'hypervolume-ocfs2' } else { 'hypervolume-csi' })"
 $tags = @("${image}:$version", "${image}:dev")
 
 $arguments = @(

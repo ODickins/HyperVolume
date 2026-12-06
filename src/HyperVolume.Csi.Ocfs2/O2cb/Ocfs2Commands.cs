@@ -38,10 +38,14 @@ public static class Ocfs2Tools
 public static partial class Ocfs2Commands
 {
     /// <summary>
-    /// The pinned feature list, fixed against ocfs2-tools 1.8.9's defaults so a newer mkfs can't change the on-disk
-    /// format. clusterinfo is required by --global-heartbeat. (Recorded by the root test's <c>debugfs.ocfs2 -R stats</c>.)
+    /// The pinned feature list: every feature ocfs2-tools 1.8.8/1.8.9 turn on by default with --global-heartbeat
+    /// (<c>mkfs.ocfs2 --dry-run</c> lists sparse extended-slotmap backup-super unwritten inline-data strict-journal-super
+    /// metaecc xattr indexed-dirs refcount discontig-bg clusterinfo append-dio), named explicitly, and quotas off, so a
+    /// newer mkfs can't change the on-disk format. clusterinfo is required by --global-heartbeat; append-dio needs
+    /// kernel 4.6+. strict-journal-super is always on and can't be named (mkfs refuses it: found by the root test).
     /// </summary>
-    public const string FsFeatures = "backup-super,sparse,unwritten,inline-data,extended-slotmap,xattr,indexed-dirs,refcount,discontig-bg,clusterinfo,metaecc,nousrquota,nogrpquota";
+    public const string FsFeatures =
+        "backup-super,sparse,extended-slotmap,inline-data,metaecc,xattr,indexed-dirs,refcount,discontig-bg,clusterinfo,unwritten,append-dio,nousrquota,nogrpquota";
 
     public static readonly TimeSpan MkfsTimeout = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan ToolTimeout = TimeSpan.FromSeconds(60);
