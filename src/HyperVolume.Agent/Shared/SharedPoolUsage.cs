@@ -15,7 +15,14 @@ public union SharedUsageResult(SharedUsageNow, SharedUsageUnknown);
 /// </summary>
 public static class SharedPoolUsage
 {
-    public static SharedUsageResult Measure(string root, string pool)
+    public static SharedUsageResult Measure(string root, string pool) =>
+        MeasureAsync(root, pool, (path, key, _) => Task.FromResult(SharedFileStore.ReadRecord(path, key)), CancellationToken.None).GetAwaiter().GetResult();
+
+    /// <summary><see cref="Measure"/> for async callers (a locked record's retries never block a thread).</summary>
+    public static Task<SharedUsageResult> MeasureAsync(string root, string pool, CancellationToken cancellationToken = default) =>
+        MeasureAsync(root, pool, SharedFileStore.ReadRecordAsync, cancellationToken);
+
+    private static async Task<SharedUsageResult> MeasureAsync(string root, string pool, Func<string, SharedVolumeKey, CancellationToken, Task<SharedRecordRead>> read, CancellationToken cancellationToken)
     {
         // Never through a reparse point: _shared or the pool folder being one, or unlistable, is "unknown" (fail closed).
         if (SharedVolumeFiles.IsReparsePoint(SharedVolumeFiles.SharedRoot(root))
@@ -34,7 +41,7 @@ public static class SharedPoolUsage
                 continue;
             }
 
-            switch (SharedFileStore.ReadRecord(Path.Combine(folder, SharedVolumeFiles.RecordFileName), new SharedVolumeKey(pool, name)).Value)
+            switch ((await read(Path.Combine(folder, SharedVolumeFiles.RecordFileName), new SharedVolumeKey(pool, name), cancellationToken).ConfigureAwait(false)).Value)
             {
                 case SharedRecordFound found:
                     bytes += found.Record.SizeBytes;

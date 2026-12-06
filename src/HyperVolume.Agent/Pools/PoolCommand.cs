@@ -365,7 +365,7 @@ public static class PoolCommand
             // HyperVolume created (its _keys\<pool>.lock exists): never a name that was simply never configured.
             if (deleteKey && File.Exists(keyPath) && File.Exists(PoolKeyFiles.LockPathFor(poolPath)))
             {
-                if (Directory.Exists(poolPath) && !await PoolIsEmptyAsync(poolPath, pool, context, holds, cancellationToken).ConfigureAwait(false))
+                if (Directory.Exists(poolPath) ? !await PoolIsEmptyAsync(poolPath, pool, context, holds, cancellationToken).ConfigureAwait(false) : !SharedPoolIsEmpty(poolPath, pool, context))
                 {
                     return new Refused(ExitFailure);
                 }
@@ -378,7 +378,7 @@ public static class PoolCommand
             return new Refused(ExitFailure);
         }
 
-        if (Directory.Exists(poolPath) && !await PoolIsEmptyAsync(poolPath, pool, context, holds, cancellationToken).ConfigureAwait(false))
+        if (Directory.Exists(poolPath) ? !await PoolIsEmptyAsync(poolPath, pool, context, holds, cancellationToken).ConfigureAwait(false) : !SharedPoolIsEmpty(poolPath, pool, context))
         {
             return new Refused(ExitFailure);
         }
@@ -471,7 +471,15 @@ public static class PoolCommand
                 return false;
         }
 
-        // Plan 07: shared (OCFS2) volumes and the heartbeat volume count too. No _shared\<pool> → exactly as before.
+        return SharedPoolIsEmpty(poolPath, pool, context);
+    }
+
+    /// <summary>
+    /// Plan 07: shared (OCFS2) volumes and the heartbeat volume count too, whether or not the exclusive pool folder exists.
+    /// No <c>_shared\&lt;pool&gt;</c> → true, exactly as before. Writes why not.
+    /// </summary>
+    private static bool SharedPoolIsEmpty(string poolPath, string pool, PoolCommandContext context)
+    {
         if (Shared.SharedVolumeFiles.PoolInUse(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(poolPath)) ?? poolPath, pool) is { } shared)
         {
             context.Error.ErrorLine("Refused:", $"pool '{pool}' still has shared volumes ({shared}).");

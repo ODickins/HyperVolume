@@ -45,9 +45,24 @@ public static class SharedFileStore
     private const int ErrorLockViolation = 33;
 
     /// <summary>Three-way read of <c>volume.json</c>: absent (file or folder not found) / a valid record for <paramref name="key"/> / can't tell.</summary>
-    public static SharedRecordRead ReadRecord(string path, SharedVolumeKey key)
+    public static SharedRecordRead ReadRecord(string path, SharedVolumeKey key) =>
+        ParseRecord(ReadBytesAsync(path, SharedVolumeRecord.MaxBytes, SleepDelay, CancellationToken.None).GetAwaiter().GetResult(), key);
+
+    /// <summary><see cref="ReadRecord"/> for async callers: a sharing violation's retries wait with <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.</summary>
+    public static async Task<SharedRecordRead> ReadRecordAsync(string path, SharedVolumeKey key, CancellationToken cancellationToken = default) =>
+        ParseRecord(await ReadBytesAsync(path, SharedVolumeRecord.MaxBytes, AsyncDelay, cancellationToken).ConfigureAwait(false), key);
+
+    /// <summary>Three-way read of a pool's <c>cluster.json</c> (no lock).</summary>
+    public static ClusterRecordRead ReadClusterRecord(string path) =>
+        ParseClusterRecord(ReadBytesAsync(path, MaxClusterRecordBytes, SleepDelay, CancellationToken.None).GetAwaiter().GetResult());
+
+    /// <summary><see cref="ReadClusterRecord"/> for async callers.</summary>
+    public static async Task<ClusterRecordRead> ReadClusterRecordAsync(string path, CancellationToken cancellationToken = default) =>
+        ParseClusterRecord(await ReadBytesAsync(path, MaxClusterRecordBytes, AsyncDelay, cancellationToken).ConfigureAwait(false));
+
+    private static SharedRecordRead ParseRecord((byte[]? Bytes, string? Problem) read, SharedVolumeKey key)
     {
-        switch (ReadBytes(path, SharedVolumeRecord.MaxBytes))
+        switch (read)
         {
             case (null, null):
                 return new SharedRecordAbsent();
@@ -75,10 +90,9 @@ public static class SharedFileStore
         }
     }
 
-    /// <summary>Three-way read of a pool's <c>cluster.json</c> (no lock).</summary>
-    public static ClusterRecordRead ReadClusterRecord(string path)
+    private static ClusterRecordRead ParseClusterRecord((byte[]? Bytes, string? Problem) read)
     {
-        switch (ReadBytes(path, MaxClusterRecordBytes))
+        switch (read)
         {
             case (null, null):
                 return new SharedRecordAbsent();
@@ -105,12 +119,23 @@ public static class SharedFileStore
     /// <summary>Writes <c>volume.json</c> atomically. Null = written; otherwise why not (for the log).</summary>
     public static string? WriteRecord(string path, SharedVolumeRecord record) => WriteAtomic(path, Serialize(record));
 
+    /// <summary><see cref="WriteRecord"/> for async callers.</summary>
+    public static Task<string?> WriteRecordAsync(string path, SharedVolumeRecord record, CancellationToken cancellationToken = default) =>
+        WriteAtomicAsync(path, Serialize(record), cancellationToken);
+
     /// <summary>
     /// Writes <paramref name="content"/> to a temp file beside <paramref name="path"/> (write-through, flushed, given the
     /// protected DACL), then moves it over <paramref name="path"/>, retrying a sharing violation briefly with jitter (a
     /// reader on another node). Null = written; otherwise the reason. The temp file never survives a failure.
     /// </summary>
-    public static string? WriteAtomic(string path, byte[] content)
+    public static string? WriteAtomic(string path, byte[] content) =>
+        WriteAtomicAsync(path, content, SleepDelay, CancellationToken.None).GetAwaiter().GetResult();
+
+    /// <summary><see cref="WriteAtomic"/> for async callers: the retries wait with <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.</summary>
+    public static Task<string?> WriteAtomicAsync(string path, byte[] content, CancellationToken cancellationToken = default) =>
+        WriteAtomicAsync(path, content, AsyncDelay, cancellationToken);
+
+    private static async Task<string?> WriteAtomicAsync(string path, byte[] content, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
     {
         var temp = SharedVolumeFiles.TempPathFor(path);
         try
@@ -131,7 +156,7 @@ public static class SharedFileStore
                 }
                 catch (Exception ex) when (attempt < Attempts && (ex is UnauthorizedAccessException || (ex is IOException io && IsContention(io))))
                 {
-                    Thread.Sleep(TimeSpan.FromMilliseconds(Random.Shared.Next(20, 80) * attempt));
+                    await delay(TimeSpan.FromMilliseconds(Random.Shared.Next(20, 80) * attempt), cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -141,6 +166,16 @@ public static class SharedFileStore
             return ex.Message;
         }
     }
+
+    /// <summary>The CLI's (synchronous) retry wait: the returned task is already complete.</summary>
+    internal static readonly Func<TimeSpan, CancellationToken, Task> SleepDelay = (wait, _) =>
+    {
+        Thread.Sleep(wait);
+        return Task.CompletedTask;
+    };
+
+    /// <summary>The service's retry wait: never blocks a thread.</summary>
+    internal static readonly Func<TimeSpan, CancellationToken, Task> AsyncDelay = Task.Delay;
 
     /// <summary>
     /// Takes <c>volume.lock</c> in <paramref name="folder"/>: <see cref="FileShare.None"/> + <see cref="FileOptions.DeleteOnClose"/>
@@ -198,7 +233,7 @@ public static class SharedFileStore
     /// Reads a file (no lock: sharing read, write and delete), retrying a sharing violation briefly. (null, null) = not
     /// found (file or folder); (null, reason) = can't tell; larger than <paramref name="maxBytes"/> or empty = can't tell.
     /// </summary>
-    private static (byte[]? Bytes, string? Problem) ReadBytes(string path, int maxBytes)
+    private static async Task<(byte[]? Bytes, string? Problem)> ReadBytesAsync(string path, int maxBytes, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
     {
         string? last = null;
         for (var attempt = 1; attempt <= Attempts; attempt++)
@@ -228,7 +263,7 @@ public static class SharedFileStore
                 return (null, ex.Message);
             }
 
-            Thread.Sleep(TimeSpan.FromMilliseconds(Random.Shared.Next(10, 40) * attempt));
+            await delay(TimeSpan.FromMilliseconds(Random.Shared.Next(10, 40) * attempt), cancellationToken).ConfigureAwait(false);
         }
 
         return (null, $"{Path.GetFileName(path)} stayed locked: {last}");

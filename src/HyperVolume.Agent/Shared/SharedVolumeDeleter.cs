@@ -101,7 +101,7 @@ public static class SharedVolumeDeleter
 
             IReadOnlyList<string> members;
             bool recordPresent;
-            switch (SharedFileStore.ReadRecord(Path.Combine(folder, SharedVolumeFiles.RecordFileName), key).Value)
+            switch ((await SharedFileStore.ReadRecordAsync(Path.Combine(folder, SharedVolumeFiles.RecordFileName), key, cancellationToken).ConfigureAwait(false)).Value)
             {
                 case SharedRecordFound found:
                     members = found.Record.Members;

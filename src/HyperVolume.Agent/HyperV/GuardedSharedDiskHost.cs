@@ -82,10 +82,24 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
         return _guard.RunAsync($"removing shared disk {disk.Path} from VM {vmId}", JobBudget, token => _inner.RemoveSharedDiskAsync(vmId, disk, recordedMembers, token), e => e, r => r.Value as HyperVError, cancellationToken);
     }
 
-    public Task<DiskResizeResult> ResizeVhdSetAsync(string path, long sizeBytes, CancellationToken cancellationToken) =>
-        RefuseOutside(path) is { } refused
-            ? Task.FromResult<DiskResizeResult>(refused)
-            : _guard.RunAsync($"resizing VHD Set {path}", JobBudget, token => _inner.ResizeVhdSetAsync(path, sizeBytes, token), e => e, r => r.Value as HyperVError, cancellationToken);
+    /// <summary>Reads the live size first and refuses any shrink (and a resize whose size can't be read) before the job.</summary>
+    public async Task<DiskResizeResult> ResizeVhdSetAsync(string path, long sizeBytes, CancellationToken cancellationToken)
+    {
+        if (RefuseOutside(path) is { } refused)
+        {
+            return refused;
+        }
+
+        switch ((await GetVhdSetInfoAsync(path, cancellationToken).ConfigureAwait(false)).Value)
+        {
+            case VirtualDiskInfo info when sizeBytes < info.VirtualSizeBytes:
+                return new HyperVError($"Refusing to shrink VHD Set {path} from {info.VirtualSizeBytes} to {sizeBytes} bytes.");
+            case HyperVError error:
+                return new HyperVError($"Not resizing VHD Set {path}: its size can't be read first ({error.Message})", error.WmiCode, error.TimedOut);
+        }
+
+        return await _guard.RunAsync($"resizing VHD Set {path}", JobBudget, token => _inner.ResizeVhdSetAsync(path, sizeBytes, token), e => e, r => r.Value as HyperVError, cancellationToken).ConfigureAwait(false);
+    }
 
     public Task<VirtualDiskInfoResult> GetVhdSetInfoAsync(string path, CancellationToken cancellationToken) =>
         RefuseOutside(path) is { } refused
