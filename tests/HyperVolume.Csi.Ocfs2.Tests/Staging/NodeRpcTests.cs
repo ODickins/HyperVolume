@@ -196,6 +196,34 @@ public sealed class ExpandTests : IDisposable
         Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("tunefs", StringComparison.Ordinal));
     }
 
+    // Round 4: tunefs grows to this node's device size; when that is larger than the target, every slotmap node must
+    // report the larger size first.
+    [Fact]
+    public async Task Expand_DeviceHereLargerThanTheTarget_WaitsForTheLargerSize_ThenAborts()
+    {
+        var disk = await StageAsync();
+        disk.SizeAfterRescan = 8 * GiB;                 // a later expand already rescanned here
+        _node.Operations.Slotmap = [0];
+        Lease("node-0", 6 * GiB);                       // reports the call's target only
+
+        var status = Assert.IsType<CsiStatus>((await ExpandAsync(6 * GiB)).Value);
+
+        Assert.Equal(StatusCode.Aborted, status.Code);
+        Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("tunefs", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Expand_DeviceHereLargerThanTheTarget_GrowsOnceEverySlotmapNodeReportsIt()
+    {
+        var disk = await StageAsync();
+        disk.SizeAfterRescan = 8 * GiB;
+        _node.Operations.Slotmap = [0];
+        Lease("node-0", 8 * GiB);
+
+        Assert.IsType<VolumeExpanded>((await ExpandAsync(6 * GiB)).Value);
+        Assert.Contains(_node.Operations.Calls, c => c.StartsWith("tunefs -S", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Expand_AttachedButNotMountedHolders_AreIgnored()
     {
