@@ -513,7 +513,7 @@ public sealed class SharedVolumeService(
                     break;
                 case NoFreeScsiSlot noSlot:
                     LogThrottled(me.Id, "Could not attach shared volume {Volume}: VM {VmName} has no free SCSI location", target.Key, me.Name);
-                    await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
+                    await ReleaseIfTakenAsync(target, me, weTookLease, pendingAttaches?.EndSnapshot ?? 0, cancellationToken).ConfigureAwait(false);
                     return Error(ErrorCode.NoFreeSlot,
                         $"VM {me.Name} has no free SCSI location: {noSlot.ControllerCount} controller(s), {noSlot.AttachedCount} device(s) attached. The agent never adds controllers; detach a disk or add a SCSI controller to the VM.");
                 case HyperVError { TimedOut: true } timedOut:
@@ -525,9 +525,10 @@ public sealed class SharedVolumeService(
 
                     // "Attached ⇒ a holder lease exists": release only when a fresh listing confirms the disk isn't on the
                     // VM (a failed call can still have attached it); otherwise the reconciler sorts it out.
+                    var failedEnds = pendingAttaches?.EndSnapshot ?? 0;
                     if (weTookLease && await FindMachinesAsync(target.VmId, cancellationToken).ConfigureAwait(false) is { Me: { } after } && SharedDisksOf(after, target) is null)
                     {
-                        await ReleaseIfTakenAsync(target, me, weTookLease, cancellationToken).ConfigureAwait(false);
+                        await ReleaseIfTakenAsync(target, me, weTookLease, failedEnds, cancellationToken).ConfigureAwait(false);
                     }
                     else if (weTookLease)
                     {
@@ -749,6 +750,9 @@ public sealed class SharedVolumeService(
         using var volumeLock = await locks.AcquireAsync(target.Key, cancellationToken).ConfigureAwait(false);
         using var changeMark = locks.MarkChangedOnExit(target.Key);
 
+        // Taken before the listing the release is decided from: a recorded attach call that ends in between (it may have
+        // attached the disk after the listing) keeps the lease.
+        var endSnapshot = pendingAttaches?.EndSnapshot ?? 0;
         if (await FindMachinesAsync(target.VmId, cancellationToken).ConfigureAwait(false) is not { } machines)
         {
             return Error(ErrorCode.NotReady, VolumeRequestHandler.HyperVUnavailableMessage);
@@ -796,14 +800,14 @@ public sealed class SharedVolumeService(
             logger.LogInformation("Detached shared volume {Volume} from VM {VmName} ({VmId}) at SCSI {Controller}:{Location}", target.Key, me.Name, me.Id, disk.ControllerNumber, disk.ControllerLocation);
         }
 
-        // An earlier attach of this volume to this VM may still complete (or the agent started recently and can't know):
-        // the disk is removed, but the holder lease stays, so a late attach never leaves the disk attached without one.
-        // Lease kept + disk gone only overstates; the reconciler releases it once allowed (the VM is listed without it).
-        if (pendingAttaches?.MayRelease(target.Key, me.Id) == false)
+        // An earlier attach of this volume to this VM may still complete (or the agent started recently and can't know, or
+        // a recorded call ended since the listing): the disk is removed, but the holder lease stays, so a late attach never
+        // leaves the disk attached without one, and the answer is notReady: the CSI retries until the lease can go (on
+        // another host too, after a live migration: a retry there finds nothing attached and releases it by owner).
+        if (pendingAttaches?.MayReleaseSince(target.Key, me.Id, endSnapshot) == false)
         {
-            logger.LogInformation("Detached shared volume {Volume} from VM {VmName} ({VmId}) but kept its holder lease: an earlier attach may still complete in Hyper-V; the reconciler releases it later",
-                target.Key, me.Name, me.Id);
-            return new VolumeDetachedResponse { Pool = target.Pool.Name, Name = target.Key.Name, WasAttached = mine.Count > 0 };
+            LogThrottled(me.Id, "Detach of shared volume {Volume} from VM {VmName}: the disk is removed, but its holder lease is kept while an earlier attach may still complete in Hyper-V; answered notReady", target.Key, me.Name);
+            return Error(ErrorCode.NotReady, $"Shared volume {target.Key} is detached from VM {me.Name}, but an earlier attach may still be completing in Hyper-V; retry the detach.");
         }
 
         switch ((await holders.ReleaseAsync(target.Key, me.Id, cancellationToken).ConfigureAwait(false)).Value)
@@ -1470,12 +1474,21 @@ public sealed class SharedVolumeService(
     private static AttachedVirtualDisk? SharedDisksOf(VirtualMachine vm, Target target) =>
         vm.Disks.FirstOrDefault(d => SharedVolumeFiles.ParseDisk(target.Root, d.Path)?.Key == target.Key);
 
-    private async Task ReleaseIfTakenAsync(Target target, VirtualMachine me, bool weTookLease, CancellationToken cancellationToken)
+    /// <summary>Releases the lease this attach took, unless an attach of the volume to this VM may still complete (<see cref="PendingSharedAttaches"/>).</summary>
+    private async Task ReleaseIfTakenAsync(Target target, VirtualMachine me, bool weTookLease, long endSnapshot, CancellationToken cancellationToken)
     {
-        if (weTookLease)
+        if (!weTookLease)
         {
-            await holders.ReleaseAsync(target.Key, me.Id, cancellationToken).ConfigureAwait(false);
+            return;
         }
+
+        if (pendingAttaches?.MayReleaseSince(target.Key, me.Id, endSnapshot) == false)
+        {
+            logger.LogInformation("Kept the holder lease of VM {VmName} on shared volume {Volume}: an earlier attach may still complete in Hyper-V; the reconciler releases it later", me.Name, target.Key);
+            return;
+        }
+
+        await holders.ReleaseAsync(target.Key, me.Id, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

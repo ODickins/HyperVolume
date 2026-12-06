@@ -17,6 +17,12 @@ namespace HyperVolume.Agent.Shared;
 /// may still run) re-arms it for <see cref="PendingFor"/> from then;</item>
 /// <item>a recorded attach call for that same (volume, VM) is still running.</item>
 /// </list>
+/// A release decided from a VM listing must also see that no recorded call for the pair ended after it took
+/// <see cref="EndSnapshot"/> (before the listing; <see cref="EndedSince"/>): a call that ended with the disk attached in
+/// between would otherwise be judged from a listing that doesn't show it yet. Each end also marks the volume's
+/// <see cref="SharedVolumeLocks"/> change stamp, so <c>ChangedSince</c> catches it too.
+/// <para>The window bounds the agent's call, not the Hyper-V job (an accepted heuristic): a job that outlives
+/// <see cref="PendingFor"/> after its call ended isn't covered.</para>
 /// </summary>
 public sealed class PendingSharedAttaches
 {
@@ -27,14 +33,18 @@ public sealed class PendingSharedAttaches
     public static readonly TimeSpan PendingFor = TimeSpan.FromMinutes(15);
 
     private readonly TimeProvider _time;
+    private readonly SharedVolumeLocks? _locks;
     private readonly DateTimeOffset _startedUtc;
     private readonly ConcurrentDictionary<(SharedVolumeKey Key, Guid VmId), Entry> _pending = new();
     private readonly ConcurrentDictionary<(SharedVolumeKey Key, Guid VmId), int> _running = new();
+    private readonly ConcurrentDictionary<(SharedVolumeKey Key, Guid VmId), long> _lastEnd = new();
+    private long _endSequence;
 
-    public PendingSharedAttaches(TimeProvider timeProvider)
+    public PendingSharedAttaches(TimeProvider timeProvider, SharedVolumeLocks? locks = null)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         _time = timeProvider;
+        _locks = locks;
         _startedUtc = timeProvider.GetUtcNow();
     }
 
@@ -44,9 +54,16 @@ public sealed class PendingSharedAttaches
     /// <summary>Recorded attach calls for (volume, VM) that haven't ended yet (abandoned by the guard, or cancelled by their caller).</summary>
     public int RunningFor(SharedVolumeKey key, Guid vmId) => _running.TryGetValue((key, vmId), out var count) ? count : 0;
 
+    /// <summary>The end counter now: take it before the VM listing a release will be decided from.</summary>
+    public long EndSnapshot => Interlocked.Read(ref _endSequence);
+
+    /// <summary>A recorded attach call for (volume, VM) ended after <paramref name="snapshot"/> was taken.</summary>
+    public bool EndedSince(SharedVolumeKey key, Guid vmId, long snapshot) => _lastEnd.TryGetValue((key, vmId), out var end) && end > snapshot;
+
     /// <summary>
     /// Records an attach Hyper-V was asked to do that may still complete. <paramref name="call"/>: the inner call; when it
-    /// ends, the entry is removed on a definite answer and re-armed otherwise (before the call stops counting as running).
+    /// ends, the entry is removed on a definite answer and re-armed otherwise, the end is counted and the volume's change
+    /// stamp marked, and only then does the call stop counting as running.
     /// </summary>
     public void Add(SharedVolumeKey key, Guid vmId, Task<DiskAttachResult> call)
     {
@@ -67,18 +84,25 @@ public sealed class PendingSharedAttaches
                 _pending.TryUpdate(slot, new Entry(_time.GetUtcNow() + PendingFor), entry);
             }
 
+            _lastEnd[slot] = Interlocked.Increment(ref _endSequence);
+            _locks?.MarkChanged(key);
+
             // Last: until here the call counts as running, so no one sees "not running, no entry" too early.
             _running.AddOrUpdate(slot, 0, (_, count) => count - 1);
             _running.TryRemove(new KeyValuePair<(SharedVolumeKey, Guid), int>(slot, 0));
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
-    /// <summary>A later attach of the same volume to the same VM completed: nothing pending any more (unless a recorded call for it still runs).</summary>
+    /// <summary>
+    /// A later attach of the same volume to the same VM completed. Only an entry whose last outcome was definite is
+    /// dropped, never one still running or re-armed after a call ended without a definite answer (its job may still add the
+    /// disk again). Definite outcomes already remove their entry, so this only ever drops such leftovers.
+    /// </summary>
     public void Clear(SharedVolumeKey key, Guid vmId)
     {
-        if (RunningFor(key, vmId) == 0)
+        if (RunningFor(key, vmId) == 0 && _pending.TryGetValue((key, vmId), out var entry) && entry.Definite)
         {
-            _pending.TryRemove((key, vmId), out _);
+            _pending.TryRemove(new KeyValuePair<(SharedVolumeKey, Guid), Entry>((key, vmId), entry));
         }
     }
 
@@ -101,13 +125,18 @@ public sealed class PendingSharedAttaches
     /// <summary>The VM's holder lease on <paramref name="key"/> may be released: past the startup window, nothing pending and no recorded attach call running for it.</summary>
     public bool MayRelease(SharedVolumeKey key, Guid vmId) => !InStartupWindow && RunningFor(key, vmId) == 0 && !IsPending(key, vmId);
 
+    /// <summary><see cref="MayRelease"/> and no recorded call for the pair ended since <paramref name="snapshot"/> (taken before the listing).</summary>
+    public bool MayReleaseSince(SharedVolumeKey key, Guid vmId, long snapshot) => MayRelease(key, vmId) && !EndedSince(key, vmId, snapshot);
+
     /// <summary>The call ended with an answer that settles whether the disk got attached.</summary>
     internal static bool IsDefinite(Task<DiskAttachResult> ended) =>
         ended.IsCompletedSuccessfully && ended.Result.Value is AttachedVirtualDisk or NoFreeScsiSlot or HyperVError { TimedOut: false };
 
     /// <summary>Reference identity: removal and re-arming touch only the entry they were made for.</summary>
-    private sealed class Entry(DateTimeOffset until)
+    private sealed class Entry(DateTimeOffset until, bool definite = false)
     {
         public DateTimeOffset Until { get; } = until;
+
+        public bool Definite { get; } = definite;
     }
 }
