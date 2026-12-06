@@ -16,7 +16,7 @@ public sealed class NodeHarness : IDisposable
 {
     private readonly string _pluginDir = Directory.CreateTempSubdirectory("ocfs2-node").FullName;
 
-    public NodeHarness(FakeAgentModel model, Guid vmId, int number = 0, TimeProvider? time = null)
+    public NodeHarness(FakeAgentModel model, Guid vmId, int number = 0, TimeProvider? time = null, string? kubeletDir = null)
     {
         Model = model;
         VmId = vmId;
@@ -34,7 +34,7 @@ public sealed class NodeHarness : IDisposable
         State.SetReady(Record, me, identity, TestIds.StorageId, "/dev/sdz");
         Stager = new Ocfs2Stager(Agent, State, null, Locator, Inspector, Mounter, Operations, Format, new FakeIdentityProbe(), VolumeOperations,
             DiskIdentityPolicy.Warn, new DeviceWaitOptions(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(10)), Time, Events, Log.For<Ocfs2Stager>(),
-            kubeletDir: _pluginDir);
+            kubeletDir: kubeletDir ?? _pluginDir);
         Unstager = new Ocfs2Unstager(Agent, Locator, Inspector, Mounter, VolumeOperations, null, Time, Log.For<Ocfs2Unstager>());
         Expander = new Ocfs2Expander(Agent, State, Locator, Operations, Leases, null, VolumeOperations,
             new GrowTimings(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(2)), Time, Log.For<Ocfs2Expander>());

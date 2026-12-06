@@ -445,7 +445,8 @@ public sealed class Ocfs2Expander(
                         waiting = [$"this node's device grew past {target} bytes meanwhile"];
                         continue; // decide again for the larger size, no delay
                     case GrowReady:
-                        return (await operations.TunefsGrowAsync(devicePath, ct).ConfigureAwait(false)).Value is OpFailed failed
+                        // Exactly the verified target: a rescan between here and tunefs can't make it grow further.
+                        return (await operations.TunefsGrowAsync(devicePath, target - (target % Ocfs2Commands.DataBlockSize), ct).ConfigureAwait(false)).Value is OpFailed failed
                             ? new CsiStatus(StatusCode.Internal, $"tunefs.ocfs2 -S {devicePath} failed: {failed.Reason}")
                             : null;
                     case GrowWaiting w:

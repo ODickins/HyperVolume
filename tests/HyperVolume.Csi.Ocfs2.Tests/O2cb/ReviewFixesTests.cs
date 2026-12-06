@@ -308,7 +308,7 @@ public sealed class ReviewFixesTests
 
         public Task<OpResult> MountAsync(string device, string target, IReadOnlyList<string> flags, CancellationToken cancellationToken) => Task.FromResult<OpResult>(new OpDone());
 
-        public Task<OpResult> TunefsGrowAsync(string device, CancellationToken cancellationToken) => Task.FromResult<OpResult>(new OpDone());
+        public Task<OpResult> TunefsGrowAsync(string device, long sizeBytes, CancellationToken cancellationToken) => Task.FromResult<OpResult>(new OpDone());
 
         public Task<long?> FilesystemSizeAsync(string device, CancellationToken cancellationToken) => Task.FromResult<long?>(null);
 

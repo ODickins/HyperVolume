@@ -66,8 +66,24 @@ public static partial class Ocfs2Commands
     /// <summary><c>mount -t ocfs2 -o &lt;allowed&gt;,errors=remount-ro,heartbeat=global</c>.</summary>
     public static IReadOnlyList<string> MountData(string device, string target, string options) => ["-t", "ocfs2", "-o", options, device, target];
 
-    /// <summary>Online grow to the device size (every mounting node must see the larger device first).</summary>
-    public static IReadOnlyList<string> TunefsGrow(string device) => ["-S", device];
+    /// <summary>The block size every data volume is made with (<see cref="MkfsData"/>: <c>-b 4K</c>).</summary>
+    public const int DataBlockSize = 4096;
+
+    /// <summary>
+    /// Online grow to exactly <paramref name="sizeBytes"/> (every mounting node must see at least that first), never to
+    /// whatever the device has grown to meanwhile: <c>tunefs.ocfs2 -S &lt;device&gt; &lt;blocks&gt;</c>. The new size is a
+    /// count of filesystem blocks (verified with 1.8.8: a K/M/G suffix multiplies the block count, it isn't bytes), so it
+    /// is given as a plain number of 4 KiB blocks.
+    /// </summary>
+    public static IReadOnlyList<string> TunefsGrow(string device, long sizeBytes)
+    {
+        if (sizeBytes <= 0 || sizeBytes % DataBlockSize != 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sizeBytes), sizeBytes, "The size must be a positive whole number of 4 KiB blocks.");
+        }
+
+        return ["-S", device, (sizeBytes / DataBlockSize).ToString(CultureInfo.InvariantCulture)];
+    }
 
     public static IReadOnlyList<string> Debugfs(string device, string command) => ["-R", command, device];
 

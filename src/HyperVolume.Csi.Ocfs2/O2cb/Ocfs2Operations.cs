@@ -26,7 +26,8 @@ public interface IOcfs2Operations
 
     Task<OpResult> MountAsync(string device, string target, IReadOnlyList<string> flags, CancellationToken cancellationToken);
 
-    Task<OpResult> TunefsGrowAsync(string device, CancellationToken cancellationToken);
+    /// <summary><c>tunefs.ocfs2 -S</c> to exactly <paramref name="sizeBytes"/>.</summary>
+    Task<OpResult> TunefsGrowAsync(string device, long sizeBytes, CancellationToken cancellationToken);
 
     Task<long?> FilesystemSizeAsync(string device, CancellationToken cancellationToken);
 
@@ -78,8 +79,8 @@ public sealed class Ocfs2Operations(IExec exec, DetachedOperations detached, IHo
         return RunAsync(Ocfs2Tools.Mount, Ocfs2Commands.MountData(device, target, Ocfs2CapabilityRules.MountOptionString(flags)), cancellationToken);
     }
 
-    public Task<OpResult> TunefsGrowAsync(string device, CancellationToken cancellationToken) =>
-        RunAsync(Ocfs2Tools.TunefsOcfs2, Ocfs2Commands.TunefsGrow(device), cancellationToken);
+    public Task<OpResult> TunefsGrowAsync(string device, long sizeBytes, CancellationToken cancellationToken) =>
+        RunAsync(Ocfs2Tools.TunefsOcfs2, Ocfs2Commands.TunefsGrow(device, sizeBytes), cancellationToken);
 
     public async Task<long?> FilesystemSizeAsync(string device, CancellationToken cancellationToken) =>
         await DebugfsAsync(device, "stats", cancellationToken).ConfigureAwait(false) is { } output ? Ocfs2Commands.ParseFilesystemSize(output) : null;
