@@ -3,6 +3,8 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <IsPackable>false</IsPackable>
+    <!-- LibraryImport (Root/: geteuid). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <!-- The OCFS2 driver is Linux-only; so are these tests. -->
@@ -21,10 +23,12 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="HyperVolume.Csi.Ocfs2.Tests.Testing" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\HyperVolume.Csi.Ocfs2\HyperVolume.Csi.Ocfs2.csproj" />
+    <ProjectReference Include="..\HyperVolume.Csi.FakeAgent\HyperVolume.Csi.FakeAgent.csproj" />
   </ItemGroup>
 
 </Project>
