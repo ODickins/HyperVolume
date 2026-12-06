@@ -53,12 +53,13 @@ public sealed class SharedReviewRound3Tests : IDisposable
         await reconciler.RunCycleAsync(default);
         Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
 
-        Assert.Equal(ErrorCode.NotReady, CodeOf(WireDisclosure.Check(await service.DetachAsync(new DetachSharedVolumeRequest { Name = "pvc-a" }, _f.As(), CancellationToken.None), _f.Root)));
+        // A detach answers success (nothing attached yet) but keeps the lease (round 5: never notReady).
+        Assert.False(Assert.IsType<VolumeDetachedResponse>(WireDisclosure.Check(await service.DetachAsync(new DetachSharedVolumeRequest { Name = "pvc-a" }, _f.As(), CancellationToken.None), _f.Root).Value).WasAttached);
         Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
 
         // Hyper-V finishes the abandoned attach: the record clears, and the detach now removes the disk and the lease.
         _f.SharedDisks.AttachHang.SetResult();
-        for (var wait = 0; (pending.IsPending(_f.Key("pvc-a"), _f.Vm.Id) || pending.RunningAttaches > 0) && wait < 2000; wait++)
+        for (var wait = 0; (pending.IsPending(_f.Key("pvc-a"), _f.Vm.Id) || pending.RunningFor(_f.Key("pvc-a"), _f.Vm.Id) > 0) && wait < 2000; wait++)
         {
             await Task.Delay(5);
         }
@@ -70,7 +71,7 @@ public sealed class SharedReviewRound3Tests : IDisposable
     }
 
     [Fact]
-    public void PendingAttaches_ARunningAttachBlocksEveryRelease_AndAnEntryExpires()
+    public void PendingAttaches_ARunningAttachBlocksItsOwnRelease_AndAnEntryExpires()
     {
         var pending = new PendingSharedAttaches(_f.Time);
         _f.Time.Advance(PendingSharedAttaches.PendingFor);
@@ -84,12 +85,14 @@ public sealed class SharedReviewRound3Tests : IDisposable
         _f.Time.Advance(PendingSharedAttaches.PendingFor);
         Assert.True(pending.MayRelease(key, _f.Vm.Id));
 
-        // An attach call still running blocks every release, until it ends.
+        // An attach call still running blocks its own (volume, VM), until it ends; Clear never drops it meanwhile.
         var running = new TaskCompletionSource<DiskAttachResult>();
         pending.Add(key, _f.Vm.Id, running.Task);
-        Assert.False(pending.MayRelease(_f.Key("pvc-b"), _f.Vm.Id));
-        running.SetResult(new NoFreeScsiSlot(1, 64));
+        pending.Clear(key, _f.Vm.Id);
+        Assert.False(pending.MayRelease(key, _f.Vm.Id));
+        Assert.True(pending.IsPending(key, _f.Vm.Id));
         Assert.True(pending.MayRelease(_f.Key("pvc-b"), _f.Vm.Id));
+        running.SetResult(new NoFreeScsiSlot(1, 64));
         Assert.True(pending.MayRelease(key, _f.Vm.Id));
     }
 
