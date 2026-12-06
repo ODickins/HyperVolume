@@ -459,7 +459,7 @@ public sealed class O2cbManager(
         }
 
         // 9. The shutdown unit, before any data mount can exist.
-        if ((await host.InstallShutdownUnitAsync(ct).ConfigureAwait(false)).Value is HostStepFailed unit)
+        if ((await host.InstallShutdownUnitAsync(current.ClusterName, ct).ConfigureAwait(false)).Value is HostStepFailed unit)
         {
             return unit.Reason;
         }
@@ -478,18 +478,20 @@ public sealed class O2cbManager(
 
         // 12. Nodes that registered while this one passed the barrier (both saw no live heartbeat): add them to our kernel
         // before reporting ready, so two near-simultaneous joiners still know each other.
-        if ((await ReadRecordAsync(storageId, ct).ConfigureAwait(false)) is { } latest)
+        if ((await ReadRecordAsync(storageId, ct).ConfigureAwait(false)) is not { } latest)
         {
-            if (ApplyAdditions(latest, MissingFromConfigfs(latest), me.Hostname) is { } lateProblem)
-            {
-                return lateProblem;
-            }
+            return "the cluster record can't be read again after starting the heartbeat (to add nodes that registered meanwhile); retrying";
+        }
 
-            if (latest.Generation != current.Generation)
-            {
-                await host.WriteClusterConfAsync(Ocfs2Commands.RenderClusterConf(latest), ct).ConfigureAwait(false);
-                current = latest;
-            }
+        if (ApplyAdditions(latest, MissingFromConfigfs(latest), me.Hostname) is { } lateProblem)
+        {
+            return lateProblem;
+        }
+
+        if (latest.Generation != current.Generation)
+        {
+            await host.WriteClusterConfAsync(Ocfs2Commands.RenderClusterConf(latest), ct).ConfigureAwait(false);
+            current = latest;
         }
 
         state.SetReady(current, entry, me, storageId, heartbeatDevice);
@@ -513,7 +515,7 @@ public sealed class O2cbManager(
             device = ready.Device;
         }
 
-        if ((await host.InstallShutdownUnitAsync(ct).ConfigureAwait(false)).Value is HostStepFailed unit)
+        if ((await host.InstallShutdownUnitAsync(record.ClusterName, ct).ConfigureAwait(false)).Value is HostStepFailed unit)
         {
             return unit.Reason;
         }

@@ -214,104 +214,151 @@ public static class LeaveScript
         "RemainAfterExit=yes\n" +
         "ExecStart=/bin/true\n" +
         $"ExecStop={ScriptPath}\n" +
-        "TimeoutStopSec=120\n" +
+        $"TimeoutStopSec={TimeoutStopSec}\n" +
         "\n" +
         "[Install]\n" +
         "WantedBy=multi-user.target\n";
 
-    public static string Script() => """
+    /// <summary>
+    /// The script, for the cluster <paramref name="clusterName"/> (it stops only that cluster's heartbeat regions, never a
+    /// foreign one). Time bound (inside <see cref="TimeoutStopSec"/>): three link listings of at most 20 s each, 12 s of
+    /// grace sleeps, and at most 10 s per OCFS2 mount for each of its two umounts.
+    /// </summary>
+    public static string Script(string clusterName)
+    {
+        if (string.IsNullOrEmpty(clusterName) || clusterName.Length > 16 || !clusterName.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+        {
+            throw new ArgumentException("The cluster name must be 1-16 characters of [A-Za-z0-9_-].", nameof(clusterName));
+        }
+
+        return ScriptTemplate.Replace("@CLUSTER@", clusterName, StringComparison.Ordinal);
+    }
+
+    /// <summary>The unit's stop timeout: above the script's bound for a node with up to about 9 OCFS2 mounts (72 s + 20 s per mount).</summary>
+    public const int TimeoutStopSec = 270;
+
+    private const string ScriptTemplate = """
         #!/bin/sh
-        # HyperVolume OCFS2 leave script (installed by ocfs2.hypervolume.io; runs as the ExecStop of
-        # hypervolume-ocfs2-leave.service). For each OCFS2 mount: stop the processes using it and unmount it; then stop
-        # processes in other mount namespaces that still hold an OCFS2 mount; then, only if every unmount worked, stop
-        # this node's OCFS2 heartbeat through configfs. Never signals PID 1 or itself; the second pass never signals a
-        # process in the host's mount namespace. POSIX sh, coreutils and util-linux only.
+        # HyperVolume OCFS2 leave script (installed by ocfs2.hypervolume.io for cluster @CLUSTER@; runs as the ExecStop of
+        # hypervolume-ocfs2-leave.service). Stops the processes using any OCFS2 mount and unmounts them; then stops
+        # processes in other mount namespaces that still hold an OCFS2 mount; then, only if no OCFS2 mount is left, stops
+        # cluster @CLUSTER@'s heartbeat regions through configfs. Never signals PID 1 or itself; the second pass never
+        # signals a process in the host's mount namespace. POSIX sh, coreutils and util-linux only.
         set -u
         PATH=/usr/sbin:/usr/bin:/sbin:/bin
         LC_ALL=C
         export PATH LC_ALL
         self=$$
         hostns=$(readlink /proc/1/ns/mnt)
-        failed=0
+        nl='
+        '
         work=$(mktemp -d) || exit 1
         trap 'rm -rf "$work"' EXIT
 
         # OCFS2 mount points, one per line, unescaped (findmnt's list output, not -r: a space stays a space).
-        ocfs2_mounts() {
-            findmnt -ln -t ocfs2 -o TARGET > "$work/mounts" 2>/dev/null || : > "$work/mounts"
+        mounts() {
+            findmnt -ln -t ocfs2 -o TARGET 2>/dev/null
         }
 
-        # The PIDs whose cwd, root, open files or mapped files are under $1: one ls per kind of link for every process
-        # (bounded by timeout), and the maps read without forking.
-        users_of() {
-            m=$1
-            timeout 30 ls -l --time-style=+%s /proc/[0-9]*/cwd /proc/[0-9]*/root 2>/dev/null |
+        under_any() {
+            # $1 = a path; true when it is one of the mount points in $all or under one.
+            old_ifs=$IFS; IFS=$nl
+            for m in $all; do
+                case "$1" in "$m"|"$m"/*) IFS=$old_ifs; return 0 ;; esac
+            done
+            IFS=$old_ifs
+            return 1
+        }
+
+        # Every PID whose cwd, root, open files or mapped files are under any OCFS2 mount: one bounded listing per kind of
+        # link for all processes and all mounts at once, and the maps read without forking.
+        users() {
+            timeout 20 ls -l --time-style=+%s /proc/[0-9]*/cwd /proc/[0-9]*/root 2>/dev/null |
                 while read -r _perm _links _owner _group _size _time path _arrow target; do
-                    case "$target" in "$m"|"$m"/*) p=${path#/proc/}; echo "${p%%/*}" ;; esac
+                    if under_any "$target"; then p=${path#/proc/}; echo "${p%%/*}"; fi
                 done
-            timeout 30 ls -l --time-style=+%s /proc/[0-9]*/fd 2>/dev/null |
+            timeout 20 ls -l --time-style=+%s /proc/[0-9]*/fd 2>/dev/null |
                 while read -r first _links _owner _group _size _time _name _arrow target; do
                     case "$first" in /proc/*/fd:) owner=${first#/proc/}; owner=${owner%%/*}; continue ;; esac
-                    case "$target" in "$m"|"$m"/*) echo "$owner" ;; esac
+                    if under_any "$target"; then echo "$owner"; fi
                 done
             for p in /proc/[0-9]*; do
                 [ -r "$p/maps" ] || continue
                 while read -r _a _b _c _d _e path; do
-                    case "$path" in "$m"|"$m"/*) echo "${p#/proc/}"; break ;; esac
+                    if under_any "$path"; then echo "${p#/proc/}"; break; fi
                 done < "$p/maps" 2>/dev/null
             done
         }
 
-        signal_users() {
-            # $1 = signal, $2 = mount point.
-            for pid in $(users_of "$2" | sort -u); do
+        # Every PID in another mount namespace that still holds an OCFS2 mount: one listing of every process's namespace,
+        # then one mountinfo read (no fork) per namespace.
+        other_namespace_holders() {
+            timeout 20 ls -l --time-style=+%s /proc/[0-9]*/ns/mnt 2>/dev/null |
+                while read -r _perm _links _owner _group _size _time path _arrow ns; do
+                    [ "$ns" = "$hostns" ] && continue
+                    p=${path#/proc/}; p=${p%%/*}
+                    echo "$ns $p"
+                done | sort -k1,1 > "$work/ns"
+            held=""
+            seen=""
+            while read -r ns p; do
+                case "$seen" in *" $ns "*)
+                    case "$held" in *" $ns "*) echo "$p" ;; esac
+                    continue ;;
+                esac
+                seen="$seen $ns "
+                if [ -r "/proc/$p/mountinfo" ]; then
+                    while read -r line; do
+                        case "$line" in *" - ocfs2 "*) held="$held $ns "; echo "$p"; break ;; esac
+                    done < "/proc/$p/mountinfo" 2>/dev/null
+                fi
+            done < "$work/ns"
+        }
+
+        signal() {
+            # $1 = signal, $2 = file of PIDs.
+            for pid in $(sort -u "$2"); do
                 [ "$pid" = 1 ] && continue
                 [ "$pid" = "$self" ] && continue
                 kill "-$1" "$pid" 2>/dev/null
             done
         }
 
-        ocfs2_mounts
-        while IFS= read -r m; do
-            [ -n "$m" ] || continue
-            signal_users TERM "$m"
-            sleep 5
-            signal_users KILL "$m"
-            sleep 1
-            umount "$m" || failed=1
-        done < "$work/mounts"
-
-        # Second pass: processes whose own mount namespace still holds an OCFS2 mount (containers).
-        signal_other_namespaces() {
-            for p in /proc/[0-9]*; do
-                pid=${p#/proc/}
-                [ "$pid" = 1 ] && continue
-                [ "$pid" = "$self" ] && continue
-                ns=$(readlink "$p/ns/mnt" 2>/dev/null) || continue
-                [ "$ns" = "$hostns" ] && continue
-                if [ -n "$(findmnt -rn -t ocfs2 -N "$pid" -o TARGET 2>/dev/null)" ]; then
-                    kill "-$1" "$pid" 2>/dev/null
-                fi
-            done
+        unmount_all() {
+            mounts > "$work/mounts" || :
+            while IFS= read -r m; do
+                [ -n "$m" ] || continue
+                timeout 10 umount "$m" 2>/dev/null || echo "hypervolume-ocfs2-leave: couldn't unmount $m" >&2
+            done < "$work/mounts"
         }
 
-        signal_other_namespaces TERM
-        sleep 5
-        signal_other_namespaces KILL
-        sleep 1
+        all=$(mounts)
+        if [ -n "$all" ]; then
+            users > "$work/users"
+            signal TERM "$work/users"
+            sleep 5
+            signal KILL "$work/users"
+            sleep 1
+            unmount_all
+        fi
 
-        ocfs2_mounts
-        while IFS= read -r m; do
-            [ -n "$m" ] || continue
-            umount "$m" || failed=1
-        done < "$work/mounts"
+        # Second pass: processes whose own mount namespace still holds an OCFS2 mount (containers).
+        other_namespace_holders > "$work/others"
+        if [ -s "$work/others" ]; then
+            signal TERM "$work/others"
+            sleep 5
+            signal KILL "$work/others"
+            sleep 1
+        fi
+        unmount_all
 
-        if [ "$failed" -ne 0 ]; then
-            echo "hypervolume-ocfs2-leave: an OCFS2 volume couldn't be unmounted; the heartbeat keeps running" >&2
+        # The heartbeat stops only when no OCFS2 mount is left at all (decided now, not from the passes above).
+        if [ -n "$(mounts)" ]; then
+            echo "hypervolume-ocfs2-leave: OCFS2 volumes are still mounted; the heartbeat keeps running" >&2
             exit 1
         fi
 
-        for region in /sys/kernel/config/cluster/*/heartbeat/*/; do
+        for region in /sys/kernel/config/cluster/@CLUSTER@/heartbeat/*/; do
             [ -d "$region" ] || continue
             rmdir "$region" || echo "hypervolume-ocfs2-leave: couldn't stop heartbeat region $region" >&2
         done

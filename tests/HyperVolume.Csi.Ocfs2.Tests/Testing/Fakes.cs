@@ -586,7 +586,13 @@ public sealed class FakeNodeHost(string hostname, params string[] addresses) : I
         return Done("start-heartbeat " + clusterName);
     }
 
-    public Task<HostStepResult> InstallShutdownUnitAsync(CancellationToken cancellationToken) => Done("install unit");
+    public string? UnitCluster { get; private set; }
+
+    public Task<HostStepResult> InstallShutdownUnitAsync(string clusterName, CancellationToken cancellationToken)
+    {
+        UnitCluster = clusterName;
+        return Done("install unit");
+    }
 
     public Task<HostStepResult> RemoveShutdownUnitAsync(CancellationToken cancellationToken) => Done("remove unit");
 
