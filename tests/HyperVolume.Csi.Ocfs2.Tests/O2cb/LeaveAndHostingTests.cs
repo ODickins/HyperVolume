@@ -258,9 +258,9 @@ public sealed class SharedAgentClientWireTests : IAsyncLifetime
         Assert.True(created.Created);
         Assert.True(Ocfs2ErrorMapping.TryGet(await _client.AttachAsync(volume, TestIds.StorageId, default), out var attached, out _));
         Assert.Equal((false, 1L, true), (attached.Formatted, attached.Claim!.Generation, attached.Claim.Ours));
-        Assert.True(Ocfs2ErrorMapping.TryGet(await _client.FormatAsync(volume, 1, SharedFormatAction.Renew, "u-1", false, TestIds.StorageId, default), out _, out _));
-        Assert.True(Ocfs2ErrorMapping.TryGet(await _client.FormatAsync(volume, 1, SharedFormatAction.Done, "u-1", false, TestIds.StorageId, default), out var done, out _));
-        Assert.Equal((true, "u-1"), (done.Formatted, done.FsUuid));
+        Assert.True(Ocfs2ErrorMapping.TryGet(await _client.FormatAsync(volume, 1, SharedFormatAction.Renew, "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c", false, TestIds.StorageId, default), out _, out _));
+        Assert.True(Ocfs2ErrorMapping.TryGet(await _client.FormatAsync(volume, 1, SharedFormatAction.Done, "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c", false, TestIds.StorageId, default), out var done, out _));
+        Assert.Equal((true, "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c"), (done.Formatted, done.FsUuid));
         Assert.False(Ocfs2ErrorMapping.TryGet(await _client.FormatAsync(volume, 7, SharedFormatAction.Renew, null, false, TestIds.StorageId, default), out _, out var conflict));
         Assert.True(Ocfs2ErrorMapping.Is(conflict, ErrorCode.LeaseConflict));
     }

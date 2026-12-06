@@ -228,49 +228,58 @@ public static class LeaveScript
         # process in the host's mount namespace. POSIX sh, coreutils and util-linux only.
         set -u
         PATH=/usr/sbin:/usr/bin:/sbin:/bin
-        export PATH
+        LC_ALL=C
+        export PATH LC_ALL
         self=$$
         hostns=$(readlink /proc/1/ns/mnt)
         failed=0
+        work=$(mktemp -d) || exit 1
+        trap 'rm -rf "$work"' EXIT
 
+        # OCFS2 mount points, one per line, unescaped (findmnt's list output, not -r: a space stays a space).
         ocfs2_mounts() {
-            findmnt -rn -t ocfs2 -o TARGET 2>/dev/null
+            findmnt -ln -t ocfs2 -o TARGET > "$work/mounts" 2>/dev/null || : > "$work/mounts"
         }
 
-        uses_path() {
-            # $1 = pid, $2 = mount point: cwd, root, open files or mapped files under it.
-            p=/proc/$1
-            for link in "$p/cwd" "$p/root" "$p"/fd/*; do
-                t=$(readlink "$link" 2>/dev/null) || continue
-                case "$t" in "$2"|"$2"/*) return 0 ;; esac
-            done
-            if [ -r "$p/maps" ]; then
+        # The PIDs whose cwd, root, open files or mapped files are under $1: one ls per kind of link for every process
+        # (bounded by timeout), and the maps read without forking.
+        users_of() {
+            m=$1
+            timeout 30 ls -l --time-style=+%s /proc/[0-9]*/cwd /proc/[0-9]*/root 2>/dev/null |
+                while read -r _perm _links _owner _group _size _time path _arrow target; do
+                    case "$target" in "$m"|"$m"/*) p=${path#/proc/}; echo "${p%%/*}" ;; esac
+                done
+            timeout 30 ls -l --time-style=+%s /proc/[0-9]*/fd 2>/dev/null |
+                while read -r first _links _owner _group _size _time _name _arrow target; do
+                    case "$first" in /proc/*/fd:) owner=${first#/proc/}; owner=${owner%%/*}; continue ;; esac
+                    case "$target" in "$m"|"$m"/*) echo "$owner" ;; esac
+                done
+            for p in /proc/[0-9]*; do
+                [ -r "$p/maps" ] || continue
                 while read -r _a _b _c _d _e path; do
-                    case "$path" in "$2"|"$2"/*) return 0 ;; esac
-                done < "$p/maps"
-            fi
-            return 1
+                    case "$path" in "$m"|"$m"/*) echo "${p#/proc/}"; break ;; esac
+                done < "$p/maps" 2>/dev/null
+            done
         }
 
         signal_users() {
             # $1 = signal, $2 = mount point.
-            for p in /proc/[0-9]*; do
-                pid=${p#/proc/}
+            for pid in $(users_of "$2" | sort -u); do
                 [ "$pid" = 1 ] && continue
                 [ "$pid" = "$self" ] && continue
-                if uses_path "$pid" "$2"; then
-                    kill "-$1" "$pid" 2>/dev/null
-                fi
+                kill "-$1" "$pid" 2>/dev/null
             done
         }
 
-        for m in $(ocfs2_mounts); do
+        ocfs2_mounts
+        while IFS= read -r m; do
+            [ -n "$m" ] || continue
             signal_users TERM "$m"
             sleep 5
             signal_users KILL "$m"
             sleep 1
             umount "$m" || failed=1
-        done
+        done < "$work/mounts"
 
         # Second pass: processes whose own mount namespace still holds an OCFS2 mount (containers).
         signal_other_namespaces() {
@@ -291,9 +300,11 @@ public static class LeaveScript
         signal_other_namespaces KILL
         sleep 1
 
-        for m in $(ocfs2_mounts); do
+        ocfs2_mounts
+        while IFS= read -r m; do
+            [ -n "$m" ] || continue
             umount "$m" || failed=1
-        done
+        done < "$work/mounts"
 
         if [ "$failed" -ne 0 ]; then
             echo "hypervolume-ocfs2-leave: an OCFS2 volume couldn't be unmounted; the heartbeat keeps running" >&2

@@ -179,12 +179,13 @@ public sealed class ProcMountScanner(string procRoot = "/proc") : IMountScanner
             try
             {
                 ns = new FileInfo(Path.Combine(dir, "ns", "mnt")).LinkTarget ?? dir;
-                if (!seen.Add(ns))
+                if (seen.Contains(ns))
                 {
                     continue;
                 }
 
                 text = File.ReadAllText(Path.Combine(dir, "mountinfo"));
+                seen.Add(ns); // only once read: another process of the namespace gets a chance after a failed read
             }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -271,7 +272,7 @@ public interface INodeHost
 /// <summary><see cref="INodeHost"/> through the driver's own <see cref="IExec"/> (ocfs2-tools run in the container, never via nsenter).</summary>
 public sealed class LinuxNodeHost(IExec exec, Ocfs2Options options, ILogger<LinuxNodeHost> logger) : INodeHost
 {
-    public string Hostname => Environment.MachineName;
+    public string Hostname => HostnameReader.Read(options.ProcRoot);
 
     public IReadOnlyCollection<IPAddress> Addresses()
     {
@@ -422,6 +423,30 @@ public sealed class LinuxNodeHost(IExec exec, Ocfs2Options options, ILogger<Linu
         File.WriteAllText(temp, content);
         File.SetUnixFileMode(temp, mode);
         File.Move(temp, target, overwrite: true);
+    }
+}
+
+/// <summary>
+/// The UTS hostname as <c>uname -n</c> prints it (plan 07 D11, Identity), from <c>/proc/sys/kernel/hostname</c>:
+/// <see cref="Environment.MachineName"/> stops at the first dot on Linux.
+/// </summary>
+public static class HostnameReader
+{
+    public static string Read(string procRoot = "/proc")
+    {
+        try
+        {
+            var text = File.ReadAllText(Path.Combine(procRoot, "sys", "kernel", "hostname")).Trim();
+            if (text.Length > 0)
+            {
+                return text;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return Environment.MachineName;
     }
 }
 

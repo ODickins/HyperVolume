@@ -256,10 +256,11 @@ public sealed class Ocfs2KernelRootTests(ITestOutputHelper output)
                 Assert.NotEqual(hb1[0], hb2[0]); // debugfs reads the region past the page cache
 
                 // A node addition applied online (adopt + additions).
-                Assert.Equal(new ConfigfsDone(), configfs.Mkdir("cluster/hvtest/node/peer").Value);
-                configfs.Write("cluster/hvtest/node/peer/num", "1");
-                configfs.Write("cluster/hvtest/node/peer/ipv4_port", "7777");
-                configfs.Write("cluster/hvtest/node/peer/ipv4_address", "127.0.0.2");
+                // The kernel's order (as libo2cb and O2cbManager.ApplyAdditions write it): port, address, then num.
+                Assert.IsType<ConfigfsDone>(configfs.Mkdir("cluster/hvtest/node/peer").Value);
+                Assert.IsType<ConfigfsDone>(configfs.Write("cluster/hvtest/node/peer/ipv4_port", "7777").Value);
+                Assert.IsType<ConfigfsDone>(configfs.Write("cluster/hvtest/node/peer/ipv4_address", "127.0.0.2").Value);
+                Assert.IsType<ConfigfsDone>(configfs.Write("cluster/hvtest/node/peer/num", "1").Value);
                 Assert.Contains(configfs.Read().Clusters.Single().Nodes, n => n.Name == "peer" && n.Number == 1);
 
                 // With the volume mounted, the region can't go (EBUSY): the leave would be refused.

@@ -263,6 +263,11 @@ public static class AdoptRules
 
         foreach (var node in ours.Nodes)
         {
+            if (node.Number < 0 && record.Nodes.Any(n => n.Hostname == node.Name))
+            {
+                continue; // a half-made addition (no num yet): finished below as an addition
+            }
+
             var recorded = record.Nodes.FirstOrDefault(n => n.Number == node.Number);
             if (recorded is null || recorded.Hostname != node.Name || recorded.Ip != node.Ip || record.Port != node.Port)
             {
@@ -271,7 +276,7 @@ public static class AdoptRules
             }
         }
 
-        var known = ours.Nodes.Select(n => n.Number).ToHashSet();
+        var known = ours.Nodes.Where(n => n.Number >= 0).Select(n => n.Number).ToHashSet();
         return new AdoptCluster(record.Nodes.Where(n => !known.Contains(n.Number)).OrderBy(n => n.Number).ToList());
     }
 

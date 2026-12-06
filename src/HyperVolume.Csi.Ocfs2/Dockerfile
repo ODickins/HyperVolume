@@ -9,7 +9,9 @@
 #
 # Publish mode: Native AOT (linux-x64, glibc). There is no Debian .NET 11 SDK image, and an AOT binary needs a glibc no
 # newer than the runtime's, so the build stage is the same Debian trixie-slim with the SDK installed by dotnet-install
-# at the version global.json pins. Symbols are stripped into HyperVolume.Csi.Ocfs2.dbg (the symbols target):
+# at the version global.json pins (the script pinned by commit and SHA-256). linux/amd64 only: the build stage runs as
+# linux/amd64 too (emulated on another build machine), because an AOT link for x64 needs an x64 toolchain and glibc.
+# Symbols are stripped into HyperVolume.Csi.Ocfs2.dbg (the symbols target):
 #   docker buildx build --platform linux/amd64 -f src/HyperVolume.Csi.Ocfs2/Dockerfile --target symbols \
 #     --output type=local,dest=artifacts/symbols .
 
@@ -17,7 +19,13 @@
 # ocfs2-tools can turn on mkfs features (O2cb/Ocfs2Commands.cs FsFeatures pins them explicitly).
 ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
-FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS build
+# dotnet/install-scripts at a fixed commit, and the SHA-256 of its src/dotnet-install.sh (checked before it runs).
+ARG DOTNET_INSTALL_COMMIT=ee83f9c42135205be4e0503bd472b6f99c9b7d51
+ARG DOTNET_INSTALL_SHA256=082f7685e156738a1b2e2ed8381a621870d4ce8e8c59278034556f05c186eb2e
+
+FROM --platform=linux/amd64 ${BASE_IMAGE} AS build
+ARG DOTNET_INSTALL_COMMIT
+ARG DOTNET_INSTALL_SHA256
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_ROOT=/usr/share/dotnet PATH=/usr/share/dotnet:$PATH
 # clang + lld + zlib1g-dev: the Native AOT toolchain on glibc. libssl/libstdc++: the SDK itself. curl: dotnet-install.
@@ -27,7 +35,8 @@ RUN apt-get update \
 WORKDIR /src
 
 COPY nuget.config global.json Directory.Build.props Directory.Packages.props ./
-RUN curl -sSfL https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
+RUN curl -sSfL "https://raw.githubusercontent.com/dotnet/install-scripts/${DOTNET_INSTALL_COMMIT}/src/dotnet-install.sh" -o /tmp/dotnet-install.sh \
+    && echo "${DOTNET_INSTALL_SHA256}  /tmp/dotnet-install.sh" | sha256sum -c - \
     && bash /tmp/dotnet-install.sh --jsonfile global.json --install-dir /usr/share/dotnet --no-path \
     && dotnet --version
 
@@ -53,7 +62,7 @@ RUN dotnet publish src/HyperVolume.Csi.Ocfs2/HyperVolume.Csi.Ocfs2.csproj -c Rel
 FROM scratch AS symbols
 COPY --from=build /out/HyperVolume.Csi.Ocfs2.dbg /hypervolume-ocfs2.dbg
 
-FROM ${BASE_IMAGE}
+FROM --platform=linux/amd64 ${BASE_IMAGE}
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="hypervolume-ocfs2" \

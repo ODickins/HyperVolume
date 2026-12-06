@@ -246,15 +246,29 @@ public sealed partial class FakeAgentModel
             Slots = volume.Slots,
             Formatted = volume.Formatted,
             FsUuid = volume.FsUuid,
-            Claim = volume.Formatted || volume.Claim is null ? null : ClaimOf(volume.Claim, vm),
+            Claim = ClaimOf(volume, vm),
         };
     }
 
-    /// <summary>The wire claim: <c>uuid</c> and <c>previousUuid</c> only for the claimant, as the agent sends them.</summary>
-    private static SharedFormatClaim ClaimOf(FakeSharedClaim claim, FakeVm vm) => claim.VmId == vm.VmId
-        ? new(claim.Generation, claim.ExpiresUtc, true, claim.Uuid, claim.PreviousUuid)
-        : new(claim.Generation, claim.ExpiresUtc, false);
+    /// <summary>The wire claim (the agent's <c>SharedFormatClaims.WireClaim</c>): none once formatted or abandoned; UUIDs only to the claimant.</summary>
+    private static SharedFormatClaim? ClaimOf(FakeSharedVolume volume, FakeVm vm)
+    {
+        if (volume.Formatted || volume.Claim is not { Abandoned: false } claim)
+        {
+            return null;
+        }
 
+        var ours = claim.VmId == vm.VmId;
+        return new SharedFormatClaim(claim.Generation, claim.ExpiresUtc, ours, ours ? claim.Uuid : null, ours ? claim.PreviousUuid : null);
+    }
+
+    /// <summary>
+    /// A port of the agent's <c>SharedFormatClaims.Apply</c> (plan 07 D7): a malformed UUID → <c>invalidArgument</c>; not
+    /// the current claim (generation, VM) → <c>leaseConflict</c>; once formatted every action learns it's formatted, except
+    /// a <c>done</c> naming another UUID (<c>leaseConflict</c>); an abandoned or expired claim → <c>leaseConflict</c>;
+    /// <c>renew</c> keeps a recorded UUID (another → <c>invalidArgument</c>); <c>done</c> needs a UUID matching the
+    /// recorded one (else <c>invalidArgument</c>). UUIDs compare as GUIDs.
+    /// </summary>
     private AgentResponse FormatShared(FakeVm vm, FakePool pool, string name, FormatSharedVolumeRequest format)
     {
         if (SharedVolumes.GetValueOrDefault((pool.Name, name)) is not { } volume)
@@ -262,60 +276,68 @@ public sealed partial class FakeAgentModel
             return Error(ErrorCode.NotFound, $"Shared volume '{name}' does not exist.");
         }
 
-        if (volume.Claim is not { } claim || claim.Generation != format.Generation || claim.VmId != vm.VmId)
+        if (format.Uuid is not null && !Guid.TryParse(format.Uuid, out _))
         {
-            return Error(ErrorCode.LeaseConflict, "Only the current claim may act on the format claim.");
+            return Error(ErrorCode.InvalidArgument, $"uuid '{format.Uuid}' is not a UUID.");
+        }
+
+        var claim = volume.Claim;
+        if (claim is null || claim.Generation != format.Generation || claim.VmId != vm.VmId)
+        {
+            return Error(ErrorCode.LeaseConflict, "Only the current claim may act on the format claim; attach again.");
+        }
+
+        if (volume.Formatted)
+        {
+            if (format.Action == SharedFormatAction.Done && format.Uuid is not null && !SameUuid(format.Uuid, volume.FsUuid))
+            {
+                return Error(ErrorCode.LeaseConflict, "The volume is already formatted with another UUID.");
+            }
+
+            return new SharedVolumeFormatResponse { Formatted = true, FsUuid = volume.FsUuid };
         }
 
         var now = timeProvider.GetUtcNow();
+        if (claim.Abandoned || claim.ExpiresUtc <= now)
+        {
+            return Error(ErrorCode.LeaseConflict, "The claim is no longer current; attach again.");
+        }
+
         switch (format.Action)
         {
             case SharedFormatAction.Renew:
-                if (volume.Formatted || claim.Abandoned || claim.ExpiresUtc <= now)
+                if (format.Uuid is not null && claim.Uuid is { } recorded && !SameUuid(format.Uuid, recorded))
                 {
-                    return Error(ErrorCode.LeaseConflict, "The claim is no longer current.");
+                    return Error(ErrorCode.InvalidArgument, "This claim already recorded another filesystem UUID; it can't change.");
                 }
 
-                if (format.Uuid is not null && claim.Uuid is not null && format.Uuid != claim.Uuid)
-                {
-                    return Error(ErrorCode.InvalidArgument, "The claim already recorded another UUID.");
-                }
-
-                volume.Claim = claim with { ExpiresUtc = now + ClaimTtl, Uuid = format.Uuid ?? claim.Uuid };
-                break;
+                volume.Claim = claim with { Uuid = claim.Uuid ?? format.Uuid, ExpiresUtc = now + ClaimTtl };
+                return new SharedVolumeFormatResponse { Formatted = false, Claim = ClaimOf(volume, vm) };
             case SharedFormatAction.Done:
-                if (volume.Formatted)
+                if (format.Uuid is null)
                 {
-                    return volume.FsUuid == format.Uuid
-                        ? new SharedVolumeFormatResponse { Formatted = true, FsUuid = volume.FsUuid }
-                        : Error(ErrorCode.InvalidArgument, "Formatted with another UUID.");
+                    return Error(ErrorCode.InvalidArgument, "done needs the formatted filesystem's uuid.");
                 }
 
-                if (claim.Abandoned || claim.ExpiresUtc <= now)
+                if (claim.Uuid is { } intended && !SameUuid(format.Uuid, intended))
                 {
-                    return Error(ErrorCode.LeaseConflict, "The claim is no longer current.");
-                }
-
-                if (claim.Uuid is not null && format.Uuid != claim.Uuid)
-                {
-                    return Error(ErrorCode.InvalidArgument, "done names another UUID than the claim recorded.");
+                    return Error(ErrorCode.InvalidArgument, "done reports another UUID than the one this claim recorded.");
                 }
 
                 volume.Formatted = true;
                 volume.FsUuid = format.Uuid;
-                break;
+                volume.Claim = claim with { Uuid = claim.Uuid ?? format.Uuid };
+                return new SharedVolumeFormatResponse { Formatted = true, FsUuid = format.Uuid };
             case SharedFormatAction.Abandon:
                 volume.Claim = claim with { Abandoned = true, AbandonedAfterFailedMkfs = format.AfterFailedMkfs };
-                break;
+                return new SharedVolumeFormatResponse { Formatted = false };
+            default:
+                return Error(ErrorCode.InvalidArgument, "Unknown format action.");
         }
-
-        return new SharedVolumeFormatResponse
-        {
-            Formatted = volume.Formatted,
-            FsUuid = volume.FsUuid,
-            Claim = volume.Formatted || volume.Claim is null ? null : ClaimOf(volume.Claim, vm),
-        };
     }
+
+    private static bool SameUuid(string a, string? b) =>
+        b is not null && Guid.TryParse(a, out var x) && Guid.TryParse(b, out var y) ? x == y : string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     private AgentResponse DetachShared(FakeVm vm, FakePool pool, string name)
     {
@@ -426,91 +448,185 @@ public sealed partial class FakeAgentModel
         };
     }
 
-    /// <summary>The cluster record rules (plan 07 D6): CAS, creation gate, fixed fields, set-once heartbeat UUID, append/rename/re-bind.</summary>
+    /// <summary>
+    /// A port of the agent's <c>SharedClusterRecordRules.Check</c> (plan 07 D6): CAS on the generation, the creation gate,
+    /// the record's shape, fixed fields, <c>rebindApproved</c> only from the host command, the heartbeat UUID set once, no
+    /// removal, at most one added or changed entry per put, an append only for the caller with number = nextNodeNumber,
+    /// a nodeName change only of the caller's own entry, a re-bind only with an unexpired approval and the old VM holding no
+    /// <c>_o2hb</c> lease, and no duplicate ip, hostname (case-insensitive) or vmId.
+    /// </summary>
     private AgentResponse PutRecord(FakeVm vm, FakePool pool, PutSharedClusterRecordRequest put)
     {
         var stored = ClusterRecords.GetValueOrDefault(pool.Name);
-        if ((stored?.Generation ?? 0) != put.ExpectedGeneration)
-        {
-            return Error(ErrorCode.LeaseConflict, "The cluster record changed (generation mismatch); read it again.");
-        }
-
-        var record = put.Record;
+        var proposed = put.Record;
         if (stored is null)
         {
+            if (put.ExpectedGeneration != 0)
+            {
+                return Error(ErrorCode.LeaseConflict, "There is no cluster record yet; a creating put uses 0.");
+            }
+
             if (!SharedVolumesEnabled)
             {
                 return new SharedRefusedResponse { Reason = SharedRefusalReason.SharedVolumesUnavailable, Message = "Shared volumes aren't enabled on this storage." };
             }
 
-            if (record.Nodes.Count > 0 || record.HeartbeatRegionUuid is not null)
+            if (RecordShape(proposed) is { } invalid)
             {
-                return Refused("The creating put may only create the record.");
+                return Refused(invalid);
             }
 
-            return Store(pool, record with { Generation = 1 });
+            if (proposed.RebindApproved is not null)
+            {
+                return Refused("rebindApproved is written only by the host command 'shared ocfs2-rebind'.");
+            }
+
+            var createOk = proposed.Nodes.Count == 0 || (proposed.Nodes is [var only] && only.VmId == vm.VmId && only.Number == proposed.NextNodeNumber - 1);
+            return createOk ? Store(pool, proposed with { Generation = 1 }) : Refused("a new cluster record may hold only the creating VM's own entry, numbered nextNodeNumber - 1.");
         }
 
-        if (record.ClusterName != stored.ClusterName || record.Port != stored.Port || record.DeadThreshold != stored.DeadThreshold
-            || record.IdleTimeoutMs != stored.IdleTimeoutMs || record.KeepaliveDelayMs != stored.KeepaliveDelayMs
-            || record.ReconnectDelayMs != stored.ReconnectDelayMs || record.FenceMethod != stored.FenceMethod)
+        if (put.ExpectedGeneration != stored.Generation)
+        {
+            return Error(ErrorCode.LeaseConflict, $"The cluster record is at generation {stored.Generation}, not {put.ExpectedGeneration}; read it again.");
+        }
+
+        if (RecordShape(proposed) is { } shape)
+        {
+            return Refused(shape);
+        }
+
+        if (proposed.ClusterName != stored.ClusterName || proposed.Port != stored.Port || proposed.DeadThreshold != stored.DeadThreshold
+            || proposed.IdleTimeoutMs != stored.IdleTimeoutMs || proposed.KeepaliveDelayMs != stored.KeepaliveDelayMs
+            || proposed.ReconnectDelayMs != stored.ReconnectDelayMs || proposed.FenceMethod != stored.FenceMethod)
         {
             return Refused("Fixed fields never change through a put.");
         }
 
-        if (stored.HeartbeatRegionUuid is not null && record.HeartbeatRegionUuid != stored.HeartbeatRegionUuid)
+        if (proposed.RebindApproved is { } carried && carried != stored.RebindApproved)
         {
-            return Refused("The heartbeat region UUID is set once.");
+            return Refused("rebindApproved is written only by the host command 'shared ocfs2-rebind'.");
         }
 
-        var now = timeProvider.GetUtcNow();
-        var added = record.Nodes.Where(n => stored.Nodes.All(s => s.Number != n.Number)).ToList();
-        var removed = stored.Nodes.Where(s => record.Nodes.All(n => n.Number != s.Number)).ToList();
-        if (removed.Count > 0)
+        if (stored.HeartbeatRegionUuid is { } hb && !string.Equals(hb, proposed.HeartbeatRegionUuid, StringComparison.Ordinal))
         {
-            return Refused("Entries are never removed online.");
+            return Refused("heartbeatRegionUuid is set once and never changes.");
         }
 
-        if (added.Count > 1 || (added.Count == 1 && (added[0].VmId != vm.VmId || added[0].Number != stored.NextNodeNumber || record.NextNodeNumber != stored.NextNodeNumber + 1)))
+        var before = stored.Nodes.GroupBy(n => n.Number).ToDictionary(g => g.Key, g => g.First());
+        var after = proposed.Nodes.ToDictionary(n => n.Number);
+        if (stored.Nodes.FirstOrDefault(n => !after.ContainsKey(n.Number)) is { } removed)
         {
-            return Refused("Only the caller's own entry, numbered nextNodeNumber, may be appended.");
+            return Refused($"node {removed.Number} can't be removed online.");
         }
 
-        if (added.Count == 0 && record.NextNodeNumber != stored.NextNodeNumber)
+        var added = proposed.Nodes.Where(n => !before.ContainsKey(n.Number)).ToList();
+        var changed = proposed.Nodes.Where(n => before.TryGetValue(n.Number, out var old) && old != n).ToList();
+        if (added.Count + changed.Count > 1)
         {
-            return Refused("nextNodeNumber only moves with an append.");
+            return Refused("a put may add or change at most one node entry.");
         }
 
-        if (record.Nodes.GroupBy(n => n.Ip).Any(g => g.Count() > 1) || record.Nodes.GroupBy(n => n.Hostname).Any(g => g.Count() > 1)
-            || record.Nodes.GroupBy(n => n.VmId).Any(g => g.Count() > 1))
+        if (added is [var entry])
         {
-            return Refused("The record would hold a duplicate ip, hostname or vmId.");
-        }
-
-        foreach (var before in stored.Nodes)
-        {
-            var after = record.Nodes.First(n => n.Number == before.Number);
-            if (after == before)
+            if (entry.VmId != vm.VmId)
             {
-                continue;
+                return Refused("a node may only register itself.");
             }
 
-            if (after.Hostname != before.Hostname || after.Ip != before.Ip)
+            if (entry.Number != stored.NextNodeNumber || proposed.NextNodeNumber != stored.NextNodeNumber + 1)
             {
-                return Refused($"Entry {before.Number}'s hostname or ip can't change online.");
+                return Refused($"a new entry takes number {stored.NextNodeNumber} (nextNodeNumber).");
+            }
+        }
+        else if (proposed.NextNodeNumber != stored.NextNodeNumber)
+        {
+            return Refused("nextNodeNumber changes only when an entry is added.");
+        }
+
+        var rebound = false;
+        if (changed is [var updated])
+        {
+            var old = before[updated.Number];
+            if (old.Hostname != updated.Hostname || old.Ip != updated.Ip)
+            {
+                return Refused($"node {old.Number}'s hostname and ip can't change online.");
             }
 
-            var nodeNameOnly = after.VmId == before.VmId && before.VmId == vm.VmId;
-            var rebind = after.VmId == vm.VmId && after.VmId != before.VmId
-                && stored.RebindApproved is { } approval && approval.Hostname == before.Hostname && approval.ExpiresUtc > now
-                && !SharedVolumes.Values.Any(v => v.Pool == pool.Name && v.Kind == SharedVolumeKind.O2hb && v.Holders.Contains(before.VmId));
-            if (!nodeNameOnly && !rebind)
+            if (old.VmId == updated.VmId)
             {
-                return Refused($"Entry {before.Number} can't be re-bound to this VM without the administrator's approval (shared ocfs2-rebind).");
+                if (old.VmId != vm.VmId)
+                {
+                    return Refused($"only node {old.Hostname} itself may change its nodeName.");
+                }
+            }
+            else
+            {
+                if (updated.VmId != vm.VmId)
+                {
+                    return Refused($"node {old.Hostname} can only be re-bound to the calling VM.");
+                }
+
+                if (stored.RebindApproved is not { } approval || approval.Hostname != old.Hostname)
+                {
+                    return Refused($"re-binding node {old.Hostname} to another VM needs an administrator's approval: run 'shared ocfs2-rebind --hostname {old.Hostname} --confirm' on a Hyper-V host.");
+                }
+
+                if (approval.ExpiresUtc <= timeProvider.GetUtcNow())
+                {
+                    return Refused($"the approval to re-bind node {old.Hostname} expired.");
+                }
+
+                if (SharedVolumes.Values.Any(v => v.Pool == pool.Name && v.Kind == SharedVolumeKind.O2hb && v.Holders.Contains(old.VmId)))
+                {
+                    return Refused($"node {old.Hostname}'s previous VM still holds the heartbeat volume; turn it off first.");
+                }
+
+                rebound = true;
             }
         }
 
-        return Store(pool, record with { Generation = stored.Generation + 1, RebindApproved = stored.RebindApproved });
+        foreach (var (what, key) in new (string, Func<SharedClusterNode, string>)[] { ("ip", n => n.Ip), ("hostname", n => n.Hostname.ToLowerInvariant()), ("vmId", n => n.VmId.ToString()) })
+        {
+            if (proposed.Nodes.GroupBy(key).FirstOrDefault(g => g.Count() > 1) is { } clash)
+            {
+                return Refused($"the {what} '{clash.Key}' would appear twice.");
+            }
+        }
+
+        return Store(pool, proposed with { Generation = stored.Generation + 1, RebindApproved = rebound ? null : stored.RebindApproved });
+    }
+
+    /// <summary>The agent's <c>SharedClusterRecordRules.Shape</c>.</summary>
+    private static string? RecordShape(SharedClusterRecord record)
+    {
+        if (string.IsNullOrEmpty(record.ClusterName) || record.ClusterName.Length > 16 || !record.ClusterName.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+        {
+            return "clusterName must be 1-16 characters of [A-Za-z0-9_-].";
+        }
+
+        if (record.Port is < 1 or > 65535 || record.DeadThreshold is < 3 or > 10000 || record.IdleTimeoutMs is < 1000 or > 3_600_000
+            || record.KeepaliveDelayMs < 1 || record.KeepaliveDelayMs >= record.IdleTimeoutMs || record.ReconnectDelayMs is < 1 or > 3_600_000
+            || record.FenceMethod != SharedFenceMethod.Reset || record.NextNodeNumber is < 0 or > 255)
+        {
+            return "a fixed field is out of range.";
+        }
+
+        if (record.HeartbeatRegionUuid is { } uuid && (uuid.Length is 0 or > 64 || !uuid.All(c => char.IsAsciiHexDigit(c) || c == '-')))
+        {
+            return "heartbeatRegionUuid must be a UUID.";
+        }
+
+        foreach (var node in record.Nodes)
+        {
+            if (string.IsNullOrEmpty(node.Hostname) || node.Hostname.Length > 64 || string.IsNullOrEmpty(node.NodeName) || node.NodeName.Length > 63
+                || !System.Net.IPAddress.TryParse(node.Ip, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || ip.ToString() != node.Ip
+                || node.Number < 0 || node.Number >= record.NextNodeNumber || node.VmId == Guid.Empty)
+            {
+                return $"node {node.Hostname} is malformed.";
+            }
+        }
+
+        return record.Nodes.GroupBy(n => n.Number).Any(g => g.Count() > 1) ? "a node number appears twice." : null;
     }
 
     private SharedClusterRecordResponse Store(FakePool pool, SharedClusterRecord record)

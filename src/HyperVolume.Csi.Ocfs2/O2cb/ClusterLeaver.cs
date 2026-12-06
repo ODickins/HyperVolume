@@ -23,7 +23,8 @@ public union LeaveOutcome(LeftCluster, StayedInCluster, LeaveRefused);
 public sealed class ClusterLeaver(
     IMountScanner scanner, IConfigfs configfs, INodeHost host, ISharedAgentClient agent, IOcfs2Events? events, ILogger<ClusterLeaver> logger)
 {
-    public async Task<LeaveOutcome> LeaveAsync(string clusterName, string? storageId, CancellationToken cancellationToken)
+    /// <param name="clusterName">The cluster record's name; null = the single cluster in configfs (none or several → nothing torn down).</param>
+    public async Task<LeaveOutcome> LeaveAsync(string? clusterName, string? storageId, CancellationToken cancellationToken)
     {
         if (LeaveRules.Decide(scanner.Scan()).Value is StayInCluster stay)
         {
@@ -32,6 +33,18 @@ public sealed class ClusterLeaver(
         }
 
         var snapshot = configfs.Read();
+        if (clusterName is null)
+        {
+            if (snapshot.Clusters.Count > 1)
+            {
+                var names = string.Join(", ", snapshot.Clusters.Select(c => c.Name));
+                events?.Report(Ocfs2EventReasons.Leave, $"OCFS2 leave refused: the cluster name isn't known and configfs holds several clusters ({names})");
+                return new LeaveRefused($"the cluster name isn't known and configfs holds several clusters ({names}); nothing torn down");
+            }
+
+            clusterName = snapshot.Clusters.FirstOrDefault()?.Name ?? "(none)";
+        }
+
         if (snapshot.Clusters.FirstOrDefault(c => c.Name != clusterName) is { } foreign)
         {
             logger.LogWarning("The kernel runs OCFS2 cluster {Foreign}, not {Ours}: left alone", foreign.Name, clusterName);
@@ -54,7 +67,7 @@ public sealed class ClusterLeaver(
 
         // Re-check: never detach the heartbeat disk while any region of ours is still active.
         var after = configfs.Read();
-        var regionActive = after.Clusters.Any(c => c.Name == clusterName && c.HasActiveRegion);
+        var regionActive = after.Clusters.Any(c => c.HasActiveRegion); // any cluster's region: never detach while one runs
 
         if (await host.IsSystemStoppingAsync(cancellationToken).ConfigureAwait(false))
         {

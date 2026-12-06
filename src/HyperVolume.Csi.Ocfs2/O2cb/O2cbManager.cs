@@ -476,6 +476,22 @@ public sealed class O2cbManager(
             return start.Reason;
         }
 
+        // 12. Nodes that registered while this one passed the barrier (both saw no live heartbeat): add them to our kernel
+        // before reporting ready, so two near-simultaneous joiners still know each other.
+        if ((await ReadRecordAsync(storageId, ct).ConfigureAwait(false)) is { } latest)
+        {
+            if (ApplyAdditions(latest, MissingFromConfigfs(latest), me.Hostname) is { } lateProblem)
+            {
+                return lateProblem;
+            }
+
+            if (latest.Generation != current.Generation)
+            {
+                await host.WriteClusterConfAsync(Ocfs2Commands.RenderClusterConf(latest), ct).ConfigureAwait(false);
+                current = latest;
+            }
+        }
+
         state.SetReady(current, entry, me, storageId, heartbeatDevice);
         metrics.SetAppliedGeneration(current.Generation);
         await PublishLeaseAsync(ct).ConfigureAwait(false);
@@ -485,7 +501,7 @@ public sealed class O2cbManager(
     private async Task<string?> AdoptAsync(AdoptCluster adopt, SharedClusterRecord record, NodeIdentity me, string storageId, CancellationToken ct)
     {
         var entry = ClusterRecordRules.Me(record, me)!;
-        if (ApplyAdditions(record, adopt.Additions) is { } problem)
+        if (ApplyAdditions(record, adopt.Additions, me.Hostname) is { } problem)
         {
             return problem;
         }
@@ -510,25 +526,36 @@ public sealed class O2cbManager(
         return null;
     }
 
-    /// <summary>Adds record entries to the live configfs cluster (online node addition, global heartbeat only).</summary>
-    internal string? ApplyAdditions(SharedClusterRecord record, IReadOnlyList<SharedClusterNode> additions)
+    /// <summary>
+    /// Adds record entries to the live configfs cluster (online node addition, global heartbeat only), in the order the
+    /// kernel requires (as libo2cb writes them): <c>ipv4_port</c>, <c>ipv4_address</c>, then <c>num</c> (o2nm refuses
+    /// <c>num</c> with EINVAL until the address and port are set), then <c>local</c> for this node only. Every write is
+    /// checked; on a failure the half-made node directory is removed again, so a retry starts clean.
+    /// </summary>
+    internal string? ApplyAdditions(SharedClusterRecord record, IReadOnlyList<SharedClusterNode> additions, string? localHostname = null)
     {
         foreach (var node in additions)
         {
             var dir = $"cluster/{record.ClusterName}/node/{node.Hostname}";
-            var steps = new (string Path, string? Value)[]
+            var steps = new List<(string Path, string? Value)>
             {
                 (dir, null),
-                ($"{dir}/num", node.Number.ToString(CultureInfo.InvariantCulture)),
                 ($"{dir}/ipv4_port", record.Port.ToString(CultureInfo.InvariantCulture)),
                 ($"{dir}/ipv4_address", node.Ip),
+                ($"{dir}/num", node.Number.ToString(CultureInfo.InvariantCulture)),
             };
+            if (localHostname is not null && node.Hostname == localHostname)
+            {
+                steps.Add(($"{dir}/local", "1"));
+            }
+
             foreach (var (path, value) in steps)
             {
                 var result = value is null ? configfs.Mkdir(path) : configfs.Write(path, value);
                 if (result.Value is ConfigfsFailed failed)
                 {
-                    return $"node {node.Hostname} (#{node.Number}) can't be added to the running cluster: {failed.Reason}";
+                    var cleanup = configfs.Rmdir(dir).Value is ConfigfsFailed rmdirFailed ? $"; removing the half-made {dir} failed too: {rmdirFailed.Reason}" : "";
+                    return $"node {node.Hostname} (#{node.Number}) can't be added to the running cluster: {failed.Reason}{cleanup}";
                 }
             }
 
@@ -538,13 +565,30 @@ public sealed class O2cbManager(
         return null;
     }
 
-    private string? WriteTimeouts(SharedClusterRecord record)
+    /// <summary>Record entries missing from the live configfs cluster (a node dir with no readable number counts as missing: it is finished).</summary>
+    internal IReadOnlyList<SharedClusterNode> MissingFromConfigfs(SharedClusterRecord record)
+    {
+        var cluster = configfs.Read().Clusters.FirstOrDefault(c => c.Name == record.ClusterName);
+        var known = cluster?.Nodes.Where(n => n.Number >= 0).Select(n => n.Number).ToHashSet() ?? [];
+        return record.Nodes.Where(n => !known.Contains(n.Number)).OrderBy(n => n.Number).ToList();
+    }
+
+    /// <summary>
+    /// The record's timeouts into configfs. o2nm refuses an idle timeout at or below the keepalive delay, so when the idle
+    /// timeout grows it is written first, and when it shrinks the keepalive delay is written first: the pair never passes
+    /// through an invalid state, whichever way the values move from the current ones.
+    /// </summary>
+    internal string? WriteTimeouts(SharedClusterRecord record)
     {
         var dir = $"cluster/{record.ClusterName}";
+        var currentIdle = configfs.Read().Clusters.FirstOrDefault(c => c.Name == record.ClusterName)?.Timeouts?.IdleTimeoutMs;
+        var idleFirst = currentIdle is null || record.IdleTimeoutMs >= currentIdle;
+        var idle = ($"{dir}/idle_timeout_ms", record.IdleTimeoutMs);
+        var keepalive = ($"{dir}/keepalive_delay_ms", record.KeepaliveDelayMs);
         foreach (var (path, value) in new (string, int)[]
         {
-            ($"{dir}/idle_timeout_ms", record.IdleTimeoutMs),
-            ($"{dir}/keepalive_delay_ms", record.KeepaliveDelayMs),
+            idleFirst ? idle : keepalive,
+            idleFirst ? keepalive : idle,
             ($"{dir}/reconnect_delay_ms", record.ReconnectDelayMs),
             ($"{dir}/heartbeat/dead_threshold", record.DeadThreshold),
         })
@@ -779,10 +823,7 @@ public sealed class O2cbManager(
                 return;
             }
 
-            var cluster = configfs.Read().Clusters.FirstOrDefault(c => c.Name == record.ClusterName);
-            var known = cluster?.Nodes.Select(n => n.Number).ToHashSet() ?? [];
-            var additions = record.Nodes.Where(n => !known.Contains(n.Number)).ToList();
-            if (ApplyAdditions(record, additions) is { } problem)
+            if (ApplyAdditions(record, MissingFromConfigfs(record), me.Hostname) is { } problem)
             {
                 logger.LogWarning("{Problem}", problem);
                 return;
@@ -968,7 +1009,7 @@ public interface INodeSizeReporter
 /// The leave on every SIGTERM (plan 07 D11a), after the CSI server and the detached operations have drained (a lifecycle
 /// service's <c>StoppedAsync</c> runs after every hosted service stopped). Decided without the Kubernetes API.
 /// </summary>
-public sealed class LeaveOnShutdown(O2cbManager manager, O2cbState state, ClusterLeaver leaver, Ocfs2Options options, DetachedOperations detached, ILogger<LeaveOnShutdown> logger)
+public sealed class LeaveOnShutdown(O2cbManager manager, O2cbState state, ClusterLeaver leaver, DetachedOperations detached, ILogger<LeaveOnShutdown> logger)
     : IHostedLifecycleService
 {
     public async Task StoppedAsync(CancellationToken cancellationToken)
@@ -983,7 +1024,8 @@ public sealed class LeaveOnShutdown(O2cbManager manager, O2cbState state, Cluste
             }
 
             state.SetNotReady("the OCFS2 driver is shutting down");
-            var outcome = await leaver.LeaveAsync(options.Seed.ClusterName, state.StorageId, cancellationToken).ConfigureAwait(false);
+            // The record's cluster name, never the Helm seed's (the record wins after its first creation).
+            var outcome = await leaver.LeaveAsync(state.Record?.ClusterName, state.StorageId, cancellationToken).ConfigureAwait(false);
             logger.LogInformation("Shutdown leave: {Outcome}", outcome.Value switch
             {
                 LeftCluster left => "left (" + left.Detail + ")",
