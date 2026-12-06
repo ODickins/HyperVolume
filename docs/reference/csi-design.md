@@ -318,7 +318,9 @@ the release that ships the shared-volume requests (agent and driver are installe
   record) → cluster.conf + `o2cb register-cluster` → the record's timeouts into configfs → shutdown unit → join barrier
   (two `debugfs.ocfs2 -R hb` reads; every other advancing number's Lease must report `appliedGeneration` ≥ the generation
   that added this node; this node's own slot advancing waits deadThreshold × 2 s + 10 s, then refuses) → `o2cb
-  start-heartbeat`. Steady state: the record polled every 5 s (additions applied online, changes to live entries →
+  start-heartbeat` → the record re-read and late joiners added (two nodes passing the barrier together) → ready. Online
+  additions write `ipv4_port`, `ipv4_address`, then `num` (o2nm refuses `num` first), a half-made node dir removed on failure.
+  Steady state: the record polled every 5 s (additions applied online, changes to live entries →
   not ready), the per-node Lease `hypervolume-ocfs2-<node>-<hash>` renewed every 10 s (`appliedGeneration`, `vmId`,
   `ready`, `sizes`), devices rescanned when a peer's `sizes` or `getSharedVolumeSize` (60 s fallback) show a larger size.
 - **NodeStage** (`Staging/Ocfs2Stager.cs`): o2cb ready (`Unavailable`) → `attachSharedVolume` → device, size never below
