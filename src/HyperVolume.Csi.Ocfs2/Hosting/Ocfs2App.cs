@@ -274,7 +274,15 @@ public static class Ocfs2App
             logger.LogWarning("configfs/dlmfs: {Reason}", fs.Reason);
         }
 
-        var outcome = await provider.GetRequiredService<ClusterLeaver>().LeaveAsync(options.Seed.ClusterName, storageId, CancellationToken.None).ConfigureAwait(false);
+        // The record's cluster name (the record wins over the Helm seed), else the single cluster in configfs.
+        string? clusterName = null;
+        if (storageId is not null
+            && Ocfs2ErrorMapping.TryGet(await provider.GetRequiredService<ISharedAgentClient>().GetClusterRecordAsync(storageId, CancellationToken.None).ConfigureAwait(false), out var recordReply, out _))
+        {
+            clusterName = recordReply.Record?.ClusterName;
+        }
+
+        var outcome = await provider.GetRequiredService<ClusterLeaver>().LeaveAsync(clusterName, storageId, CancellationToken.None).ConfigureAwait(false);
         switch (outcome.Value)
         {
             case LeftCluster left:

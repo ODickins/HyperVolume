@@ -422,6 +422,12 @@ public sealed class FakeConfigfs : IConfigfs
 
     public HashSet<string> BusyOn { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Writes to these paths fail (EIO).</summary>
+    public HashSet<string> FailWrites { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Every successful write, in order.</summary>
+    public List<string> Writes { get; } = [];
+
     public void AddCluster(string name, IEnumerable<ConfigfsNode> nodes, string? region, bool active, (int Idle, int Keepalive, int Reconnect, int Dead)? timeouts = null)
     {
         Dirs.Add($"cluster/{name}");
@@ -492,6 +498,7 @@ public sealed class FakeConfigfs : IConfigfs
         }
 
         Dirs.Remove(relative);
+        Dirs.RemoveWhere(d => d.StartsWith(relative + "/", StringComparison.Ordinal)); // configfs's default groups (node/, heartbeat/) go with it
         Removed.Add(relative);
         foreach (var key in Values.Keys.Where(k => k.StartsWith(relative + "/", StringComparison.Ordinal)).ToList())
         {
@@ -501,9 +508,37 @@ public sealed class FakeConfigfs : IConfigfs
         return new ConfigfsDone();
     }
 
+    /// <summary>
+    /// As o2nm and o2net check them: a node's <c>num</c> needs its <c>ipv4_address</c> and <c>ipv4_port</c> first
+    /// (EINVAL otherwise), and the idle timeout must stay above the keepalive delay (EINVAL otherwise).
+    /// </summary>
     public ConfigfsResult Write(string relative, string value)
     {
+        if (FailWrites.Contains(relative))
+        {
+            return new ConfigfsFailed(5, $"write {relative}: Input/output error");
+        }
+
+        var slash = relative.LastIndexOf('/');
+        var dir = relative[..slash];
+        var name = relative[(slash + 1)..];
+        if (name == "num" && (!Values.ContainsKey(dir + "/ipv4_address") || !Values.ContainsKey(dir + "/ipv4_port")))
+        {
+            return new ConfigfsFailed(22, $"write {relative}: Invalid argument (address and port first)");
+        }
+
+        if (name == "idle_timeout_ms" && Values.TryGetValue(dir + "/keepalive_delay_ms", out var keepalive) && int.Parse(value) <= int.Parse(keepalive))
+        {
+            return new ConfigfsFailed(22, $"write {relative}: Invalid argument (idle timeout {value} <= keepalive {keepalive})");
+        }
+
+        if (name == "keepalive_delay_ms" && Values.TryGetValue(dir + "/idle_timeout_ms", out var idle) && int.Parse(value) >= int.Parse(idle))
+        {
+            return new ConfigfsFailed(22, $"write {relative}: Invalid argument (keepalive {value} >= idle timeout {idle})");
+        }
+
         Values[relative] = value;
+        Writes.Add(relative);
         return new ConfigfsDone();
     }
 }

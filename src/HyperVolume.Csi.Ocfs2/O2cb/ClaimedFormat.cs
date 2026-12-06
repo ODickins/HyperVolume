@@ -86,9 +86,16 @@ public sealed class ClaimedFormat(
         using (var renewals = new CancellationTokenSource())
         {
             var ticker = RenewWhileFormattingAsync(volume, storageId, generation, uuid, renewals.Token);
-            formatted = await operations.FormatAsync(devicePath, volume.IsHeartbeat, slots, clusterName, uuid, Label(volume), cancellationToken).ConfigureAwait(false);
-            await renewals.CancelAsync().ConfigureAwait(false);
-            await ticker.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            try
+            {
+                formatted = await operations.FormatAsync(devicePath, volume.IsHeartbeat, slots, clusterName, uuid, Label(volume), cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                // The renewals stop whatever FormatAsync did (threw included) before the source is disposed.
+                await renewals.CancelAsync().ConfigureAwait(false);
+                await ticker.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
         }
 
         if (formatted.Value is OpFailed failed)

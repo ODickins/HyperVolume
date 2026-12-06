@@ -59,6 +59,12 @@ public sealed class Ocfs2Unstager(
         if (!Ocfs2ErrorMapping.TryGet(get, out var info, out var failure))
         {
             var mapped = Ocfs2ErrorMapping.Map(Ocfs2Rpc.NodeUnstage, failure);
+            if (mapped.IsOk && (await mounter.UnmountAsync(stagingPath, ct).ConfigureAwait(false)).Value is MountFailed goneUnmount)
+            {
+                // The volume is gone, but a staging mount of it must not stay behind.
+                return new CsiStatus(StatusCode.Internal, $"unmounting {stagingPath} failed: {goneUnmount.Reason}");
+            }
+
             logger.LogWarning("NodeUnstage {VolumeId}: getSharedVolume: {Code} {Message}", volume.VolumeId, mapped.Code, mapped.Message);
             return mapped;
         }
