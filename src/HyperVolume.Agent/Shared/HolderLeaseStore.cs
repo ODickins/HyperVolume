@@ -114,12 +114,16 @@ public sealed class HolderLeaseStore(
             CorruptFile corrupt => Keep<LeaseReleaseResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
         }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
 
+    /// <summary>Deletes the holder lease only if it is still exactly <paramref name="expected"/> (owner, generation, host, pin state).</summary>
+    public Task<LeaseForceReleaseResult> ReleaseIfUnchangedAsync(SharedVolumeKey key, Lease expected, CancellationToken cancellationToken) =>
+        ReleaseIfUnchangedAsync(key, expected, sameRenewal: false, cancellationToken);
+
     /// <summary>
     /// Deletes the holder lease only if it is still exactly <paramref name="expected"/> (owner, generation, host, pin state),
     /// decided inside the exclusive handle. <paramref name="sameRenewal"/>: also require the same <c>renewedUtc</c> (the
     /// migration rule: a lease its host renewed meanwhile is never removed).
     /// </summary>
-    public Task<LeaseForceReleaseResult> ReleaseIfUnchangedAsync(SharedVolumeKey key, Lease expected, CancellationToken cancellationToken, bool sameRenewal = false)
+    public Task<LeaseForceReleaseResult> ReleaseIfUnchangedAsync(SharedVolumeKey key, Lease expected, bool sameRenewal, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(expected);
         return RunAsync(key, expected.OwnerVmId, state => DecideRelease(state, expected, sameRenewal), reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);

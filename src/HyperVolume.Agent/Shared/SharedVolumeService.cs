@@ -456,11 +456,17 @@ public sealed class SharedVolumeService(
 
         var existing = SharedDisksOf(me, target);
         var weTookLease = false;
-        if (existing is null && pendingAttaches is not null && pendingAttaches.IsPending(target.Key, me.Id))
+        var block = existing is null ? pendingAttaches?.PendingUntil(target.Key, me.Id) : null;
+        if (block is not null || (existing is null && pendingAttaches?.EndedSince(target.Key, me.Id, endSnapshot) == true))
         {
-            // An earlier attach of this volume to this VM may still complete in Hyper-V: never start a second one.
-            LogThrottled(me.Id, "Attach of shared volume {Volume} to VM {VmName}: an earlier attach may still be completing in Hyper-V; answered notReady", target.Key, me.Name);
-            return Error(ErrorCode.NotReady, $"An earlier attach of shared volume {target.Key} to VM {me.Name} may still be completing in Hyper-V; retry.");
+            // An earlier attach of this volume to this VM may still complete in Hyper-V (or one ended after the listing,
+            // which may not show its disk yet): never start a second one.
+            var until = block?.UntilUtc is { } at ? at.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss'Z'", CultureInfo.InvariantCulture) : null;
+            LogThrottled(me.Id, "Attach of shared volume {Volume} to VM {VmName} is blocked ({Reason}) {Until}; answered notReady", target.Key, me.Name,
+                block?.Reason ?? "an earlier attach call ended after this request listed the VM", until is null ? (block is null ? "until a retry" : "until that call ends, then up to 15 min") : $"until {until}");
+            return Error(ErrorCode.NotReady, until is null
+                ? $"An earlier attach of shared volume {target.Key} to VM {me.Name} may still be completing in Hyper-V; retry."
+                : $"An earlier attach of shared volume {target.Key} to VM {me.Name} may still be completing in Hyper-V; retry (blocked until {until}).");
         }
 
         if (existing is null)
@@ -810,8 +816,11 @@ public sealed class SharedVolumeService(
             logger.LogInformation("Detached shared volume {Volume} from VM {VmName} ({VmId}) at SCSI {Controller}:{Location}", target.Key, me.Name, me.Id, disk.ControllerNumber, disk.ControllerLocation);
         }
 
-        // Nothing attached and no holder lease: nothing to keep (an idempotent retry never loops through the startup window).
-        if (mine.Count == 0 && (await holders.ReadAsync(target.Key, me.Id, cancellationToken).ConfigureAwait(false)).Value is NoLease)
+        // Nothing attached, nothing pending for it, and no holder lease (or no volume folder at all, confirmed by a
+        // three-way stat): nothing to keep, so an idempotent retry never loops through the startup window.
+        if (mine.Count == 0 && pendingAttaches?.IsPending(target.Key, me.Id) != true
+            && (StatFile(target.Folder).Value is VolumeFileNotFound
+                || (await holders.ReadAsync(target.Key, me.Id, cancellationToken).ConfigureAwait(false)).Value is NoLease))
         {
             return new VolumeDetachedResponse { Pool = target.Pool.Name, Name = target.Key.Name, WasAttached = false };
         }
