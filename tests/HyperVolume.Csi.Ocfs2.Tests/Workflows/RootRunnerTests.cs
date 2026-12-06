@@ -20,6 +20,14 @@ public sealed class RootRunnerTests
         Assert.Matches(@"(?m)^ARG BASE_IMAGE=debian:trixie-slim@sha256:[0-9a-f]{64}$", dockerfile);
         Assert.Matches(@"(?m)^ARG DOTNET_INSTALL_COMMIT=[0-9a-f]{40}$", dockerfile);
         Assert.Matches(@"(?m)^ARG DOTNET_INSTALL_SHA256=[0-9a-f]{64}$", dockerfile);
+
+        // ocfs2-tools pinned to one Debian package version, installed and checked by the image, installed by the runner.
+        Assert.Matches(@"(?m)^ARG OCFS2_TOOLS_VERSION=\d+\.\d+\.\d+-\S+$", dockerfile);
+        Assert.Contains("\"ocfs2-tools=${OCFS2_TOOLS_VERSION}\"", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("[ \"$version\" = \"${OCFS2_TOOLS_VERSION}\" ]", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("tools_version=\"$(arg_of OCFS2_TOOLS_VERSION)\"", script, StringComparison.Ordinal);
+        Assert.Contains("tools=\"ocfs2-tools=$TOOLS_VERSION\"", script, StringComparison.Ordinal);
+        Assert.Contains("NOT the driver image", script, StringComparison.Ordinal);
     }
 
     [Fact]

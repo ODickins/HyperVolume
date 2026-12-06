@@ -138,6 +138,12 @@ public sealed class Ocfs2Stager(
         {
             if (staging.Device == found.Number)
             {
+                // Same size check as after a mount: an earlier call may have failed it and been unable to unmount.
+                if (await PostMountSizeCheckAsync(volume, stagingPath, found, ct).ConfigureAwait(false) is { } sizeProblem)
+                {
+                    return sizeProblem;
+                }
+
                 logger.LogInformation("OCFS2 volume {VolumeId} is already staged at {StagingPath}", volumeId, stagingPath);
                 return CsiStatus.Ok;
             }
@@ -204,24 +210,44 @@ public sealed class Ocfs2Stager(
         }
 
         // Post-mount size check: a resize recorded before this mount must be visible here too (Grow waits only for slotmap nodes).
-        var recorded = await agent.GetSizeAsync(volume.Name, volume.StorageId, ct).ConfigureAwait(false);
-        if (!Ocfs2ErrorMapping.TryGet(recorded, out var size, out var sizeFailure))
+        if (await PostMountSizeCheckAsync(volume, stagingPath, found, ct).ConfigureAwait(false) is { } postMount)
         {
-            // Can't tell whether a resize is in flight: treated like a short device (never "probably fine").
-            await mounter.UnmountAsync(stagingPath, ct).ConfigureAwait(false);
-            return await FailAsync(volume, stagingPath, StageExit.PostMountShort, found,
-                $"the volume's recorded size can't be read after mounting ({Ocfs2ErrorMapping.Describe(sizeFailure)}): unmounted; retrying").ConfigureAwait(false);
-        }
-
-        if (EnsureSize(found, size.SizeBytes) is null)
-        {
-            await mounter.UnmountAsync(stagingPath, ct).ConfigureAwait(false);
-            return await FailAsync(volume, stagingPath, StageExit.PostMountShort, found,
-                $"the volume was resized to {size.SizeBytes} bytes while it was being mounted and this node still sees a smaller device: unmounted; retrying").ConfigureAwait(false);
+            return postMount;
         }
 
         logger.LogInformation("Staged OCFS2 volume {VolumeId} at {StagingPath} from {Device}", volumeId, stagingPath, found.DevicePath);
         return CsiStatus.Ok;
+    }
+
+    /// <summary>
+    /// The device must be at least the size <c>getSharedVolumeSize</c> records. A failed read counts as too small (never
+    /// "probably fine"). Too small → unmount and <c>Aborted</c>; an unmount that fails too → <c>Internal</c> (the volume
+    /// stays mounted at the wrong size; the next call's fast path checks again). Null = fine.
+    /// </summary>
+    private async Task<CsiStatus?> PostMountSizeCheckAsync(Ocfs2VolumeId volume, string stagingPath, BlockDevice found, CancellationToken ct)
+    {
+        var recorded = await agent.GetSizeAsync(volume.Name, volume.StorageId, ct).ConfigureAwait(false);
+        string reason;
+        if (!Ocfs2ErrorMapping.TryGet(recorded, out var size, out var sizeFailure))
+        {
+            reason = $"the volume's recorded size can't be read after mounting ({Ocfs2ErrorMapping.Describe(sizeFailure)})";
+        }
+        else if (EnsureSize(found, size.SizeBytes) is null)
+        {
+            reason = $"the volume was resized to {size.SizeBytes} bytes and this node still sees a smaller device";
+        }
+        else
+        {
+            return null;
+        }
+
+        if ((await mounter.UnmountAsync(stagingPath, ct).ConfigureAwait(false)).Value is MountFailed unmount)
+        {
+            logger.LogError("NodeStage {VolumeId}: {Reason}, and unmounting {StagingPath} failed: {Unmount}", volume.VolumeId, reason, stagingPath, unmount.Reason);
+            return new CsiStatus(StatusCode.Internal, $"{reason}, and unmounting {stagingPath} failed ({unmount.Reason}): it stays mounted; retrying");
+        }
+
+        return await FailAsync(volume, stagingPath, StageExit.PostMountShort, found, reason + ": unmounted; retrying").ConfigureAwait(false);
     }
 
     /// <summary>The device's size once it is at least <paramref name="expected"/> (one capacity rescan), else null.</summary>

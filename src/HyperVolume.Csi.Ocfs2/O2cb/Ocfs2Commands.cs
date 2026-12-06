@@ -221,7 +221,8 @@ public static class LeaveScript
 
     /// <summary>
     /// The script, for the cluster <paramref name="clusterName"/> (it stops only that cluster's heartbeat regions, never a
-    /// foreign one). Time bound (inside <see cref="TimeoutStopSec"/>): three link listings of at most 20 s each, 12 s of
+    /// foreign one). Time bound (inside <see cref="TimeoutStopSec"/>): eight bounded scans of at most
+    /// <see cref="ScanTimeoutSec"/> s each (per pass: the users or holders before TERM and again before KILL), 12 s of
     /// grace sleeps, and at most 10 s per OCFS2 mount for each of its two umounts.
     /// </summary>
     public static string Script(string clusterName)
@@ -234,16 +235,23 @@ public static class LeaveScript
         return ScriptTemplate.Replace("@CLUSTER@", clusterName, StringComparison.Ordinal);
     }
 
-    /// <summary>The unit's stop timeout: above the script's bound for a node with up to about 9 OCFS2 mounts (72 s + 20 s per mount).</summary>
-    public const int TimeoutStopSec = 270;
+    /// <summary>The longest one scan (a link listing or the maps read) may take.</summary>
+    public const int ScanTimeoutSec = 15;
+
+    /// <summary>The script's bound without the umounts: eight scans and 12 s of grace sleeps.</summary>
+    public const int FixedBoundSec = (8 * ScanTimeoutSec) + 12;
+
+    /// <summary>The unit's stop timeout: above the script's bound for a node with up to 8 OCFS2 mounts (20 s per mount).</summary>
+    public const int TimeoutStopSec = 300;
 
     private const string ScriptTemplate = """
         #!/bin/sh
         # HyperVolume OCFS2 leave script (installed by ocfs2.hypervolume.io for cluster @CLUSTER@; runs as the ExecStop of
-        # hypervolume-ocfs2-leave.service). Stops the processes using any OCFS2 mount and unmounts them; then stops
-        # processes in other mount namespaces that still hold an OCFS2 mount; then, only if no OCFS2 mount is left, stops
-        # cluster @CLUSTER@'s heartbeat regions through configfs. Never signals PID 1 or itself; the second pass never
-        # signals a process in the host's mount namespace. POSIX sh, coreutils and util-linux only.
+        # hypervolume-ocfs2-leave.service). Stops the processes using any OCFS2 mount and unmounts them; then stops the
+        # container processes (kubepods, containerd, CRI-O, Docker cgroups) in other mount namespaces that still hold an
+        # OCFS2 mount; then, only if no OCFS2 mount is left, stops cluster @CLUSTER@'s heartbeat regions through configfs.
+        # Each KILL goes only to processes found again after the TERM grace. Never signals PID 1 or itself; the second pass
+        # never signals a process in the host's mount namespace. POSIX sh, coreutils and util-linux only.
         set -u
         PATH=/usr/sbin:/usr/bin:/sbin:/bin
         LC_ALL=C
@@ -270,48 +278,77 @@ public static class LeaveScript
             return 1
         }
 
-        # Every PID whose cwd, root, open files or mapped files are under any OCFS2 mount: one bounded listing per kind of
-        # link for all processes and all mounts at once, and the maps read without forking.
+        # The maps scan, run under timeout in its own shell ($1 = the mount points, one per line).
+        maps_scan='
+        nl="
+        "
+        all=$1
+        under() {
+            old_ifs=$IFS; IFS=$nl
+            for m in $all; do
+                case "$1" in "$m"|"$m"/*) IFS=$old_ifs; return 0 ;; esac
+            done
+            IFS=$old_ifs
+            return 1
+        }
+        for p in /proc/[0-9]*; do
+            [ -r "$p/maps" ] || continue
+            ( while read -r _a _b _c _d _e path; do
+                  if under "$path"; then echo "${p#/proc/}"; exit 0; fi
+              done < "$p/maps" ) 2>/dev/null
+        done
+        '
+
+        # Every PID whose cwd, root, open files or mapped files are under any OCFS2 mount: one bounded scan per kind of
+        # link for all processes and all mounts at once.
         users() {
-            timeout 20 ls -l --time-style=+%s /proc/[0-9]*/cwd /proc/[0-9]*/root 2>/dev/null |
+            timeout 15 ls -l --time-style=+%s /proc/[0-9]*/cwd /proc/[0-9]*/root 2>/dev/null |
                 while read -r _perm _links _owner _group _size _time path _arrow target; do
                     if under_any "$target"; then p=${path#/proc/}; echo "${p%%/*}"; fi
                 done
-            timeout 20 ls -l --time-style=+%s /proc/[0-9]*/fd 2>/dev/null |
+            timeout 15 ls -l --time-style=+%s /proc/[0-9]*/fd 2>/dev/null |
                 while read -r first _links _owner _group _size _time _name _arrow target; do
                     case "$first" in /proc/*/fd:) owner=${first#/proc/}; owner=${owner%%/*}; continue ;; esac
                     if under_any "$target"; then echo "$owner"; fi
                 done
-            for p in /proc/[0-9]*; do
-                [ -r "$p/maps" ] || continue
-                while read -r _a _b _c _d _e path; do
-                    if under_any "$path"; then echo "${p#/proc/}"; break; fi
-                done < "$p/maps" 2>/dev/null
-            done
+            timeout 15 sh -c "$maps_scan" maps-scan "$all" 2>/dev/null
         }
 
-        # Every PID in another mount namespace that still holds an OCFS2 mount: one listing of every process's namespace,
-        # then one mountinfo read (no fork) per namespace.
+        # A container process: its cgroup is a pod's or a container runtime's.
+        in_container() {
+            [ -r "/proc/$1/cgroup" ] || return 1
+            c=$( { while read -r line; do
+                    case "$line" in *kubepods*|*containerd*|*crio*|*docker*|*libpod*) echo y; break ;; esac
+                done; } < "/proc/$1/cgroup" 2>/dev/null )
+            [ -n "$c" ]
+        }
+
+        # Every container PID in another mount namespace that still holds an OCFS2 mount: one bounded listing of every
+        # process's namespace, then one mountinfo read per namespace (a namespace counts as read only once a read worked).
         other_namespace_holders() {
-            timeout 20 ls -l --time-style=+%s /proc/[0-9]*/ns/mnt 2>/dev/null |
+            timeout 15 ls -l --time-style=+%s /proc/[0-9]*/ns/mnt 2>/dev/null |
                 while read -r _perm _links _owner _group _size _time path _arrow ns; do
                     [ "$ns" = "$hostns" ] && continue
                     p=${path#/proc/}; p=${p%%/*}
                     echo "$ns $p"
                 done | sort -k1,1 > "$work/ns"
-            held=""
             seen=""
+            held=""
             while read -r ns p; do
+                in_container "$p" || continue
                 case "$seen" in *" $ns "*)
                     case "$held" in *" $ns "*) echo "$p" ;; esac
                     continue ;;
                 esac
-                seen="$seen $ns "
-                if [ -r "/proc/$p/mountinfo" ]; then
+                r=$( { h=""
                     while read -r line; do
-                        case "$line" in *" - ocfs2 "*) held="$held $ns "; echo "$p"; break ;; esac
-                    done < "/proc/$p/mountinfo" 2>/dev/null
-                fi
+                        case "$line" in *" - ocfs2 "*) h=held; break ;; esac
+                    done
+                    echo "read$h"; } < "/proc/$p/mountinfo" 2>/dev/null )
+                case "$r" in
+                    readheld) seen="$seen $ns "; held="$held $ns "; echo "$p" ;;
+                    read) seen="$seen $ns " ;;
+                esac
             done < "$work/ns"
         }
 
@@ -335,18 +372,22 @@ public static class LeaveScript
         all=$(mounts)
         if [ -n "$all" ]; then
             users > "$work/users"
-            signal TERM "$work/users"
-            sleep 5
-            signal KILL "$work/users"
-            sleep 1
+            if [ -s "$work/users" ]; then
+                signal TERM "$work/users"
+                sleep 5
+                users > "$work/users"   # found again: still using a mount after the grace
+                signal KILL "$work/users"
+                sleep 1
+            fi
             unmount_all
         fi
 
-        # Second pass: processes whose own mount namespace still holds an OCFS2 mount (containers).
+        # Second pass: container processes whose own mount namespace still holds an OCFS2 mount.
         other_namespace_holders > "$work/others"
         if [ -s "$work/others" ]; then
             signal TERM "$work/others"
             sleep 5
+            other_namespace_holders > "$work/others"
             signal KILL "$work/others"
             sleep 1
         fi

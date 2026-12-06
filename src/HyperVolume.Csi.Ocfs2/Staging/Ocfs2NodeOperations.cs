@@ -43,6 +43,11 @@ public sealed class Ocfs2Unstager(
 
         var result = await operations.RunAsync(volumeId, new VolumeOperationKey(Operation, stagingPath), () => RunAsync(volume, stagingPath), cancellationToken).ConfigureAwait(false);
         sizes?.InvalidateNodeStatus();
+        if (result.Value is CsiStatus { IsOk: true })
+        {
+            sizes?.ForgetSize(volume.Name);
+        }
+
         return result.Value switch
         {
             CsiStatus status => status,

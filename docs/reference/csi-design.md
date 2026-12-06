@@ -317,10 +317,14 @@ the release that ships the shared-volume requests (agent and driver are installe
   `shared ocfs2-rebind` approval) → heartbeat volume (`_o2hb`, 1 GiB, formatted once under the D7 claim, its UUID in the
   record) → cluster.conf + `o2cb register-cluster` → the record's timeouts into configfs → shutdown unit → join barrier
   (two `debugfs.ocfs2 -R hb` reads; every other advancing number's Lease must report `appliedGeneration` ≥ the generation
-  that added this node; this node's own slot advancing waits deadThreshold × 2 s + 10 s, then refuses) → `o2cb
+  that added this node, and so must every other entry whose Lease is ready and renewed within 30 s, which covers a peer
+  whose heartbeat writes stall longer than the 5 s between samples; this node's own slot advancing waits deadThreshold ×
+  2 s + 10 s, then refuses) → `o2cb
   start-heartbeat` → the record re-read and late joiners added (two nodes passing the barrier together) → ready. Online
   additions write `ipv4_port`, `ipv4_address`, then `num` (o2nm refuses `num` first, and any of the three a second time
-  with EBUSY), a half-made node dir removed on failure and removed and made again when found with one of them set.
+  with EBUSY), a half-made node dir removed on failure, and one found without `num` but with the port or address set removed and made
+  again; a complete dir (its `num` set) that disagrees with the record → not ready + event, never changed online. Grow's
+  own size in the Lease is dropped on unstage or once the disk leaves `getSharedNodeStatus`.
   Steady state: the record polled every 5 s (additions applied online, changes to live entries →
   not ready), the per-node Lease `hypervolume-ocfs2-<node>-<hash>` renewed every 10 s (`appliedGeneration`, `vmId`,
   `ready`, `sizes`, `nodeName`), devices rescanned when a peer's `sizes` or `getSharedVolumeSize` (60 s fallback) show a
@@ -345,8 +349,10 @@ the release that ships the shared-volume requests (agent and driver are installe
   harmless). The shutdown unit `hypervolume-ocfs2-leave.service` runs `/opt/hypervolume/ocfs2-leave.sh` after kubelet and
   the runtime stop (never signals PID 1 or, in its second pass, the host mount namespace); installed for the record's
   cluster, it stops only that cluster's heartbeat regions, and only when the final OCFS2 mount table is empty. One
-  bounded scan covers every mount (three link listings of ≤ 20 s, 12 s of grace, ≤ 10 s per umount, twice), inside
-  `TimeoutStopSec=270`. The unit is removed with `systemctl disable` (no `--now`: stopping it would run the script),
+  bounded scan covers every mount; KILL goes only to the processes found again after the TERM grace; the second pass
+  signals only container processes (cgroup kubepods, containerd, CRI-O, Docker, libpod) and counts a namespace as read
+  only once its mountinfo read worked. Bound: eight scans of ≤ 15 s (the maps read under `timeout` too), 12 s of grace,
+  ≤ 10 s per umount (twice), inside `TimeoutStopSec=300` (8 mounts). The unit is removed with `systemctl disable` (no `--now`: stopping it would run the script),
   the files deleted, then `daemon-reload`.
 - **Image:** `ghcr.io/odickins/hypervolume-ocfs2`, Debian trixie-slim + ocfs2-tools (1.8.8 in trixie) + util-linux, the
   binary AOT for linux-x64 (glibc) built on the same base; build-time checks: ocfs2-tools ≥ 1.8.7, `mkfs.ocfs2 -U`, the

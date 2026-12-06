@@ -19,6 +19,10 @@
 # ocfs2-tools can turn on mkfs features (O2cb/Ocfs2Commands.cs FsFeatures pins them explicitly).
 ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
+# The exact ocfs2-tools Debian package version (pinned 2026-12-06; tools/run-root-tests-ocfs2.sh installs the same one).
+# A Debian update that replaces it fails the build until this is bumped deliberately (docs/reference/requirements.md).
+ARG OCFS2_TOOLS_VERSION=1.8.8-3
+
 # dotnet/install-scripts at a fixed commit, and the SHA-256 of its src/dotnet-install.sh (checked before it runs).
 ARG DOTNET_INSTALL_COMMIT=ee83f9c42135205be4e0503bd472b6f99c9b7d51
 ARG DOTNET_INSTALL_SHA256=082f7685e156738a1b2e2ed8381a621870d4ce8e8c59278034556f05c186eb2e
@@ -65,6 +69,7 @@ COPY --from=build /out/HyperVolume.Csi.Ocfs2.dbg /hypervolume-ocfs2.dbg
 FROM --platform=linux/amd64 ${BASE_IMAGE}
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
+ARG OCFS2_TOOLS_VERSION
 LABEL org.opencontainers.image.title="hypervolume-ocfs2" \
       org.opencontainers.image.description="HyperVolume OCFS2 driver for Hyper-V (ocfs2.hypervolume.io: node, resizer and leave modes)" \
       org.opencontainers.image.source="https://github.com/ODickins/HyperVolume" \
@@ -79,7 +84,7 @@ LABEL org.opencontainers.image.title="hypervolume-ocfs2" \
 # libstdc++/libgcc: what the AOT binary links (ldd below). No ca-certificates (the API server is trusted only through the
 # service account CA), no icu (InvariantGlobalization), no .NET runtime.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ocfs2-tools util-linux mount libssl3t64 zlib1g libstdc++6 libgcc-s1 \
+    && apt-get install -y --no-install-recommends "ocfs2-tools=${OCFS2_TOOLS_VERSION}" util-linux mount libssl3t64 zlib1g libstdc++6 libgcc-s1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY LICENSE /usr/share/doc/hypervolume-ocfs2/LICENSE
@@ -92,6 +97,7 @@ COPY --from=build /out/HyperVolume.Csi.Ocfs2 /usr/local/bin/hypervolume-ocfs2
 RUN set -eu; \
     version=$(dpkg-query -W -f '${Version}' ocfs2-tools); \
     dpkg --compare-versions "$version" ge 1.8.7 || { echo "image check: ocfs2-tools $version is older than 1.8.7" >&2; exit 1; }; \
+    [ "$version" = "${OCFS2_TOOLS_VERSION}" ] || { echo "image check: ocfs2-tools $version isn't the pinned ${OCFS2_TOOLS_VERSION}" >&2; exit 1; }; \
     echo "image check: ocfs2-tools $version"; \
     usage=$(mkfs.ocfs2 --help 2>&1 || true); \
     case "$usage" in *"-U uuid"*) echo "image check: mkfs.ocfs2 accepts -U";; *) echo "image check: mkfs.ocfs2 has no -U" >&2; exit 1;; esac; \

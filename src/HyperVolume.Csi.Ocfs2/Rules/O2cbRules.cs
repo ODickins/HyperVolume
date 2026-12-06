@@ -89,16 +89,34 @@ public static class ClusterRecordRules
     public static SharedClusterRecord NextGeneration(SharedClusterRecord stored, SharedClusterRecord changed) =>
         changed with { Generation = stored.Generation + 1 };
 
-    public static RegistrationDecision Register(SharedClusterRecord? record, NodeIdentity me, O2cbSeed seed)
+    /// <summary>The agent's rule for a record entry's names: ASCII letters, digits, '.', '_' and '-'.</summary>
+    public static bool IsRecordName(string value, int maxLength) =>
+        value.Length >= 1 && value.Length <= maxLength && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+
+    /// <summary>
+    /// The driver's own check of this node's names before registering, as the agent checks them (hostname 1-64, node name
+    /// 1-63, both [A-Za-z0-9._-]); null = fine. The message names the bad value.
+    /// </summary>
+    public static string? NameProblem(NodeIdentity me)
     {
-        if (me.Hostname.Length is 0 or > MaxHostnameLength)
+        if (!IsRecordName(me.Hostname, MaxHostnameLength))
         {
-            return new RecordRegistrationRefused($"the hostname '{me.Hostname}' must be 1-{MaxHostnameLength} characters");
+            return $"the hostname '{me.Hostname}' can't go into the OCFS2 cluster record: it must be 1-{MaxHostnameLength} characters of [A-Za-z0-9._-]";
         }
 
-        if (me.NodeName.Length is 0 or > MaxNodeNameLength)
+        if (!IsRecordName(me.NodeName, MaxNodeNameLength))
         {
-            return new RecordRegistrationRefused($"the Kubernetes node name must be 1-{MaxNodeNameLength} characters for the OCFS2 cluster record");
+            return $"the Kubernetes node name '{me.NodeName}' can't go into the OCFS2 cluster record: it must be 1-{MaxNodeNameLength} characters of [A-Za-z0-9._-]";
+        }
+
+        return null;
+    }
+
+    public static RegistrationDecision Register(SharedClusterRecord? record, NodeIdentity me, O2cbSeed seed)
+    {
+        if (NameProblem(me) is { } nameProblem)
+        {
+            return new RecordRegistrationRefused(nameProblem);
         }
 
         if (record is null)
@@ -339,10 +357,15 @@ public union BarrierDecision(BarrierProceed, BarrierWait, BarrierRefused);
 /// number whose sequence advanced must have a Lease reporting <c>appliedGeneration ≥</c> the generation that added this
 /// node (so every live node knows us before our heartbeat appears). This node's own slot advancing → wait up to
 /// deadThreshold × 2 s + 10 s (our previous heartbeat after a quick leave/re-join stops by then), then refuse (another
-/// node heartbeats with our number).
+/// node heartbeats with our number). Also every other record entry whose (trusted) Lease is ready and renewed within
+/// <see cref="FreshLease"/> must have applied that generation: a live peer whose heartbeat writes stalled longer than
+/// the two samples' gap shows no advancing slot.
 /// </summary>
 public static class JoinBarrierRules
 {
+    /// <summary>A ready Lease renewed within this long counts as a live peer even when its slot didn't advance.</summary>
+    public static readonly TimeSpan FreshLease = TimeSpan.FromSeconds(30);
+
     public static TimeSpan OwnSlotGrace(int deadThreshold) => TimeSpan.FromSeconds((deadThreshold * 2) + 10);
 
     public static BarrierDecision Decide(
@@ -397,6 +420,16 @@ public static class JoinBarrierRules
             {
                 return new BarrierWait(
                     $"live node {entry.Hostname} (#{number}) has applied record generation {lease.AppliedGeneration}, not yet {requiredGeneration} (the one that added this node)", null);
+            }
+        }
+
+        foreach (var entry in record.Nodes.Where(n => n.Number != ownNumber && !advanced.Contains(n.Number)).OrderBy(n => n.Number))
+        {
+            if (PeerLeaseRules.Find(leasesByNodeName, entry).Value is LeaseTrusted { Lease: { Ready: true, RenewedUtc: { } renewed } fresh }
+                && now - renewed <= FreshLease && fresh.AppliedGeneration < requiredGeneration)
+            {
+                return new BarrierWait(
+                    $"node {entry.Hostname} (#{entry.Number}) is ready (Lease renewed {(now - renewed).TotalSeconds:0} s ago) but has applied record generation {fresh.AppliedGeneration}, not yet {requiredGeneration} (its heartbeat slot didn't advance: stalled writes?)", null);
             }
         }
 

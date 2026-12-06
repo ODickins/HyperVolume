@@ -599,6 +599,11 @@ the driver's unit tests, the chart's on/off diff and the OCFS2 tool root tests; 
 - [ ] **(16) Gen1 node VM**
 - [ ] **(17) Replace one node VM** (same hostname/IP), approve with `shared ocfs2-rebind`, re-join; then one offline reset
       (`shared ocfs2-reset-record`) changing a timeout
+- [ ] **(18) Worst-case guest shutdown time**: a labelled node with the most OCFS2 mounts expected and busy pods, shut
+      down from the host (failover-cluster VM resource offline, and a host shutdown). Time kubelet's grace + pod
+      termination + containerd stop + the leave script (`journalctl -u hypervolume-ocfs2-leave`, bound
+      `TimeoutStopSec=300`) against the VM resource's offline/pending timeouts and the VMMS host-shutdown wait; record
+      the margin in `evidence.md` and the bound in runbook §13.3
 
 ## 10. Clean-up after testing
 - [x] Pool key, VM password and test SSH key appeared in chat: no rotation needed, the test VMs and pools are deleted
