@@ -209,11 +209,19 @@ public sealed class KubernetesNodeLeases : INodeLeases, IDisposable
             return null;
         }
 
+        // Only the Lease with this node's own name speaks for it (one Lease per node name, whoever wrote others).
+        if (lease.Metadata?.Name != NodeLeaseNames.For(nodeName))
+        {
+            return null;
+        }
+
         var generation = annotations.TryGetValue(NodeLeaseNames.AppliedGeneration, out var g)
             && long.TryParse(g, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
         DateTimeOffset? renewed = DateTimeOffset.TryParse(lease.Spec?.RenewTime, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var r) ? r : null;
+        Guid? vmId = annotations.TryGetValue(NodeLeaseNames.VmId, out var v) && Guid.TryParseExact(v, "D", out var parsedVm) ? parsedVm : null;
         return new PeerLease(
             nodeName,
+            vmId,
             generation,
             annotations.TryGetValue(NodeLeaseNames.Ready, out var ready) && ready == "true",
             NodeLeaseNames.ParseSizes(annotations.GetValueOrDefault(NodeLeaseNames.Sizes)),

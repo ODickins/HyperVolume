@@ -196,7 +196,26 @@ public class JoinBarrierRulesTests
     private static HeartbeatSample Sample(params (int Node, ulong Seq)[] slots) => new(slots.ToDictionary(s => s.Node, s => s.Seq));
 
     private static Dictionary<string, PeerLease> Leases(params (string Node, long Generation)[] leases) =>
-        leases.ToDictionary(l => l.Node, l => new PeerLease(l.Node, l.Generation, true, new Dictionary<string, long>(), Now));
+        leases.ToDictionary(l => l.Node, l => new PeerLease(l.Node, Record.Nodes.Single(n => n.NodeName == l.Node).VmId, l.Generation, true, new Dictionary<string, long>(), Now));
+
+    [Fact]
+    public void LivePeer_WhoseLeaseNamesAnotherVm_IsIgnored_AndWaits()
+    {
+        var forged = new Dictionary<string, PeerLease> { ["node-b"] = new("node-b", TestIds.Vm3, 7, true, new Dictionary<string, long>(), Now) };
+        var wait = Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 11)), 0, Record, 7, forged, null, Now).Value);
+        Assert.Contains("no Lease that matches the cluster record", wait.Reason, StringComparison.Ordinal);
+        Assert.Contains(TestIds.Vm3.ToString("D"), wait.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LivePeer_WhoseLeaseHasNoVmId_IsIgnored_AndWaits() =>
+        Assert.Contains("names no VM ID", Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 11)), 0, Record, 7,
+            new Dictionary<string, PeerLease> { ["node-b"] = new("node-b", null, 7, true, new Dictionary<string, long>(), Now) }, null, Now).Value).Reason);
+
+    [Fact]
+    public void LivePeer_KeyedUnderItsNameButNamingAnotherNode_IsIgnored_AndWaits() =>
+        Assert.Contains("names node node-x", Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 11)), 0, Record, 7,
+            new Dictionary<string, PeerLease> { ["node-b"] = new("node-x", TestIds.Vm2, 7, true, new Dictionary<string, long>(), Now) }, null, Now).Value).Reason);
 
     [Fact]
     public void NobodyHeartbeating_Proceeds() =>
@@ -316,7 +335,21 @@ public class LeaseNameAndGrowRulesTests
         Nodes = [new("vm-a", "node-a", TestIds.Vm1, "10.0.0.1", 0), new("vm-b", "node-b", TestIds.Vm2, "10.0.0.2", 1), new("vm-c", "node-c", TestIds.Vm3, "10.0.0.3", 2)],
     };
 
-    private static PeerLease L(string node, long size) => new(node, 1, true, new Dictionary<string, long> { ["v"] = size }, null);
+    private static PeerLease L(string node, long size) => new(node, Record.Nodes.Single(n => n.NodeName == node).VmId, 1, true, new Dictionary<string, long> { ["v"] = size }, null);
+
+    [Fact]
+    public void Grow_ALeaseNamingAnotherVm_DoesNotCount()
+    {
+        var leases = new Dictionary<string, PeerLease> { ["node-a"] = L("node-a", 200), ["node-b"] = L("node-b", 200) with { VmId = TestIds.Vm1 } };
+        Assert.Equal(["vm-b (#1)"], Assert.IsType<GrowWaiting>(GrowRules.Decide([0, 1], Record, leases, "v", 200).Value).Waiting);
+    }
+
+    [Fact]
+    public void Grow_ALeaseNamingAnotherNode_DoesNotCount()
+    {
+        var leases = new Dictionary<string, PeerLease> { ["node-a"] = L("node-a", 200), ["node-b"] = L("node-b", 200) with { NodeName = "node-a" } };
+        Assert.IsType<GrowWaiting>(GrowRules.Decide([0, 1], Record, leases, "v", 200).Value);
+    }
 
     [Fact]
     public void Grow_WaitsFor_EverySlotmapNode()

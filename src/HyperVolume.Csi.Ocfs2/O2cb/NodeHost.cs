@@ -261,7 +261,8 @@ public interface INodeHost
 
     Task<HostStepResult> StartHeartbeatAsync(string clusterName, CancellationToken cancellationToken);
 
-    Task<HostStepResult> InstallShutdownUnitAsync(CancellationToken cancellationToken);
+    /// <summary>The unit and the script for <paramref name="clusterName"/> (the script stops only that cluster's regions).</summary>
+    Task<HostStepResult> InstallShutdownUnitAsync(string clusterName, CancellationToken cancellationToken);
 
     Task<HostStepResult> RemoveShutdownUnitAsync(CancellationToken cancellationToken);
 
@@ -365,11 +366,11 @@ public sealed class LinuxNodeHost(IExec exec, Ocfs2Options options, ILogger<Linu
         return result.Value is ExecCompleted { ExitCode: 0 } ? new HostStepDone() : new HostStepFailed(result.Describe("o2cb start-heartbeat"));
     }
 
-    public async Task<HostStepResult> InstallShutdownUnitAsync(CancellationToken cancellationToken)
+    public async Task<HostStepResult> InstallShutdownUnitAsync(string clusterName, CancellationToken cancellationToken)
     {
         try
         {
-            WriteHostFile(LeaveScript.ScriptPath, LeaveScript.Script(), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            WriteHostFile(LeaveScript.ScriptPath, LeaveScript.Script(clusterName), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             WriteHostFile(LeaveScript.UnitPath, LeaveScript.Unit(), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -391,8 +392,9 @@ public sealed class LinuxNodeHost(IExec exec, Ocfs2Options options, ILogger<Linu
 
     public async Task<HostStepResult> RemoveShutdownUnitAsync(CancellationToken cancellationToken)
     {
-        // disable --now runs the script's ExecStop, a no-op here: the leave only gets this far with no OCFS2 mounts and no region.
-        var disable = await exec.RunAsync(Ocfs2Tools.Nsenter, Ocfs2Commands.HostSystemctl("disable", "--now", LeaveScript.UnitName), Ocfs2Commands.ToolTimeout, cancellationToken).ConfigureAwait(false);
+        // disable without --now: stopping the unit would run its ExecStop (the leave script). The files go, then
+        // daemon-reload; the still-loaded unit's ExecStop at the next shutdown finds no script and does nothing.
+        var disable = await exec.RunAsync(Ocfs2Tools.Nsenter, Ocfs2Commands.HostSystemctl("disable", LeaveScript.UnitName), Ocfs2Commands.ToolTimeout, cancellationToken).ConfigureAwait(false);
         try
         {
             File.Delete(HostPath(LeaveScript.UnitPath));

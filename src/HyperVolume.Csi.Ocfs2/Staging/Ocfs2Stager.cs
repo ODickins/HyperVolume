@@ -205,7 +205,15 @@ public sealed class Ocfs2Stager(
 
         // Post-mount size check: a resize recorded before this mount must be visible here too (Grow waits only for slotmap nodes).
         var recorded = await agent.GetSizeAsync(volume.Name, volume.StorageId, ct).ConfigureAwait(false);
-        if (Ocfs2ErrorMapping.TryGet(recorded, out var size, out _) && EnsureSize(found, size.SizeBytes) is null)
+        if (!Ocfs2ErrorMapping.TryGet(recorded, out var size, out var sizeFailure))
+        {
+            // Can't tell whether a resize is in flight: treated like a short device (never "probably fine").
+            await mounter.UnmountAsync(stagingPath, ct).ConfigureAwait(false);
+            return await FailAsync(volume, stagingPath, StageExit.PostMountShort, found,
+                $"the volume's recorded size can't be read after mounting ({Ocfs2ErrorMapping.Describe(sizeFailure)}): unmounted; retrying").ConfigureAwait(false);
+        }
+
+        if (EnsureSize(found, size.SizeBytes) is null)
         {
             await mounter.UnmountAsync(stagingPath, ct).ConfigureAwait(false);
             return await FailAsync(volume, stagingPath, StageExit.PostMountShort, found,

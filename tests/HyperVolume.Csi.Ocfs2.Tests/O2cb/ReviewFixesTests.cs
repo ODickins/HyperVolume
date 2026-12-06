@@ -66,6 +66,62 @@ public sealed class ReviewFixesTests
         Assert.Contains("cluster/hvocfs2/node/vm-1", node.Configfs.Removed);
     }
 
+    // Round 2, item 6: o2nm refuses a second write of port, address or num (EBUSY), as the fake now does.
+    [Theory]
+    [InlineData("ipv4_port", "7777")]
+    [InlineData("ipv4_address", "10.0.0.9")]
+    [InlineData("num", "3")]
+    public void FakeConfigfs_RefusesASecondAttributeWrite_AsTheKernelDoes(string attribute, string value)
+    {
+        var configfs = new FakeConfigfs();
+        configfs.Mkdir("cluster/c/node/x");
+        Assert.IsType<ConfigfsDone>(configfs.Write("cluster/c/node/x/ipv4_port", "7777").Value);
+        Assert.IsType<ConfigfsDone>(configfs.Write("cluster/c/node/x/ipv4_address", "10.0.0.1").Value);
+        Assert.IsType<ConfigfsDone>(configfs.Write("cluster/c/node/x/num", "1").Value);
+        Assert.Equal(16, Assert.IsType<ConfigfsFailed>(configfs.Write($"cluster/c/node/x/{attribute}", value).Value).Errno);
+    }
+
+    [Fact]
+    public void ApplyAdditions_AHalfMadeNodeDir_IsRemovedAndMadeAgain()
+    {
+        var node = Node(0, TestIds.Vm1);
+        node.Configfs.AddCluster("hvocfs2", [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true)], "R", active: true);
+        node.Configfs.Mkdir("cluster/hvocfs2/node/vm-1");
+        Assert.IsType<ConfigfsDone>(node.Configfs.Write("cluster/hvocfs2/node/vm-1/ipv4_port", "7777").Value); // left by a crash
+        var added = new SharedClusterNode("vm-1", "node-1", TestIds.Vm2, "10.0.0.2", 1);
+
+        Assert.Null(node.Manager.ApplyAdditions(Record(added), [added]));
+
+        Assert.Contains("cluster/hvocfs2/node/vm-1", node.Configfs.Removed);
+        Assert.Equal("1", node.Configfs.Values["cluster/hvocfs2/node/vm-1/num"]);
+        Assert.Equal("10.0.0.2", node.Configfs.Values["cluster/hvocfs2/node/vm-1/ipv4_address"]);
+    }
+
+    [Fact]
+    public void ApplyAdditions_AnEmptyNodeDir_IsUsedAsItIs()
+    {
+        var node = Node(0, TestIds.Vm1);
+        node.Configfs.AddCluster("hvocfs2", [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true)], "R", active: true);
+        node.Configfs.Mkdir("cluster/hvocfs2/node/vm-1");
+        var added = new SharedClusterNode("vm-1", "node-1", TestIds.Vm2, "10.0.0.2", 1);
+
+        Assert.Null(node.Manager.ApplyAdditions(Record(added), [added]));
+        Assert.DoesNotContain("cluster/hvocfs2/node/vm-1", node.Configfs.Removed);
+    }
+
+    [Fact]
+    public void ApplyAdditions_AHalfMadeNodeDirThatCantBeRemoved_IsAProblem()
+    {
+        var node = Node(0, TestIds.Vm1);
+        node.Configfs.AddCluster("hvocfs2", [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true)], "R", active: true);
+        node.Configfs.Mkdir("cluster/hvocfs2/node/vm-1");
+        node.Configfs.Write("cluster/hvocfs2/node/vm-1/ipv4_port", "7777");
+        node.Configfs.BusyOn.Add("cluster/hvocfs2/node/vm-1");
+        var added = new SharedClusterNode("vm-1", "node-1", TestIds.Vm2, "10.0.0.2", 1);
+
+        Assert.Contains("can't be removed first", node.Manager.ApplyAdditions(Record(added), [added]), StringComparison.Ordinal);
+    }
+
     // Finding 5: a half-made node dir (no num) is an addition to finish, not a changed entry.
     [Fact]
     public void Adopt_AHalfMadeNodeDir_IsFinishedAsAnAddition()

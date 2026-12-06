@@ -222,7 +222,7 @@ public sealed class Ocfs2KernelRootTests(ITestOutputHelper output)
         using var heartbeat = new Loop(GiB);
         using var data = new Loop(2 * GiB);
         var hbUuid = ClaimUuids.For(TestIds.StorageId, "_o2hb", 1);
-        var hostname = Environment.MachineName;
+        var hostname = HostnameReader.Read(); // the kernel's hostname, as the driver and o2cb use it (not .NET's MachineName)
         var record = ClusterRecordRules.NewRecord(O2cbSeed.Default with { ClusterName = "hvtest" }) with
         {
             HeartbeatRegionUuid = hbUuid,

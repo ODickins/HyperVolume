@@ -141,17 +141,20 @@ public class LeaveScriptTests
         Assert.Contains("ExecStop=/opt/hypervolume/ocfs2-leave.sh\n", unit, StringComparison.Ordinal);
         Assert.Contains("After=network-online.target\n", unit, StringComparison.Ordinal);
         Assert.Contains("Before=kubepods.slice kubelet.service containerd.service k3s.service k3s-agent.service\n", unit, StringComparison.Ordinal);
-        Assert.Contains("TimeoutStopSec=120\n", unit, StringComparison.Ordinal);
+        Assert.Contains($"TimeoutStopSec={LeaveScript.TimeoutStopSec}\n", unit, StringComparison.Ordinal);
+        Assert.True(LeaveScript.TimeoutStopSec >= 72 + (20 * 9), "the unit's stop timeout covers the script's bound for 9 mounts");
         Assert.Contains("[Install]\nWantedBy=multi-user.target\n", unit, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Script_NeverSignalsPid1_OrItself_InEitherPass()
     {
-        var script = LeaveScript.Script();
+        var script = LeaveScript.Script("hvocfs2");
         Assert.StartsWith("#!/bin/sh\n", script, StringComparison.Ordinal);
-        Assert.Equal(2, Count(script, "[ \"$pid\" = 1 ] && continue"));
-        Assert.Equal(2, Count(script, "[ \"$pid\" = \"$self\" ] && continue"));
+        // One signalling function for both passes; the second pass's PIDs never include the host namespace (PID 1 is in it).
+        Assert.Equal(1, Count(script, "[ \"$pid\" = 1 ] && continue"));
+        Assert.Equal(1, Count(script, "[ \"$pid\" = \"$self\" ] && continue"));
+        Assert.Equal(1, Count(script, "kill \"-$1\" \"$pid\""));
         Assert.Contains("[ \"$ns\" = \"$hostns\" ] && continue", script, StringComparison.Ordinal);
         Assert.DoesNotContain("kill -9 1", script, StringComparison.Ordinal);
         Assert.DoesNotContain("killall", script, StringComparison.Ordinal);
@@ -161,18 +164,21 @@ public class LeaveScriptTests
     [Fact]
     public void Script_StopsTheHeartbeat_OnlyWhenEveryUnmountWorked()
     {
-        var script = LeaveScript.Script();
-        var check = script.IndexOf("if [ \"$failed\" -ne 0 ]", StringComparison.Ordinal);
+        var script = LeaveScript.Script("hvocfs2");
+        // Decided from the final mount table, not from a flag set in the first pass.
+        var check = script.IndexOf("if [ -n \"$(mounts)\" ]; then", StringComparison.Ordinal);
         var region = script.IndexOf("rmdir \"$region\"", StringComparison.Ordinal);
         Assert.True(check > 0 && region > check);
-        Assert.Contains("heartbeat/*/", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("failed=", script, StringComparison.Ordinal);
+        Assert.Contains("/sys/kernel/config/cluster/hvocfs2/heartbeat/*/", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("/sys/kernel/config/cluster/*/", script, StringComparison.Ordinal); // never a foreign cluster's regions
     }
 
     [Fact]
     public void Script_IsValidPosixSh()
     {
         var path = Path.Combine(Path.GetTempPath(), $"ocfs2-leave-{Guid.NewGuid():N}.sh");
-        File.WriteAllText(path, LeaveScript.Script());
+        File.WriteAllText(path, LeaveScript.Script("hvocfs2"));
         try
         {
             using var sh = Process.Start(new ProcessStartInfo("/bin/sh", ["-n", path]) { RedirectStandardError = true })!;
@@ -202,7 +208,7 @@ public class LeaveScriptTests
             }
 
             // The script pins PATH; prepend ours by rewriting that one line for the test.
-            var script = LeaveScript.Script().Replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", $"PATH={dir}:/usr/sbin:/usr/bin:/sbin:/bin", StringComparison.Ordinal)
+            var script = LeaveScript.Script("hvocfs2").Replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", $"PATH={dir}:/usr/sbin:/usr/bin:/sbin:/bin", StringComparison.Ordinal)
                 .Replace("kill \"-$1\"", $"{dir}/kill \"-$1\"", StringComparison.Ordinal)
                 .Replace("/sys/kernel/config/cluster/", $"{dir}/nocluster/", StringComparison.Ordinal);
             var path = Path.Combine(dir, "leave.sh");
@@ -229,7 +235,7 @@ public class LeaveScriptTests
         using var child = Process.Start(new ProcessStartInfo("/bin/sleep", ["30"]) { WorkingDirectory = mount })!;
         try
         {
-            File.WriteAllText(Path.Combine(dir, "findmnt"), $"#!/bin/sh\ncase \"$*\" in *-N*) exit 1 ;; esac\nprintf '%s\\n' '{mount}'\n");
+            File.WriteAllText(Path.Combine(dir, "findmnt"), $"#!/bin/sh\n[ -f '{dir}/umounted' ] && exit 1\nprintf '%s\\n' '{mount}'\n");
             File.WriteAllText(Path.Combine(dir, "kill"), $"#!/bin/sh\necho \"$@\" >> '{dir}/killed'\n");
             File.WriteAllText(Path.Combine(dir, "umount"), $"#!/bin/sh\necho \"$@\" >> '{dir}/umounted'\n");
             File.WriteAllText(Path.Combine(dir, "sleep"), "#!/bin/sh\nexit 0\n");
@@ -238,7 +244,7 @@ public class LeaveScriptTests
                 File.SetUnixFileMode(Path.Combine(dir, tool), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
 
-            var script = LeaveScript.Script().Replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", $"PATH={dir}:/usr/sbin:/usr/bin:/sbin:/bin", StringComparison.Ordinal)
+            var script = LeaveScript.Script("hvocfs2").Replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", $"PATH={dir}:/usr/sbin:/usr/bin:/sbin:/bin", StringComparison.Ordinal)
                 .Replace("kill \"-$1\"", $"{dir}/kill \"-$1\"", StringComparison.Ordinal)
                 .Replace("/sys/kernel/config/cluster/", $"{dir}/nocluster/", StringComparison.Ordinal);
             var path = Path.Combine(dir, "leave.sh");
@@ -262,11 +268,21 @@ public class LeaveScriptTests
     }
 
     [Fact]
+    public void Script_IsForItsOwnCluster_AndRefusesAnUnsafeName()
+    {
+        Assert.Contains("cluster/prodocfs/heartbeat/*/", LeaveScript.Script("prodocfs"), StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => LeaveScript.Script("a b"));
+        Assert.Throws<ArgumentException>(() => LeaveScript.Script("x/../y"));
+    }
+
+    [Fact]
     public void Script_ForksNoReadlinkPerFile_AndBoundsItsListings()
     {
-        var script = LeaveScript.Script();
+        var script = LeaveScript.Script("hvocfs2");
         Assert.DoesNotContain("\"$p\"/fd/*", script, StringComparison.Ordinal);
-        Assert.Contains("timeout 30 ls -l", script, StringComparison.Ordinal);
+        Assert.Equal(3, Count(script, "timeout 20 ls -l"));
+        Assert.Contains("timeout 10 umount", script, StringComparison.Ordinal);
+        Assert.Equal(1, Count(script, "users > "));                                  // one scan for all mounts
         Assert.Contains("findmnt -ln -t ocfs2 -o TARGET", script, StringComparison.Ordinal); // list output: no \x20 escapes
     }
 

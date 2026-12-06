@@ -287,8 +287,44 @@ public static class AdoptRules
 /// <summary>One read of the heartbeat region: sequence per node number (live slots only).</summary>
 public sealed record HeartbeatSample(IReadOnlyDictionary<int, ulong> Sequences);
 
-/// <summary>A peer's per-node Lease as the barrier and Grow read it.</summary>
-public sealed record PeerLease(string NodeName, long AppliedGeneration, bool Ready, IReadOnlyDictionary<string, long> Sizes, DateTimeOffset? RenewedUtc);
+/// <summary>A peer's per-node Lease as the barrier and Grow read it (<see cref="VmId"/> null when absent or unreadable).</summary>
+public sealed record PeerLease(string NodeName, Guid? VmId, long AppliedGeneration, bool Ready, IReadOnlyDictionary<string, long> Sizes, DateTimeOffset? RenewedUtc);
+
+public sealed record LeaseTrusted(PeerLease Lease);
+
+public sealed record LeaseMissing;
+
+public sealed record LeaseMismatched(string Reason);
+
+public union LeaseLookup(LeaseTrusted, LeaseMissing, LeaseMismatched);
+
+/// <summary>
+/// Which Lease speaks for a record entry. Every node's service account can write every node Lease in the namespace, so a
+/// Lease counts only when its <c>nodeName</c> and <c>vmId</c> annotations both equal the record entry's (the record is
+/// written by the agents, which take the VM ID from the socket); any other Lease is ignored.
+/// </summary>
+public static class PeerLeaseRules
+{
+    public static LeaseLookup Find(IReadOnlyDictionary<string, PeerLease> leasesByNodeName, SharedClusterNode entry)
+    {
+        if (!leasesByNodeName.TryGetValue(entry.NodeName, out var lease))
+        {
+            return new LeaseMissing();
+        }
+
+        if (lease.NodeName != entry.NodeName)
+        {
+            return new LeaseMismatched($"its Lease names node {lease.NodeName}, not {entry.NodeName}");
+        }
+
+        if (lease.VmId != entry.VmId)
+        {
+            return new LeaseMismatched(lease.VmId is { } other ? $"its Lease names VM {other:D}, not the record's {entry.VmId:D}" : "its Lease names no VM ID");
+        }
+
+        return new LeaseTrusted(lease);
+    }
+}
 
 public sealed record BarrierProceed;
 
@@ -345,9 +381,16 @@ public static class JoinBarrierRules
                 return new BarrierWait($"node number {number} heartbeats but isn't in the cluster record (yet)", null);
             }
 
-            if (!leasesByNodeName.TryGetValue(entry.NodeName, out var lease))
+            PeerLease lease;
+            switch (PeerLeaseRules.Find(leasesByNodeName, entry).Value)
             {
-                return new BarrierWait($"live node {entry.Hostname} (#{number}) has no Lease yet", null);
+                case LeaseTrusted trusted:
+                    lease = trusted.Lease;
+                    break;
+                case LeaseMismatched mismatched:
+                    return new BarrierWait($"live node {entry.Hostname} (#{number}) has no Lease that matches the cluster record ({mismatched.Reason}; ignored)", null);
+                default:
+                    return new BarrierWait($"live node {entry.Hostname} (#{number}) has no Lease yet", null);
             }
 
             if (lease.AppliedGeneration < requiredGeneration)
@@ -532,7 +575,7 @@ public static class GrowRules
                 continue;
             }
 
-            if (!leases.TryGetValue(entry.NodeName, out var lease) || !lease.Sizes.TryGetValue(volume, out var size) || size < targetBytes)
+            if (PeerLeaseRules.Find(leases, entry).Value is not LeaseTrusted { Lease: var lease } || !lease.Sizes.TryGetValue(volume, out var size) || size < targetBytes)
             {
                 waiting.Add($"{entry.Hostname} (#{number})");
             }

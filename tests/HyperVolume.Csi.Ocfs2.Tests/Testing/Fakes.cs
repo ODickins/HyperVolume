@@ -406,7 +406,7 @@ public sealed class FakeLeases : INodeLeases
             Published.Add(state);
         }
 
-        ByNodeName[state.NodeName] = new PeerLease(state.NodeName, state.AppliedGeneration, state.Ready, state.Sizes, DateTimeOffset.UtcNow);
+        ByNodeName[state.NodeName] = new PeerLease(state.NodeName, state.VmId, state.AppliedGeneration, state.Ready, state.Sizes, DateTimeOffset.UtcNow);
         return Task.FromResult<LeasePublishResult>(new LeasePublished());
     }
 }
@@ -510,7 +510,9 @@ public sealed class FakeConfigfs : IConfigfs
 
     /// <summary>
     /// As o2nm and o2net check them: a node's <c>num</c> needs its <c>ipv4_address</c> and <c>ipv4_port</c> first
-    /// (EINVAL otherwise), and the idle timeout must stay above the keepalive delay (EINVAL otherwise).
+    /// (EINVAL otherwise), each of <c>ipv4_port</c>, <c>ipv4_address</c> and <c>num</c> can be written only once (EBUSY on a
+    /// second write: o2nm's attribute stores refuse a set attribute), and the idle timeout must stay above the keepalive
+    /// delay (EINVAL otherwise).
     /// </summary>
     public ConfigfsResult Write(string relative, string value)
     {
@@ -522,6 +524,11 @@ public sealed class FakeConfigfs : IConfigfs
         var slash = relative.LastIndexOf('/');
         var dir = relative[..slash];
         var name = relative[(slash + 1)..];
+        if (name is "ipv4_port" or "ipv4_address" or "num" && dir.Contains("/node/", StringComparison.Ordinal) && Values.ContainsKey(relative))
+        {
+            return new ConfigfsFailed(16, $"write {relative}: Device or resource busy (already set)");
+        }
+
         if (name == "num" && (!Values.ContainsKey(dir + "/ipv4_address") || !Values.ContainsKey(dir + "/ipv4_port")))
         {
             return new ConfigfsFailed(22, $"write {relative}: Invalid argument (address and port first)");
@@ -586,7 +593,13 @@ public sealed class FakeNodeHost(string hostname, params string[] addresses) : I
         return Done("start-heartbeat " + clusterName);
     }
 
-    public Task<HostStepResult> InstallShutdownUnitAsync(CancellationToken cancellationToken) => Done("install unit");
+    public string? UnitCluster { get; private set; }
+
+    public Task<HostStepResult> InstallShutdownUnitAsync(string clusterName, CancellationToken cancellationToken)
+    {
+        UnitCluster = clusterName;
+        return Done("install unit");
+    }
 
     public Task<HostStepResult> RemoveShutdownUnitAsync(CancellationToken cancellationToken) => Done("remove unit");
 

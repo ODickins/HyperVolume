@@ -347,16 +347,18 @@ jobs:
           retention-days: 7
 
   # The rendered manifest for kubectl users (the packaged chart's defaults + the namespace, the image pinned by
-  # digest), SHA256SUMS of every asset, and the release notes.
+  # digest), SHA256SUMS of every asset (the OCFS2 image's symbols, SBOM and provenance included), and the release notes.
   assemble:
     name: Rendered manifest, SHA256SUMS, notes
-    needs: [version, image, chart, msi]
+    needs: [version, image, ocfs2-image, chart, msi]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       VERSION: ${{ needs.version.outputs.version }}
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
       DIGEST: ${{ needs.image.outputs.digest }}
+      OCFS2_DIGEST: ${{ needs.ocfs2-image.outputs.digest }}
+      OCFS2_IMAGE: ghcr.io/odickins/hypervolume-ocfs2
     steps:
       - name: Install helm and kubeconform
         run: |
@@ -372,6 +374,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-image-assets
+          path: out/assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-ocfs2-image-assets
           path: out/assets
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -405,7 +411,8 @@ jobs:
           cd out/assets
           ls -la
           for file in "HyperVolume.Agent-$VERSION.msi" "hypervolume-csi-$VERSION.tgz" "hypervolume-csi-$VERSION.yaml" \
-              "hypervolume-csi-$VERSION-linux-amd64.dbg" "hypervolume-csi-$VERSION.spdx.json" "hypervolume-csi-$VERSION.provenance.json"; do
+              "hypervolume-csi-$VERSION-linux-amd64.dbg" "hypervolume-csi-$VERSION.spdx.json" "hypervolume-csi-$VERSION.provenance.json" \
+              "hypervolume-ocfs2-$VERSION-linux-amd64.dbg" "hypervolume-ocfs2-$VERSION.spdx.json" "hypervolume-ocfs2-$VERSION.provenance.json"; do
             [[ -s "$file" ]] || { echo "::error::$file is missing"; exit 1; }
           done
           sha256sum -- * > SHA256SUMS
@@ -442,6 +449,8 @@ jobs:
             echo
             echo "Driver image: ${tick}$IMAGE:$VERSION@$DIGEST${tick}"
             echo
+            echo "OCFS2 driver image (shared volumes, chart value ${tick}ocfs2.enabled${tick}): ${tick}$OCFS2_IMAGE:$VERSION@$OCFS2_DIGEST${tick}"
+            echo
             echo "## Verify"
             echo
             echo "The image and the chart are signed keylessly (Sigstore, GitHub OIDC) by this repository's release workflow:"
@@ -463,6 +472,9 @@ jobs:
             echo "buildx's SBOM and SLSA provenance (attested with cosign too); both are attached as"
             echo "${tick}hypervolume-csi-$VERSION.spdx.json${tick} and ${tick}hypervolume-csi-$VERSION.provenance.json${tick}."
             echo "${tick}hypervolume-csi-$VERSION-linux-amd64.dbg${tick}: the driver's symbols, for symbolising a Native AOT stack trace."
+            echo "The OCFS2 image is signed and attested the same way (${tick}cosign verify $OCFS2_IMAGE@$OCFS2_DIGEST${tick} with the same"
+            echo "identity); its SBOM, provenance and symbols are attached as ${tick}hypervolume-ocfs2-$VERSION.spdx.json${tick},"
+            echo "${tick}hypervolume-ocfs2-$VERSION.provenance.json${tick} and ${tick}hypervolume-ocfs2-$VERSION-linux-amd64.dbg${tick}."
             echo "How releases are made: [docs/reference/releasing.md]($docs/reference/releasing.md)."
           } > out/release-notes.md
           cat out/release-notes.md

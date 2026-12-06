@@ -232,7 +232,7 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [build, publish-image, publish-chart]
+    needs: [build, publish-image, publish-ocfs2-image, publish-chart]
     if: github.ref_type == 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ubuntu-24.04
     timeout-minutes: 10

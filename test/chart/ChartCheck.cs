@@ -227,6 +227,28 @@ static int RbacOcfs2(string chartPath, string provisionerPath, string resizerPat
         Console.WriteLine($"{sidecar} (OCFS2): {granted.Count} permissions, all within upstream's {upstream.Count}");
     }
 
+    // The OCFS2 resizer's leader-election Role reaches only its own Lease (create can't be narrowed by name).
+    const string ResizerLease = "external-resizer-ocfs2-hypervolume-io";
+    if (chart.Where(o => o.Key.StartsWith("Role/", StringComparison.Ordinal) && o.Key.EndsWith("/hypervolume-ocfs2-resizer-leader-election", StringComparison.Ordinal))
+            .Select(o => o.Value).FirstOrDefault() is { } election && Get(election, "rules") is List<object?> electionRules)
+    {
+        var before = problems.Count;
+        foreach (var rule in electionRules.OfType<SortedDictionary<string, object?>>())
+        {
+            var verbs = Strings(Get(rule, "verbs")).ToList();
+            var names = Strings(Get(rule, "resourceNames")).ToList();
+            if (verbs.SequenceEqual(["create"]) ? names.Count != 0 : !names.SequenceEqual([ResizerLease]))
+            {
+                problems.Add($"external-resizer (OCFS2): leader-election rule [{string.Join(",", verbs)}] isn't limited to resourceNames [{ResizerLease}] (create alone may stand unrestricted)");
+            }
+        }
+
+        if (problems.Count == before)
+        {
+            Console.WriteLine($"external-resizer (OCFS2): leader election limited to the Lease {ResizerLease}");
+        }
+    }
+
     foreach (var problem in problems)
     {
         Console.WriteLine($"RBAC {problem}");
