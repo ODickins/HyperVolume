@@ -94,8 +94,11 @@ public sealed class ReviewRound3Tests : IDisposable
         Assert.Equal(StatusCode.Internal, first.Code);
         Assert.True(node.Mounter.IsMounted(node.Staging("pvc-1")));
 
-        // The fast path (staging already mounted from the device) repeats the check: still failing → not OK.
-        Assert.NotEqual(StatusCode.OK, (await node.StageAsync("pvc-1")).Code);
+        // The fast path (staging already mounted from the device) repeats the check: a failed read there is retryable
+        // and never unmounts (round 4).
+        var fast = await node.StageAsync("pvc-1");
+        Assert.Contains(fast.Code, new[] { StatusCode.Unavailable, StatusCode.Aborted });
+        Assert.True(node.Mounter.IsMounted(node.Staging("pvc-1")));
 
         // Once the recorded size can be read and fits, the fast path answers OK.
         sizeFails = false;
@@ -293,4 +296,39 @@ public sealed class ReviewRound3Tests : IDisposable
     [InlineData("w", "", false)]
     public void NameProblem_MirrorsTheAgentsRule(string hostname, string nodeName, bool ok) =>
         Assert.Equal(ok, ClusterRecordRules.NameProblem(new NodeIdentity(hostname, nodeName, TestIds.Vm1, "10.0.0.1")) is null);
+
+    // Round 4, item 2: on the fast path a definitely short device is unmounted only when no pod uses it.
+    [Fact]
+    public async Task FastPath_ShortDevice_PublishedToAPod_IsAborted_WithoutUnmounting()
+    {
+        using var node = new NodeHarness(_model, TestIds.Vm1);
+        _model.AddSharedVolume(TestIds.Pool, "pvc-1", 4 * GiB).Formatted = true;
+        node.Operations.FsSize = 4 * GiB;
+        Assert.True((await node.StageAsync("pvc-1")).IsOk);
+        await node.Mounter.BindMountAsync(node.Staging("pvc-1"), node.PodTarget("pvc-1"), false, default);
+
+        node.Agent.Override = request => request.Value is GetSharedVolumeSizeRequest ? (AgentResponse?)new SharedVolumeSizeResponse { SizeBytes = 8 * GiB } : null;
+        var again = await node.StageAsync("pvc-1");
+
+        Assert.Equal(StatusCode.Aborted, again.Code);
+        Assert.Contains("published to", again.Message, StringComparison.Ordinal);
+        Assert.True(node.Mounter.IsMounted(node.Staging("pvc-1")));
+        Assert.DoesNotContain(node.Staging("pvc-1"), node.Mounter.Unmounted);
+    }
+
+    [Fact]
+    public async Task FastPath_AFailedSizeRead_NeverUnmounts()
+    {
+        using var node = new NodeHarness(_model, TestIds.Vm1);
+        _model.AddSharedVolume(TestIds.Pool, "pvc-1", 4 * GiB).Formatted = true;
+        node.Operations.FsSize = 4 * GiB;
+        Assert.True((await node.StageAsync("pvc-1")).IsOk);
+
+        node.Agent.Override = request => request.Value is GetSharedVolumeSizeRequest ? (AgentResponse?)new ErrorResponse { Code = ErrorCode.NotReady, Message = "busy" } : null;
+        var again = await node.StageAsync("pvc-1");
+
+        Assert.Contains(again.Code, new[] { StatusCode.Unavailable, StatusCode.Aborted });
+        Assert.True(node.Mounter.IsMounted(node.Staging("pvc-1")));
+        Assert.Empty(node.Mounter.Unmounted);
+    }
 }

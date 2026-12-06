@@ -33,7 +33,8 @@ public sealed class NodeHarness : IDisposable
         Record = ClusterRecordRules.NewRecord(O2cbSeed.Default) with { Nodes = [me], NextNodeNumber = number + 1, HeartbeatRegionUuid = "0b9c6c1e-7c2a-4f55-9c1b-2d3e4f5a6b7c" };
         State.SetReady(Record, me, identity, TestIds.StorageId, "/dev/sdz");
         Stager = new Ocfs2Stager(Agent, State, null, Locator, Inspector, Mounter, Operations, Format, new FakeIdentityProbe(), VolumeOperations,
-            DiskIdentityPolicy.Warn, new DeviceWaitOptions(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(10)), Time, Events, Log.For<Ocfs2Stager>());
+            DiskIdentityPolicy.Warn, new DeviceWaitOptions(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(10)), Time, Events, Log.For<Ocfs2Stager>(),
+            kubeletDir: _pluginDir);
         Unstager = new Ocfs2Unstager(Agent, Locator, Inspector, Mounter, VolumeOperations, null, Time, Log.For<Ocfs2Unstager>());
         Expander = new Ocfs2Expander(Agent, State, Locator, Operations, Leases, null, VolumeOperations,
             new GrowTimings(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(2)), Time, Log.For<Ocfs2Expander>());
@@ -80,6 +81,9 @@ public sealed class NodeHarness : IDisposable
     public static string IdOf(string name) => Ocfs2VolumeIds.Format(TestIds.StorageId, name);
 
     public string Staging(string name) => Path.Combine(_pluginDir, "staging", name);
+
+    /// <summary>A publish target under the harness's kubelet dir (<c>&lt;kubeletDir&gt;/pods/…</c>).</summary>
+    public string PodTarget(string name) => Path.Combine(_pluginDir, "pods", "uid-1", "volumes", "kubernetes.io~csi", name, "mount");
 
     public Task<CsiStatus> StageAsync(string name, global::Csi.V1.VolumeCapability? capability = null) =>
         Stager.StageAsync(new Ocfs2StageRequest(IdOf(name), Staging(name), capability ?? Capability()), CancellationToken.None);
