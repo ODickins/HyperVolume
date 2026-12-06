@@ -198,6 +198,26 @@ public class JoinBarrierRulesTests
     private static Dictionary<string, PeerLease> Leases(params (string Node, long Generation)[] leases) =>
         leases.ToDictionary(l => l.Node, l => new PeerLease(l.Node, Record.Nodes.Single(n => n.NodeName == l.Node).VmId, l.Generation, true, new Dictionary<string, long>(), Now));
 
+    private static Dictionary<string, PeerLease> Lease(string node, long generation, bool ready, DateTimeOffset? renewed) =>
+        new() { [node] = new PeerLease(node, Record.Nodes.Single(n => n.NodeName == node).VmId, generation, ready, new Dictionary<string, long>(), renewed) };
+
+    [Fact]
+    public void ReadyPeer_WithAFreshLease_ButAStalledSlot_OnAnOlderGeneration_Waits() =>
+        Assert.Contains("stalled writes", Assert.IsType<BarrierWait>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 10)), 0, Record, 7,
+            Lease("node-b", 6, true, Now - TimeSpan.FromSeconds(10)), null, Now).Value).Reason);
+
+    [Theory]
+    [InlineData(6, true, 31)]   // the Lease is older than 30 s: not counted as live
+    [InlineData(6, false, 5)]   // not ready
+    [InlineData(7, true, 5)]    // applied the generation
+    public void StoppedSlotPeer_ThatIsStaleNotReadyOrCurrent_Proceeds(long generation, bool ready, int ageSeconds) =>
+        Assert.IsType<BarrierProceed>(JoinBarrierRules.Decide(Sample((1, 10)), Sample((1, 10)), 0, Record, 7,
+            Lease("node-b", generation, ready, Now - TimeSpan.FromSeconds(ageSeconds)), null, Now).Value);
+
+    [Fact]
+    public void OwnFreshLease_OnAnOlderGeneration_DoesNotBlockItself() =>
+        Assert.IsType<BarrierProceed>(JoinBarrierRules.Decide(Sample(), Sample(), 0, Record, 7, Lease("node-a", 6, true, Now), null, Now).Value);
+
     [Fact]
     public void LivePeer_WhoseLeaseNamesAnotherVm_IsIgnored_AndWaits()
     {

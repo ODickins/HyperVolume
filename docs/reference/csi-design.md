@@ -317,7 +317,9 @@ the release that ships the shared-volume requests (agent and driver are installe
   `shared ocfs2-rebind` approval) → heartbeat volume (`_o2hb`, 1 GiB, formatted once under the D7 claim, its UUID in the
   record) → cluster.conf + `o2cb register-cluster` → the record's timeouts into configfs → shutdown unit → join barrier
   (two `debugfs.ocfs2 -R hb` reads; every other advancing number's Lease must report `appliedGeneration` ≥ the generation
-  that added this node; this node's own slot advancing waits deadThreshold × 2 s + 10 s, then refuses) → `o2cb
+  that added this node, and so must every other entry whose Lease is ready and renewed within 30 s, which covers a peer
+  whose heartbeat writes stall longer than the 5 s between samples; this node's own slot advancing waits deadThreshold ×
+  2 s + 10 s, then refuses) → `o2cb
   start-heartbeat` → the record re-read and late joiners added (two nodes passing the barrier together) → ready. Online
   additions write `ipv4_port`, `ipv4_address`, then `num` (o2nm refuses `num` first, and any of the three a second time
   with EBUSY), a half-made node dir removed on failure and removed and made again when found with one of them set.

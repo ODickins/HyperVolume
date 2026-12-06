@@ -217,7 +217,12 @@ public sealed class ManagerTests
     {
         var first = Node(0, TestIds.Vm1);
         Assert.Null(await first.BringUpAsync());
-        Assert.Null(await Node(1, TestIds.Vm2).BringUpAsync());
+        var second = Node(1, TestIds.Vm2);
+
+        // Node 0 is ready with a fresh Lease on the generation before node 1's registration: node 1 waits until it applies it.
+        Assert.Contains("join barrier", await second.BringUpAsync(), StringComparison.Ordinal);
+        await first.Manager.SteadyAsync(default);
+        Assert.Null(await second.BringUpAsync());
 
         // A driver restart on node 0 while node 1 registered: configfs still has the old cluster (node 0 only).
         var restarted = Node(0, TestIds.Vm1);

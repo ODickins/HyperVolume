@@ -339,10 +339,15 @@ public union BarrierDecision(BarrierProceed, BarrierWait, BarrierRefused);
 /// number whose sequence advanced must have a Lease reporting <c>appliedGeneration ≥</c> the generation that added this
 /// node (so every live node knows us before our heartbeat appears). This node's own slot advancing → wait up to
 /// deadThreshold × 2 s + 10 s (our previous heartbeat after a quick leave/re-join stops by then), then refuse (another
-/// node heartbeats with our number).
+/// node heartbeats with our number). Also every other record entry whose (trusted) Lease is ready and renewed within
+/// <see cref="FreshLease"/> must have applied that generation: a live peer whose heartbeat writes stalled longer than
+/// the two samples' gap shows no advancing slot.
 /// </summary>
 public static class JoinBarrierRules
 {
+    /// <summary>A ready Lease renewed within this long counts as a live peer even when its slot didn't advance.</summary>
+    public static readonly TimeSpan FreshLease = TimeSpan.FromSeconds(30);
+
     public static TimeSpan OwnSlotGrace(int deadThreshold) => TimeSpan.FromSeconds((deadThreshold * 2) + 10);
 
     public static BarrierDecision Decide(
@@ -397,6 +402,16 @@ public static class JoinBarrierRules
             {
                 return new BarrierWait(
                     $"live node {entry.Hostname} (#{number}) has applied record generation {lease.AppliedGeneration}, not yet {requiredGeneration} (the one that added this node)", null);
+            }
+        }
+
+        foreach (var entry in record.Nodes.Where(n => n.Number != ownNumber && !advanced.Contains(n.Number)).OrderBy(n => n.Number))
+        {
+            if (PeerLeaseRules.Find(leasesByNodeName, entry).Value is LeaseTrusted { Lease: { Ready: true, RenewedUtc: { } renewed } fresh }
+                && now - renewed <= FreshLease && fresh.AppliedGeneration < requiredGeneration)
+            {
+                return new BarrierWait(
+                    $"node {entry.Hostname} (#{entry.Number}) is ready (Lease renewed {(now - renewed).TotalSeconds:0} s ago) but has applied record generation {fresh.AppliedGeneration}, not yet {requiredGeneration} (its heartbeat slot didn't advance: stalled writes?)", null);
             }
         }
 
