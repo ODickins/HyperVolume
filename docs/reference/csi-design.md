@@ -322,11 +322,14 @@ the release that ships the shared-volume requests (agent and driver are installe
   2 s + 10 s, then refuses) → `o2cb
   start-heartbeat` → the record re-read and late joiners added (two nodes passing the barrier together) → ready. Online
   additions write `ipv4_port`, `ipv4_address`, then `num` (o2nm refuses `num` first, and any of the three a second time
-  with EBUSY), a half-made node dir removed on failure, and one found without `num` but with the port or address set removed and made
-  again; a complete dir (its `num` set) that disagrees with the record → not ready + event, never changed online. Grow's
-  own size in the Lease is dropped on unstage or once the disk leaves `getSharedNodeStatus`.
-  Steady state: the record polled every 5 s (additions applied online, changes to live entries →
-  not ready), the per-node Lease `hypervolume-ocfs2-<node>-<hash>` renewed every 10 s (`appliedGeneration`, `vmId`,
+  with EBUSY), a half-made node dir removed on failure. o2nm shows unset attributes as zeros (`num` 0, `ipv4_address`
+  0.0.0.0, `ipv4_port` 0), so a dir is half-made when its port is 0 or its address unset, or when it has the entry's
+  address and port but `num` 0 while the entry isn't number 0 (not the local node); a half-made dir with an attribute set
+  is removed and made again; one whose attributes can't be read → not ready, never removed; a complete dir that disagrees
+  with the record → not ready + event, never changed online. Grow's own size in the Lease is dropped on unstage or once
+  the disk leaves `getSharedNodeStatus`.
+  Steady state: the record polled every 5 s (additions applied online, a failed addition or a change to a live entry →
+  not ready + event), the per-node Lease `hypervolume-ocfs2-<node>-<hash>` renewed every 10 s (`appliedGeneration`, `vmId`,
   `ready`, `sizes`, `nodeName`), devices rescanned when a peer's `sizes` or `getSharedVolumeSize` (60 s fallback) show a
   larger size. The barrier and Grow trust a Lease only under its node's own name and with `nodeName` and `vmId` equal to
   the record entry's (any node's service account can write any node Lease: create can't be narrowed by name, and the
@@ -338,11 +341,17 @@ the release that ships the shared-volume requests (agent and driver are installe
   `renew {uuid}` → mkfs (pinned arguments, `-U`, never `-F`, renewals every 60 s) → checked flush → `done`; a signature
   with the claim's `uuid` or the agent's `previousUuid` → `wipefs -a` and mkfs again; anything else → `abandon` +
   refuse; mkfs failure → checked flush → `abandon afterFailedMkfs`. Never `Mount` while unformatted. After mount: host
-  view, then the post-mount size check (`getSharedVolumeSize`; still smaller, or the read fails → unmount + `Aborted`). Slot exhaustion →
+  view, then the post-mount size check (`getSharedVolumeSize`; still smaller, or the read fails → unmount + `Aborted`;
+  an unmount that fails → `Internal`). The fast path (staging already mounted from the device) repeats the check: a
+  failed read → `Unavailable`/`Aborted` without unmounting; a definitely short device is unmounted only when no publish
+  target under `<kubeletDir>/pods` is mounted from it, else `Aborted`. Slot exhaustion →
   event, best-effort detach, `FailedPrecondition`. The table is `Rules/Ocfs2StageRules.cs`.
 - **NodeUnstage / Publish / stats / health:** OCFS2 copies on the unchanged interfaces (§7's teardown order;
-  `detachSharedVolume`). **NodeExpand:** `resizeSharedVolume` → rescan → own size in the Lease → `Grow`: ≤ 90 s until
-  every slotmap node reports the size, then `tunefs.ocfs2 -S`; otherwise `Aborted`.
+  `detachSharedVolume`; its `notReady` (the agent may not release the holder lease yet: disk removed, lease kept) →
+  `Unavailable`, retried). **NodeExpand:** `resizeSharedVolume` → rescan → own size in the Lease → `Grow`: ≤ 90 s until
+  every slotmap node reports the size tunefs will use (the larger of the target and this node's device size, re-read
+  every round and right before tunefs), then `tunefs.ocfs2 -S`; otherwise `Aborted`. The leave treats `notReady` from
+  `detachSharedVolume(o2hb)` as harmless (reported, never blocking).
 - **Leave** (`O2cb/ClusterLeaver.cs`): on every SIGTERM after the drain, and `--mode leave` by hand: any OCFS2 mount in
   any mount namespace → stay; else rmdir regions → nodes → cluster (EBUSY → refused, never forced) → remove the
   shutdown unit (not while the host shuts down) → `detachSharedVolume(o2hb)` (unreachable agent: stays attached,
