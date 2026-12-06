@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the OCFS2 driver's RequiresRoot tests (tests/HyperVolume.Csi.Ocfs2.Tests/Root) in a privileged Debian container
-# with ocfs2-tools: the existing runner (tools/run-root-tests.sh, Alpine) can't install ocfs2-tools and is unchanged.
+# Runs the OCFS2 driver's RequiresRoot tests (tests/HyperVolume.Csi.Ocfs2.Tests/Root) in a privileged container of the
+# driver image's base (Debian trixie) with ocfs2-tools: the existing runner (tools/run-root-tests.sh, Alpine) can't install ocfs2-tools and is unchanged.
 set -euo pipefail
 
 usage() {
@@ -8,10 +8,15 @@ usage() {
 Usage: tools/run-root-tests-ocfs2.sh [--kernel] [extra dotnet test arguments]
 
 Needs: Linux, Docker (your user in the docker group), the loop kernel module.
-Runs `dotnet test tests/HyperVolume.Csi.Ocfs2.Tests --filter Category=RequiresRoot` in a --privileged
-mcr.microsoft.com/dotnet/sdk:11.0 container (Ubuntu 26.04: there is no Debian .NET 11 SDK image; override with
-HYPERVOLUME_OCFS2_SDK_IMAGE, apt-based) after installing ocfs2-tools and util-linux: ocfs2-tools 1.8.9, the version
-src/HyperVolume.Csi.Ocfs2/Dockerfile installs from Debian trixie (the build-time check there pins >= 1.8.7 and -U).
+Runs `dotnet test tests/HyperVolume.Csi.Ocfs2.Tests --filter Category=RequiresRoot` in a --privileged container of the
+driver image's own base (the BASE_IMAGE that src/HyperVolume.Csi.Ocfs2/Dockerfile pins: Debian trixie-slim by digest),
+after installing ocfs2-tools and util-linux from it and the SDK global.json pins with the Dockerfile's dotnet-install
+(same commit and SHA-256; there is no Debian .NET 11 SDK image). So the tests cover the ocfs2-tools the image ships
+(1.8.8 in trixie), printed at the start of every run.
+
+HYPERVOLUME_OCFS2_SDK_IMAGE=<image>: another apt-based image instead (one with the SDK skips dotnet-install). The tests
+then cover that distribution's ocfs2-tools (e.g. mcr.microsoft.com/dotnet/sdk:11.0, Ubuntu 26.04: 1.8.9), not the
+image's: the run says so.
 
 Default: the tool tests only (mkfs.ocfs2 -U and the pinned arguments, debugfs.ocfs2 stats/slotmap/hb, tunefs.ocfs2 -S
 offline). No kernel module is loaded and nothing touches configfs.
@@ -34,7 +39,15 @@ case "${1:-}" in
 esac
 
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-image="${HYPERVOLUME_OCFS2_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:11.0}"
+dockerfile="$repo/src/HyperVolume.Csi.Ocfs2/Dockerfile"
+arg_of() { sed -n "s/^ARG $1=//p" "$dockerfile" | head -1; }
+base_image="$(arg_of BASE_IMAGE)"
+install_commit="$(arg_of DOTNET_INSTALL_COMMIT)"
+install_sha256="$(arg_of DOTNET_INSTALL_SHA256)"
+[[ -n "$base_image" && -n "$install_commit" && -n "$install_sha256" ]] || { echo "can't read BASE_IMAGE/DOTNET_INSTALL_* from $dockerfile" >&2; exit 1; }
+image="${HYPERVOLUME_OCFS2_SDK_IMAGE:-$base_image}"
+same_as_image=0
+[[ "$image" == "$base_image" ]] && same_as_image=1
 results="$repo/artifacts/test-results"
 mkdir -p "$results"
 
@@ -50,16 +63,30 @@ docker run --rm --privileged \
     -v "$results":/results \
     "${extra[@]}" \
     -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e HYPERVOLUME_OCFS2_ROOT_TESTS=1 \
-    "$image" bash -c '
+    -e INSTALL_COMMIT="$install_commit" -e INSTALL_SHA256="$install_sha256" -e SAME_AS_IMAGE="$same_as_image" \
+    --platform linux/amd64 "$image" bash -c '
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends ocfs2-tools util-linux kmod >/dev/null
+apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends ocfs2-tools util-linux mount kmod >/dev/null
+if ! command -v dotnet >/dev/null; then
+    # The SDK as the Dockerfile installs it: dotnet-install at the pinned commit, checked against its SHA-256.
+    apt-get install -y -qq --no-install-recommends ca-certificates curl libssl3t64 libstdc++6 libgcc-s1 libicu76 >/dev/null
+    curl -sSfL "https://raw.githubusercontent.com/dotnet/install-scripts/$INSTALL_COMMIT/src/dotnet-install.sh" -o /tmp/dotnet-install.sh
+    echo "$INSTALL_SHA256  /tmp/dotnet-install.sh" | sha256sum -c - >/dev/null
+    bash /tmp/dotnet-install.sh --jsonfile /src/global.json --install-dir /usr/share/dotnet --no-path >/dev/null
+    export DOTNET_ROOT=/usr/share/dotnet PATH="/usr/share/dotnet:$PATH"
+fi
 cleanup() {
     losetup --list --noheadings --output NAME,BACK-FILE 2>/dev/null | grep hvocfs2-loop | cut -d" " -f1 | xargs -r losetup --detach || true
     chown -R "$HOST_UID:$HOST_GID" /results || true
 }
 trap cleanup EXIT
 echo "tools: $(dpkg-query -W -f "ocfs2-tools \${Version}" ocfs2-tools) | $(findmnt --version) | $(. /etc/os-release && echo "$PRETTY_NAME")"
+if [[ "$SAME_AS_IMAGE" == 1 ]]; then
+    echo "these tests cover the ocfs2-tools above: the driver image'"'"'s own (same base image, same packages)"
+else
+    echo "NOTE: HYPERVOLUME_OCFS2_SDK_IMAGE is set: these tests cover the ocfs2-tools above, not the driver image'"'"'s"
+fi
 usage_text="$(mkfs.ocfs2 --help 2>&1 || true)"
 grep -q -- "-U uuid" <<<"$usage_text" && echo "mkfs.ocfs2 accepts -U" || { echo "FAILED: mkfs.ocfs2 has no -U" >&2; exit 1; }
 if [[ "${HYPERVOLUME_OCFS2_KERNEL_TESTS:-0}" == 1 ]]; then
