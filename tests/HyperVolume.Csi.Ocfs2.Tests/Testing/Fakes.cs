@@ -357,9 +357,9 @@ public sealed class FakeOperations(FakeMounter mounter, FakeLocator? locator = n
         return Task.FromResult<OpResult>(new OpDone());
     }
 
-    public Task<OpResult> TunefsGrowAsync(string device, CancellationToken cancellationToken)
+    public Task<OpResult> TunefsGrowAsync(string device, long sizeBytes, CancellationToken cancellationToken)
     {
-        Calls.Add($"tunefs -S {device}");
+        Calls.Add($"tunefs -S {device} {sizeBytes}");
         return Task.FromResult<OpResult>(new OpDone());
     }
 
@@ -407,15 +407,41 @@ public sealed class FakeLeases : INodeLeases
     public Task<LeaseListResult> ListAsync(CancellationToken cancellationToken) =>
         Task.FromResult<LeaseListResult>(Fail ? new LeaseApiFailure("down") : new LeasesRead(new Dictionary<string, PeerLease>(ByNodeName)));
 
-    public Task<LeasePublishResult> PublishAsync(NodeLeaseState state, CancellationToken cancellationToken)
-    {
-        lock (Published)
-        {
-            Published.Add(state);
-        }
+    /// <summary>Each publish takes this long (to see overlapping publishes).</summary>
+    public TimeSpan PublishDelay { get; set; }
 
-        ByNodeName[state.NodeName] = new PeerLease(state.NodeName, state.VmId, state.AppliedGeneration, state.Ready, state.Sizes, DateTimeOffset.UtcNow);
-        return Task.FromResult<LeasePublishResult>(new LeasePublished());
+    /// <summary>The most publishes seen in flight at once.</summary>
+    public int MaxConcurrentPublishes { get; private set; }
+
+    private int _publishing;
+
+    public async Task<LeasePublishResult> PublishAsync(NodeLeaseState state, CancellationToken cancellationToken)
+    {
+        var inFlight = Interlocked.Increment(ref _publishing);
+        try
+        {
+            lock (Published)
+            {
+                MaxConcurrentPublishes = Math.Max(MaxConcurrentPublishes, inFlight);
+            }
+
+            if (PublishDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(PublishDelay, cancellationToken);
+            }
+
+            lock (Published)
+            {
+                Published.Add(state);
+            }
+
+            ByNodeName[state.NodeName] = new PeerLease(state.NodeName, state.VmId, state.AppliedGeneration, state.Ready, state.Sizes, DateTimeOffset.UtcNow);
+            return new LeasePublished();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _publishing);
+        }
     }
 }
 

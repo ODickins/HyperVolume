@@ -179,13 +179,13 @@ public sealed class Ocfs2ToolRootTests(ITestOutputHelper output)
     }
 
     [Ocfs2RootFact]
-    public void TunefsGrow_Offline_GrowsToTheDevice()
+    public void TunefsGrow_Offline_GrowsToExactlyTheGivenSize_NotTheDevice()
     {
         using var loop = new Loop(GiB);
         RootTools.Must("mkfs.ocfs2", "-M", "local", "-b", "4K", "-C", "4K", "-N", "2", loop.Device);
-        loop.Grow(2 * GiB);
-        RootTools.Must("tunefs.ocfs2", [.. Ocfs2Commands.TunefsGrow(loop.Device)]);
-        Assert.Equal(2 * GiB, Ocfs2Commands.ParseFilesystemSize(RootTools.Must("debugfs.ocfs2", "-R", "stats", loop.Device)));
+        loop.Grow(3 * GiB);
+        RootTools.Must("tunefs.ocfs2", [.. Ocfs2Commands.TunefsGrow(loop.Device, 2 * GiB)]);
+        Assert.Equal(2 * GiB, Ocfs2Commands.ParseFilesystemSize(RootTools.Must("debugfs.ocfs2", "-R", "stats", loop.Device))); // the device is 3 GiB
     }
 }
 
@@ -245,7 +245,7 @@ public sealed class Ocfs2KernelRootTests(ITestOutputHelper output)
             {
                 File.WriteAllText(Path.Combine(target, "x"), "hello");
                 data.Grow(3 * GiB);
-                RootTools.Must("tunefs.ocfs2", [.. Ocfs2Commands.TunefsGrow(data.Device)]);
+                RootTools.Must("tunefs.ocfs2", [.. Ocfs2Commands.TunefsGrow(data.Device, 3 * GiB)]);
                 Assert.Equal(3 * GiB, Ocfs2Commands.ParseFilesystemSize(RootTools.Must("debugfs.ocfs2", "-R", "stats", data.Device)));
                 var slotmap = Ocfs2Commands.ParseSlotmap(RootTools.Must("debugfs.ocfs2", "-R", "slotmap", data.Device));
                 Assert.Equal([0], slotmap);

@@ -22,7 +22,8 @@ public sealed class ReviewRound4Tests
     [InlineData(0, "0.0.0.0", 0, false, false, NodeDirState.HalfMade)]   // a fresh mkdir as the kernel shows it
     [InlineData(0, "10.0.0.2", 0, false, false, NodeDirState.HalfMade)]  // address set, port not
     [InlineData(0, "0.0.0.0", 7777, false, false, NodeDirState.HalfMade)] // port set, address not
-    [InlineData(0, "10.0.0.2", 7777, false, false, NodeDirState.HalfMade)] // port and address, num never written (entry is #1)
+    [InlineData(0, "10.0.0.2", 7777, false, false, NodeDirState.Conflict)] // port and address, num 0, entry #1: can't tell (round 5)
+    [InlineData(0, "10.0.0.9", 7777, false, false, NodeDirState.Conflict)] // likewise with another address
     [InlineData(1, "10.0.0.2", 7777, false, false, NodeDirState.Complete)]
     [InlineData(0, "10.0.0.2", 7777, true, false, NodeDirState.Complete)]  // the local node: never guessed half-made
     [InlineData(1, "10.0.0.2", 7777, false, true, NodeDirState.Unreadable)]
@@ -44,7 +45,7 @@ public sealed class ReviewRound4Tests
     }
 
     [Fact]
-    public void ApplyAdditions_PortAndAddressWrittenButNotNum_IsRemadeAndFinished()
+    public void ApplyAdditions_PortAndAddressWrittenButNotNum_IsAConflict_NotReady_NeverRemade()
     {
         var node = new ManagerNode(_model, TestIds.Vm1, "vm-0", "node-0", "10.0.0.1");
         node.Configfs.AddCluster("hvocfs2", [new ConfigfsNode("vm-0", 0, "10.0.0.1", 7777, true)], "R", active: true);
@@ -52,10 +53,12 @@ public sealed class ReviewRound4Tests
         node.Configfs.Write("cluster/hvocfs2/node/vm-1/ipv4_port", "7777");
         node.Configfs.Write("cluster/hvocfs2/node/vm-1/ipv4_address", "10.0.0.2"); // crashed before num
 
+        // num reads 0: an addition that never got its num, or a live node 0 under that name. Never remade (round 5).
         Assert.Equal([Peer], node.Manager.MissingFromConfigfs(Record(Peer)));
-        Assert.Null(node.Manager.ApplyAdditions(Record(Peer), [Peer]));
-        Assert.Contains("cluster/hvocfs2/node/vm-1", node.Configfs.Removed);
-        Assert.Equal("1", node.Configfs.Values["cluster/hvocfs2/node/vm-1/num"]);
+        Assert.Contains("never changed online", node.Manager.ApplyAdditions(Record(Peer), [Peer]), StringComparison.Ordinal);
+        Assert.Empty(node.Configfs.Removed);
+        Assert.False(node.Configfs.Values.ContainsKey("cluster/hvocfs2/node/vm-1/num"));
+        Assert.True(node.Events.Has(Ocfs2.Kubernetes.Ocfs2EventReasons.NotReady));
     }
 
     [Fact]

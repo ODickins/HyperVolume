@@ -29,7 +29,20 @@ public sealed class Ocfs2DocsTests
         var progress = File.ReadAllText(Path.Combine(Root, "docs", "testing", "test-progress.md"));
         Assert.Contains("**(18) Worst-case guest shutdown time**", progress, StringComparison.Ordinal);
         Assert.Contains("**(19) A shared attach job that outlives the agent's 15-minute pending window**", progress, StringComparison.Ordinal);
+        Assert.Contains("**(20) Shared attach, drive step unanswered**", progress, StringComparison.Ordinal);
+        Assert.Contains("`Remove-VMHardDiskDrive`", progress, StringComparison.Ordinal);
         Assert.Contains($"`TimeoutStopSec={LeaveScript.TimeoutStopSec}`", progress, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Releasing_HasThePerReleaseOcfs2PackageBump()
+    {
+        var releasing = File.ReadAllText(Path.Combine(Root, "docs", "reference", "releasing.md"));
+        Assert.Contains("**OCFS2 image packages, at every release**", releasing, StringComparison.Ordinal);
+        foreach (var arg in new[] { "`BASE_IMAGE`", "`DEBIAN_SNAPSHOT`", "`OCFS2_TOOLS_VERSION`" })
+        {
+            Assert.Contains(arg, releasing, StringComparison.Ordinal);
+        }
     }
 
     private static string RepoRoot()

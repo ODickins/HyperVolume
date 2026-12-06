@@ -607,6 +607,9 @@ the driver's unit tests, the chart's on/off diff and the OCFS2 tool root tests; 
 - [ ] **(19) A shared attach job that outlives the agent's 15-minute pending window** after an agent restart (the window
       bounds the agent's call, not the Hyper-V job): the holder lease and the attachment end consistent, and a detach
       during the window answers `notReady` with the disk removed and the lease kept
+- [ ] **(20) Shared attach, drive step unanswered**: make the shared attach's drive `AddResourceSettings` fail without an
+      answer, and check whether an empty synthetic disk drive is left in the VM's SCSI slot (`Get-VMHardDiskDrive`) and
+      needs `Remove-VMHardDiskDrive`
 
 ## 10. Clean-up after testing
 - [x] Pool key, VM password and test SSH key appeared in chat: no rotation needed, the test VMs and pools are deleted

@@ -192,6 +192,7 @@ public sealed class O2cbManager(
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, long> _sizeOverrides = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _publishGate = new(1, 1);
     private SharedNodeStatusResponse? _status;
     private long _statusAt;
     private bool _seedWarned;
@@ -579,7 +580,7 @@ public sealed class O2cbManager(
                 return $"configfs node {dir}'s attributes can't be read: can't tell whether it is half-made; left alone, retrying";
             }
 
-            if (state == NodeDirState.Complete)
+            if (state is NodeDirState.Complete or NodeDirState.Conflict)
             {
                 var text = $"configfs has node {node.Hostname} as number {existing!.Number} ({existing.Ip}:{existing.Port}), but the cluster record has it as number {node.Number} ({node.Ip}:{record.Port}): a live node entry is never changed online (offline reset, runbook §OCFS2)";
                 events.Report(Ocfs2EventReasons.NotReady, "OCFS2 isn't ready on this node: " + text);
@@ -1005,18 +1006,30 @@ public sealed class O2cbManager(
         }
     }
 
+    /// <summary>
+    /// Publishes this node's Lease. Serialised (the manager's loop, Grow and NodeStage can all call it), with the sizes
+    /// and state read inside the gate, so an older snapshot can never overwrite a newer one.
+    /// </summary>
     public async Task PublishLeaseAsync(CancellationToken ct)
     {
-        if (state.Identity is not { } identity)
+        await _publishGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return;
-        }
+            if (state.Identity is not { } identity)
+            {
+                return;
+            }
 
-        var sizes = await SizesAsync(ct).ConfigureAwait(false);
-        var published = await leases.PublishAsync(new NodeLeaseState(identity.NodeName, identity.VmId, state.AppliedGeneration, state.IsReady, sizes), ct).ConfigureAwait(false);
-        if (published.Value is LeaseApiFailure failure)
+            var sizes = await SizesAsync(ct).ConfigureAwait(false);
+            var published = await leases.PublishAsync(new NodeLeaseState(identity.NodeName, identity.VmId, state.AppliedGeneration, state.IsReady, sizes), ct).ConfigureAwait(false);
+            if (published.Value is LeaseApiFailure failure)
+            {
+                logger.LogDebug("This node's OCFS2 Lease couldn't be published: {Reason}", failure.Reason);
+            }
+        }
+        finally
         {
-            logger.LogDebug("This node's OCFS2 Lease couldn't be published: {Reason}", failure.Reason);
+            _publishGate.Release();
         }
     }
 

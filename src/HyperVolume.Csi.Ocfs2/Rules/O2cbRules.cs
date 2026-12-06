@@ -215,13 +215,28 @@ public enum NodeDirState
 
     /// <summary>An attribute couldn't be read: not ready, never treated as half-made, never removed.</summary>
     Unreadable,
+
+    /// <summary>Address and port set but num 0 where the record says another number: not ready + event, never remade.</summary>
+    Conflict,
 }
 
 /// <summary>
 /// What a configfs node directory is. o2nm shows unset attributes as the kernel's zeroed defaults (<c>num</c> 0,
-/// <c>ipv4_address</c> 0.0.0.0, <c>ipv4_port</c> 0), so "unset" is read from those values. num is written last, so a
-/// directory with the record entry's address and port, num 0 and the entry's number not 0 (and not the local node)
-/// never got its num.
+/// <c>ipv4_address</c> 0.0.0.0, <c>ipv4_port</c> 0), so "unset" is read from those values: port 0 or no address →
+/// half-made (an addition to finish; it is removed and made again only when an attribute is already set).
+/// <para>
+/// <c>num</c> is the ambiguous one: it is written last, and an unset <c>num</c> reads 0, the same as a real node 0. So a
+/// directory with its address and port set and <c>num</c> 0 is complete only when its record entry is number 0 (or it is
+/// the local node, whose number adopt checks). Otherwise (the entry has another number, or there is no entry by that
+/// name) it is a <see cref="NodeDirState.Conflict"/>: not ready with an event, never removed or remade, because it can
+/// equally be an addition that crashed before its num or a live node 0 under another name.
+/// </para>
+/// <para>
+/// Accepted limits: (1) an addition that crashed between its address and its num for an entry other than #0 is never
+/// finished online: the node stays not ready until the offline reset or a reboot clears configfs (runbook §13.7);
+/// (2) a half-made directory for entry #0 itself (address and port set, num unset) reads as complete and is not
+/// repaired online either: o2net would see node 0 at that address, which is what the record says.
+/// </para>
 /// </summary>
 public static class ConfigfsNodeRules
 {
@@ -237,9 +252,9 @@ public static class ConfigfsNodeRules
             return NodeDirState.HalfMade;
         }
 
-        if (node.Number == 0 && !node.Local && entry is { Number: not 0 } e && e.Ip == node.Ip && recordPort == node.Port)
+        if (node.Number == 0 && !node.Local && entry is not { Number: 0 })
         {
-            return NodeDirState.HalfMade;
+            return NodeDirState.Conflict; // num 0 with address and port set: unset num or a real node 0? Can't tell.
         }
 
         return NodeDirState.Complete;
@@ -336,6 +351,9 @@ public static class AdoptRules
             {
                 case NodeDirState.Unreadable:
                     return new ClusterNotAdoptable($"the kernel's node {node.Name}'s attributes can't be read: can't tell whether it is complete; retrying");
+                case NodeDirState.Conflict:
+                    return new ClusterNotAdoptable(
+                        $"the kernel's node {node.Name} reads as number 0 ({node.Ip}:{node.Port}) but the record has it as {(byName is null ? "no entry" : $"#{byName.Number}")}: an addition that never got its num, or a live node 0; never changed online (offline reset, runbook §OCFS2)");
                 case NodeDirState.HalfMade when byName is not null:
                     continue; // a half-made addition: finished below as an addition
             }

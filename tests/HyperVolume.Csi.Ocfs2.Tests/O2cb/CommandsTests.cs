@@ -39,7 +39,8 @@ public class CommandsTests
     {
         Assert.Equal(["-t", "ocfs2", "-o", "noatime,errors=remount-ro,heartbeat=global", "/dev/sdb", "/staging"],
             Ocfs2Commands.MountData("/dev/sdb", "/staging", Ocfs2CapabilityRules.MountOptionString(["noatime"])));
-        Assert.Equal(["-S", "/dev/sdb"], Ocfs2Commands.TunefsGrow("/dev/sdb"));
+        Assert.Equal(["-S", "/dev/sdb", "1572864"], Ocfs2Commands.TunefsGrow("/dev/sdb", 6L << 30)); // 4 KiB blocks
+        Assert.Throws<ArgumentOutOfRangeException>(() => Ocfs2Commands.TunefsGrow("/dev/sdb", 1000));
         Assert.Equal(["-R", "slotmap", "/dev/sdb"], Ocfs2Commands.Debugfs("/dev/sdb", "slotmap"));
         Assert.Equal(["-t", "1", "-m", "--", "modprobe", "-q", "ocfs2"], Ocfs2Commands.HostModprobe("ocfs2"));
     }

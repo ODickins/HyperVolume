@@ -323,9 +323,11 @@ the release that ships the shared-volume requests (agent and driver are installe
   start-heartbeat` → the record re-read and late joiners added (two nodes passing the barrier together) → ready. Online
   additions write `ipv4_port`, `ipv4_address`, then `num` (o2nm refuses `num` first, and any of the three a second time
   with EBUSY), a half-made node dir removed on failure. o2nm shows unset attributes as zeros (`num` 0, `ipv4_address`
-  0.0.0.0, `ipv4_port` 0), so a dir is half-made when its port is 0 or its address unset, or when it has the entry's
-  address and port but `num` 0 while the entry isn't number 0 (not the local node); a half-made dir with an attribute set
-  is removed and made again; one whose attributes can't be read → not ready, never removed; a complete dir that disagrees
+  0.0.0.0, `ipv4_port` 0), so a dir is half-made when its port is 0 or its address unset; a half-made dir with an
+  attribute set is removed and made again. A dir with address and port set but `num` 0 whose entry isn't number 0 (or
+  has no entry), not the local node, is a conflict (an addition that never got its num, or a live node 0): not ready +
+  event, never remade (accepted limits: such an addition isn't finished online; a half-made dir of entry #0 reads as
+  complete); one whose attributes can't be read → not ready, never removed; a complete dir that disagrees
   with the record → not ready + event, never changed online. Grow's own size in the Lease is dropped on unstage or once
   the disk leaves `getSharedNodeStatus`.
   Steady state: the record polled every 5 s (additions applied online, a failed addition or a change to a live entry →
@@ -350,7 +352,9 @@ the release that ships the shared-volume requests (agent and driver are installe
   `detachSharedVolume`; its `notReady` (the agent may not release the holder lease yet: disk removed, lease kept) →
   `Unavailable`, retried). **NodeExpand:** `resizeSharedVolume` → rescan → own size in the Lease → `Grow`: ≤ 90 s until
   every slotmap node reports the size tunefs will use (the larger of the target and this node's device size, re-read
-  every round and right before tunefs), then `tunefs.ocfs2 -S`; otherwise `Aborted`. The leave treats `notReady` from
+  every round and right before tunefs), then `tunefs.ocfs2 -S <device> <blocks>` to exactly that size (a count of 4 KiB
+  blocks: 1.8.8's suffixes multiply blocks), never to whatever the device grew to meanwhile; otherwise `Aborted`. The
+  Lease is published under a lock, its sizes read inside it. The leave treats `notReady` from
   `detachSharedVolume(o2hb)` as harmless (reported, never blocking).
 - **Leave** (`O2cb/ClusterLeaver.cs`): on every SIGTERM after the drain, and `--mode leave` by hand: any OCFS2 mount in
   any mount namespace → stay; else rmdir regions → nodes → cluster (EBUSY → refused, never forced) → remove the

@@ -41,7 +41,8 @@ public sealed class Ocfs2Stager(
 {
     public const string Operation = "NodeStage";
 
-    private readonly string _podsDir = Path.Combine(kubeletDir, "pods");
+    // Resolved like the mount table's targets (a symlinked kubelet dir shows under its real path there).
+    private readonly string _podsDir = HostPaths.Resolve(Path.Combine(kubeletDir, "pods"));
 
     public async Task<CsiStatus> StageAsync(Ocfs2StageRequest request, CancellationToken cancellationToken)
     {
