@@ -218,6 +218,18 @@ public sealed class HostLogLevelsOptions
 }
 
 /// <summary>
+/// The optional <c>SharedVolumes</c> section of cluster.json (plan 07 D9): the opt-in for OCFS2 shared volumes on VHD
+/// Sets. Absent = disabled. Gates only the creation of new shared volumes and the creation of a pool's OCFS2 cluster
+/// record; never attach, detach, delete, get or resize of existing ones. Hot-reloaded like the other cluster sections.
+/// </summary>
+public sealed class SharedVolumesOptions
+{
+    public const string SectionName = "SharedVolumes";
+
+    public bool Enabled { get; set; }
+}
+
+/// <summary>
 /// Local bootstrap settings from <c>%ProgramData%\HyperVolume\agent.json</c>: what the agent needs before the CSV is
 /// reachable. Changing them needs a service restart.
 /// </summary>
@@ -242,6 +254,9 @@ public sealed record ClusterSettings(
     public const int CurrentSchemaVersion = 1;
 
     public const string SchemaVersionKey = "schemaVersion";
+
+    /// <summary>The optional <c>SharedVolumes</c> section (plan 07); not positional, so existing callers are unchanged.</summary>
+    public SharedVolumesOptions SharedVolumes { get; init; } = new();
 
     /// <summary>
     /// The cluster-scoped sections an agent.json from the old single-file layout may still contain (seeded into a missing

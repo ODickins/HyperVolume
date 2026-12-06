@@ -241,12 +241,37 @@ public static class AgentHost
         services.AddSingleton<VolumeRequestHandler>();
         services.AddSingleton<CheckpointInspector>();
         services.AddSingleton<PoolRequestHandler>();
-        services.AddSingleton<SharedVolumeRequestHandler>();
+        AddSharedVolumeServices(services);
         services.AddSingleton<ProtocolErrorLog>();
         services.AddSingleton<RequestDispatcher>();
         services.AddSingleton(ConnectionLimits.Default);
         services.AddSingleton<ConnectionSession>();
         services.AddSingleton<ConnectionAdmission>();
         services.AddHostedService<HyperVSocketListener>();
+    }
+
+    /// <summary>
+    /// Plan 07 (shared OCFS2 volumes): new services only. VHD Set calls go through their own guard
+    /// (<see cref="GuardedSharedDiskHost"/>), the shared VM listing through a second <see cref="GuardedHyperVHost"/> over its
+    /// own <see cref="CimHyperVHost"/>, created lazily (an agent without <c>_shared</c> never creates it). The shared
+    /// reconciler is idle without <c>VhdRoot\_shared</c>.
+    /// </summary>
+    private static void AddSharedVolumeServices(IServiceCollection services)
+    {
+        services.AddSingleton<CimSharedDiskHost>();
+        services.AddSingleton<ISharedDiskHost>(sp => new GuardedSharedDiskHost(
+            sp.GetRequiredService<CimSharedDiskHost>(), sp.GetRequiredService<IVhdRootState>(), sp.GetRequiredService<AgentOptions>(),
+            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<GuardedSharedDiskHost>>()));
+        services.AddSingleton(sp => new SharedHyperVListing(() => new GuardedHyperVHost(
+            new CimHyperVHost(sp.GetRequiredService<ILogger<CimHyperVHost>>(), sp.GetRequiredService<ScsiControllerResolver>(), sp.GetRequiredService<AgentOptions>()),
+            sp.GetRequiredService<AgentOptions>(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<GuardedHyperVHost>>())));
+        services.AddSingleton<IClusterVmSettingsLookup>(sp => new WindowsClusterVmSettingsLookup(sp.GetRequiredService<AgentOptions>().HyperVTimeout));
+        services.AddSingleton<IClusterVmLookup>(sp => new WindowsClusterVmLookup(sp.GetRequiredService<AgentOptions>().HyperVTimeout));
+        services.AddSingleton<HolderLeaseStore>();
+        services.AddSingleton<SharedVolumeLocks>();
+        services.AddSingleton<SharedVolumeInventory>();
+        services.AddSingleton<SharedVolumeService>();
+        services.AddSingleton(sp => new SharedVolumeRequestHandler(sp.GetRequiredService<SharedVolumeService>()));
+        services.AddHostedService<SharedVolumeReconciler>();
     }
 }

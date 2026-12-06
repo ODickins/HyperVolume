@@ -45,6 +45,13 @@ public sealed class CheckpointInspector(IHyperVHost hyperV)
             return new ManagedDisk(direct, disk, null);
         }
 
+        // Plan 07: a shared volume's disk.vhds or its VHD Set member under VhdRoot\_shared\ is never an exclusive
+        // volume or a checkpoint chain: unmanaged here, with no Hyper-V call. Every other path is handled as before.
+        if (IsUnder(VolumeFiles.SharedFolderPath(root), disk.Path))
+        {
+            return new UnmanagedDisk(disk);
+        }
+
         if (!CheckpointFiles.IsCheckpointDiskPath(disk.Path) && !IsUnder(root, disk.Path))
         {
             return new UnmanagedDisk(disk);

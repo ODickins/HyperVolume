@@ -145,7 +145,13 @@ public static class VolumeFiles
     /// </summary>
     public const string SupportFolder = "_support";
 
-    public static readonly IReadOnlyList<string> ReservedFolders = [ConfigFolder, HostsFolder, KeysFolder, SupportFolder];
+    /// <summary>
+    /// Shared (OCFS2, VHD Set) volumes, plan 07 (<c>_shared\&lt;pool folder&gt;\&lt;name&gt;\</c>; see
+    /// <c>Shared.SharedVolumeFiles</c>). Never a pool, never scanned for exclusive volumes or leases.
+    /// </summary>
+    public const string SharedFolder = "_shared";
+
+    public static readonly IReadOnlyList<string> ReservedFolders = [ConfigFolder, HostsFolder, KeysFolder, SupportFolder, SharedFolder];
 
     /// <summary>
     /// The pool's key file before keys moved to <c>_keys</c> (Hyper-V re-permissions a pool folder when it attaches a
@@ -178,6 +184,8 @@ public static class VolumeFiles
     public static string KeysFolderPath(string root) => Path.Combine(root, KeysFolder);
 
     public static string SupportFolderPath(string root) => Path.Combine(root, SupportFolder);
+
+    public static string SharedFolderPath(string root) => Path.Combine(root, SharedFolder);
 
     /// <summary>Canonical pool folder name for a folder found under the root, or null if it isn't a pool folder.</summary>
     public static string? PoolFolderOrNull(string folderName)

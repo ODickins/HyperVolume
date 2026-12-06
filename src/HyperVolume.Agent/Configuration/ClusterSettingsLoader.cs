@@ -41,6 +41,7 @@ public static class ClusterSettingsLoader
         [ReconcilerOptions.SectionName] = typeof(ReconcilerOptions),
         [CapacityOptions.SectionName] = typeof(CapacityOptions),
         [LogLevelsOptions.SectionName] = typeof(LogLevelsOptions),
+        [SharedVolumesOptions.SectionName] = typeof(SharedVolumesOptions),
     };
 
     public static string HashOf(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
@@ -139,7 +140,10 @@ public static class ClusterSettingsLoader
             configuration.GetSection(ReconcilerOptions.SectionName).Get<ReconcilerOptions>() ?? new ReconcilerOptions(),
             configuration.GetSection(PoolsOptions.SectionName).Get<PoolsOptions>() ?? new PoolsOptions(),
             configuration.GetSection(CapacityOptions.SectionName).Get<CapacityOptions>() ?? new CapacityOptions(),
-            configuration.GetSection(LogLevelsOptions.SectionName).Get<LogLevelsOptions>() ?? new LogLevelsOptions());
+            configuration.GetSection(LogLevelsOptions.SectionName).Get<LogLevelsOptions>() ?? new LogLevelsOptions())
+        {
+            SharedVolumes = configuration.GetSection(SharedVolumesOptions.SectionName).Get<SharedVolumesOptions>() ?? new SharedVolumesOptions(),
+        };
         FixEmptyPatterns(configuration, settings.Reconciler);
         return settings;
     }

@@ -41,6 +41,9 @@ public static class ClusterOptions
         // The binder drops an empty object, so an empty Sources/Hosts and an absent one mean the same: no fix-up needed.
         services.Configure<LogLevelsOptions>(configuration.GetSection(LogLevelsOptions.SectionName));
 
+        // Plan 07: the shared-volume opt-in (absent = disabled).
+        services.Configure<SharedVolumesOptions>(configuration.GetSection(SharedVolumesOptions.SectionName));
+
         // Defence in depth: the manager validates before applying, so this never fails in practice.
         services.AddSingleton<IValidateOptions<PoolsOptions>, PoolsOptionsValidator>();
         return services;
