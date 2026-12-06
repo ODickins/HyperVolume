@@ -53,6 +53,9 @@ public sealed class SharedVolumeService(
     /// <summary>OCFS2 node slots a volume may be formatted for (the heartbeat volume uses 1).</summary>
     public const int MaxSlots = 255;
 
+    /// <summary>Attempts at removing an empty volume folder a refused request made (as the deleter's).</summary>
+    private const int FolderDeleteAttempts = 4;
+
     public const string UnavailableMessage =
         "Shared volumes aren't available on this storage: the cluster settings' SharedVolumes.Enabled is false, or the storage doesn't support shared VHD Sets (persistent reservations). An administrator enables it with 'HyperVolume.Agent.exe shared enable' on a Hyper-V host.";
 
@@ -73,6 +76,9 @@ public sealed class SharedVolumeService(
 
     /// <summary>The three-way file and folder stat (found / confirmed not found / can't tell); tests inject failures.</summary>
     internal Func<string, VolumeFileStat> StatFile { get; init; } = VolumeFiles.Stat;
+
+    /// <summary>The pending-attach record this service consults (the DI singleton; tests check the wiring).</summary>
+    internal PendingSharedAttaches? PendingAttaches => pendingAttaches;
 
     private bool Enabled => sharedOptions.CurrentValue.Enabled;
 
@@ -156,7 +162,7 @@ public sealed class SharedVolumeService(
         var response = await CreateInFolderAsync(target, size, request.Slots, limitsChecked, cancellationToken).ConfigureAwait(false);
         if (createdFolder && response.Value is not SharedVolumeResponse)
         {
-            RemoveFolderIfEmpty(target.Folder);
+            await RemoveFolderIfEmptyAsync(target.Folder).ConfigureAwait(false);
         }
 
         return response;
@@ -265,8 +271,10 @@ public sealed class SharedVolumeService(
                 return Error(ErrorCode.InternalError, "Unexpected VHD Set result.");
         }
 
+        // Every later write of this record keeps the members earlier attempts recorded too (union), so no file the
+        // record ever named is forgotten before the roll-back or the deleter has dealt with it.
         var previousMembers = record.Members;
-        record = record with { Members = [member] };
+        record = record with { Members = [.. new[] { member }.Union(previousMembers, StringComparer.OrdinalIgnoreCase)] };
 
         // Persistent reservations: the folder first. Hyper-V may refuse a folder argument (as a failed call or as a
         // failed job: verify on a host), so any folder result but "supported" is followed by the new .vhds, and only the
@@ -290,8 +298,8 @@ public sealed class SharedVolumeService(
                 // (attach refuses until ready): whether this request or an earlier attempt made the set, its files go:
                 // only disk.vhds, the members the record lists and the one Hyper-V reported inside the folder, and the record.
                 logger.LogInformation("Rolling back shared volume {Volume} ('creating', {Made}): {Files}", target.Key, createdNow ? "made by this request" : "left by an earlier attempt",
-                    string.Join(", ", record.Members.Union(previousMembers).Prepend(SharedVolumeFiles.DiskFileName)));
-                var rollBack = record with { Members = [.. record.Members.Union(previousMembers, StringComparer.OrdinalIgnoreCase)] };
+                    string.Join(", ", record.Members.Prepend(SharedVolumeFiles.DiskFileName)));
+                var rollBack = record;
                 if (!RollBack(target, rollBack))
                 {
                     // Keep the members known to the record, so the retry can finish the roll-back.
@@ -339,20 +347,47 @@ public sealed class SharedVolumeService(
         return Error(ErrorCode.NotReady, $"Whether shared volume {target.Key}'s files exist can't be told right now (file system error); retry.");
     }
 
-    /// <summary>Removes a volume folder this request created when it is empty again (best effort).</summary>
-    private void RemoveFolderIfEmpty(string folder)
+    /// <summary>
+    /// Removes a volume folder this request created when it is empty again (best effort). Retried briefly, as the deleter's
+    /// final folder delete: the lock file's delete can still be pending on a CSV node for a moment (it still shows in a
+    /// listing, or makes the delete fail), so only an empty folder or one holding just <c>volume.lock</c> is waited for.
+    /// </summary>
+    private async Task RemoveFolderIfEmptyAsync(string folder)
     {
-        try
+        for (var attempt = 1; attempt <= FolderDeleteAttempts; attempt++)
         {
-            if (!Directory.EnumerateFileSystemEntries(folder).Any())
+            try
             {
-                Directory.Delete(folder, recursive: false);
-                logger.LogDebug("Removed the empty shared volume folder {Folder} this request had created", folder);
+                var entries = Directory.EnumerateFileSystemEntries(folder).Select(Path.GetFileName).ToList();
+                if (entries.Count == 0)
+                {
+                    Directory.Delete(folder, recursive: false);
+                    logger.LogDebug("Removed the empty shared volume folder {Folder} this request had created", folder);
+                    return;
+                }
+
+                if (entries is not [var only] || !string.Equals(only, SharedVolumeFiles.LockFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            logger.LogDebug("Could not remove the empty shared volume folder {Folder}: {Error}", folder, ex.Message);
+            catch (DirectoryNotFoundException)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == FolderDeleteAttempts)
+                {
+                    logger.LogDebug("Could not remove the empty shared volume folder {Folder}: {Error}", folder, ex.Message);
+                    return;
+                }
+            }
+
+            if (attempt < FolderDeleteAttempts)
+            {
+                await SharedFileStore.AsyncDelay(TimeSpan.FromMilliseconds(50 * attempt), CancellationToken.None).ConfigureAwait(false);
+            }
         }
     }
 
@@ -574,7 +609,8 @@ public sealed class SharedVolumeService(
             logger.LogDebug("The size of shared volume {Volume} can't be read from Hyper-V; using the recorded {SizeBytes} bytes", target.Key, record.SizeBytes);
         }
 
-        var decision = SharedFormatClaims.DecideAtAttach(record, me.Id, timeProvider.GetUtcNow());
+        var claimNow = timeProvider.GetUtcNow();
+        var decision = SharedFormatClaims.DecideAtAttach(record, me.Id, claimNow);
         if (decision.Changed)
         {
             if ((await SharedFileStore.WriteRecordAsync(target.RecordPath, decision.Record, cancellationToken).ConfigureAwait(false)) is { } claimError)
@@ -600,7 +636,7 @@ public sealed class SharedVolumeService(
             Slots = record.Slots,
             Formatted = record.Formatted,
             FsUuid = record.FsUuid,
-            Claim = SharedFormatClaims.WireClaim(record, me.Id),
+            Claim = SharedFormatClaims.WireClaim(record, me.Id, claimNow),
         };
     }
 
@@ -1206,7 +1242,7 @@ public sealed class SharedVolumeService(
         var response = await PutInFolderAsync(target, request, cancellationToken).ConfigureAwait(false);
         if (createdFolder && response.Value is not SharedClusterRecordResponse)
         {
-            RemoveFolderIfEmpty(target.Folder);
+            await RemoveFolderIfEmptyAsync(target.Folder).ConfigureAwait(false);
         }
 
         return response;

@@ -25,7 +25,7 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
     private readonly HyperVCallGuard _guard;
     private readonly PendingSharedAttaches? _pending;
 
-    /// <param name="pending">Where timed-out attaches are recorded (and this guard's stuck calls exposed); null in tests that don't need it.</param>
+    /// <param name="pending">Where attaches that may still complete (timed out, or cancelled by the caller after Hyper-V was asked) are recorded; null in tests that don't need it.</param>
     public GuardedSharedDiskHost(ISharedDiskHost inner, IVhdRootState root, TimeSpan timeout, TimeProvider timeProvider, ILogger<GuardedSharedDiskHost> logger, PendingSharedAttaches? pending = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
@@ -33,10 +33,6 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
         _root = root;
         _guard = new HyperVCallGuard(timeout, timeProvider, logger);
         _pending = pending;
-        if (pending is not null)
-        {
-            pending.StuckCalls = () => _guard.StuckCalls;
-        }
     }
 
     /// <summary>The service's guard: <c>Agent:HyperVTimeoutSeconds</c> over the CIM host.</summary>
@@ -46,6 +42,9 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
     }
 
     public TimeSpan Timeout => _guard.Timeout;
+
+    /// <summary>Where this guard records attaches that may still complete (the DI singleton; tests check the wiring).</summary>
+    internal PendingSharedAttaches? PendingAttaches => _pending;
 
     /// <summary>Abandoned VHD Set calls that haven't ended yet.</summary>
     public int StuckCalls => _guard.StuckCalls;
@@ -75,16 +74,26 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
         }
 
         Task<DiskAttachResult>? call = null;
-        var result = await _guard.RunAsync($"attaching shared disk {path} to VM {vmId}", JobBudget, token => call = _inner.AttachSharedDiskAsync(vmId, path, token),
-            e => e, r => r.Value as HyperVError, cancellationToken).ConfigureAwait(false);
+        DiskAttachResult result;
+        try
+        {
+            result = await _guard.RunAsync($"attaching shared disk {path} to VM {vmId}", JobBudget, token => call = _inner.AttachSharedDiskAsync(vmId, path, token),
+                e => e, r => r.Value as HyperVError, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (call is not null)
+        {
+            // The caller gave up, but Hyper-V was asked: the attach may still complete.
+            _pending?.Add(parsed.Key, vmId, call);
+            throw;
+        }
 
-        // A timed-out attach may still complete in Hyper-V: until it can't any more, the VM's holder lease is never
-        // released (the abandoned call's end clears it; a job that outran its wait clears after a bound).
-        if (_pending is not null)
+        // A timed-out attach Hyper-V was asked to do may still complete: until it provably can't, the VM's holder lease is
+        // never released. A breaker refusal (the call never started) records nothing.
+        if (_pending is not null && call is not null)
         {
             if (result.Value is HyperVError { TimedOut: true })
             {
-                _pending.Add(parsed.Key, vmId, call is { IsCompleted: false } ? call : null);
+                _pending.Add(parsed.Key, vmId, call);
             }
             else if (result.Value is AttachedVirtualDisk)
             {

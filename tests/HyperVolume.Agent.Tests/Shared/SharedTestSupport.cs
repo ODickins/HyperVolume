@@ -30,6 +30,12 @@ public sealed class FakeSharedDiskHost(FakeHyperVHost hyperV) : ISharedDiskHost
     /// <summary>When set, attaches hang until it completes (an abandoned call), then attach.</summary>
     public TaskCompletionSource? AttachHang { get; set; }
 
+    /// <summary>With <see cref="AttachHang"/>: the hung call ends cancelled when its token fires.</summary>
+    public bool AttachHangObservesToken { get; set; }
+
+    /// <summary>When set, <see cref="GetVhdSetInfoAsync"/> hangs until it completes.</summary>
+    public TaskCompletionSource? InfoHang { get; set; }
+
     public string? InfoError { get; set; }
 
     public string? MembersError { get; set; }
@@ -78,8 +84,9 @@ public sealed class FakeSharedDiskHost(FakeHyperVHost hyperV) : ISharedDiskHost
         Calls.Add($"attach {vmId}");
         if (AttachHang is { } hang)
         {
-            // Stuck in Hyper-V (ignores its token, as a hung native call does); attaches when released.
-            await hang.Task.ConfigureAwait(false);
+            // Stuck in Hyper-V (ignores its token, as a hung native call does, unless AttachHangObservesToken: the call then
+            // ends cancelled while the job goes on); attaches when released.
+            await (AttachHangObservesToken ? hang.Task.WaitAsync(cancellationToken) : hang.Task).ConfigureAwait(false);
             return await hyperV.AttachDiskAsync(vmId, path, CancellationToken.None);
         }
 
@@ -128,6 +135,11 @@ public sealed class FakeSharedDiskHost(FakeHyperVHost hyperV) : ISharedDiskHost
     public Task<VirtualDiskInfoResult> GetVhdSetInfoAsync(string path, CancellationToken cancellationToken)
     {
         Calls.Add("info");
+        if (InfoHang is { } hang)
+        {
+            return hang.Task.ContinueWith<VirtualDiskInfoResult>(_ => new HyperVError("released (test)"), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
         if (InfoError is { } error)
         {
             return Task.FromResult<VirtualDiskInfoResult>(new HyperVError(error));

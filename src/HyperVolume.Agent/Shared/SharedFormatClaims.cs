@@ -64,8 +64,13 @@ public static class SharedFormatClaims
         }, Changed: true);
     }
 
-    /// <summary>The claim as the wire shows it to <paramref name="caller"/> (absent once formatted); UUIDs only to the claimant.</summary>
-    public static SharedFormatClaim? WireClaim(SharedVolumeRecord record, Guid caller)
+    /// <summary>
+    /// The claim as the wire shows it to <paramref name="caller"/> (absent once formatted); UUIDs only to the claimant. The
+    /// caller's own claim counts as ours only while unexpired: inside the clock-skew margin after its expiry it is reported
+    /// as not ours (it can no longer renew or finish, and nobody may take it over yet), so the CSI never loops between an
+    /// attach that says "ours" and a renew that is refused.
+    /// </summary>
+    public static SharedFormatClaim? WireClaim(SharedVolumeRecord record, Guid caller, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(record);
         if (record.Formatted || record.Claim is not { Abandoned: false } claim)
@@ -73,7 +78,7 @@ public static class SharedFormatClaims
             return null;
         }
 
-        var ours = claim.VmId == caller;
+        var ours = claim.VmId == caller && !claim.IsExpired(now);
         return new SharedFormatClaim(claim.Generation, claim.ExpiresUtc, ours, ours ? claim.Uuid : null, ours ? claim.PreviousUuid : null);
     }
 
@@ -116,7 +121,7 @@ public static class SharedFormatClaims
                 }
 
                 var renewed = record with { Claim = claim with { Uuid = claim.Uuid ?? uuid, RenewedUtc = now, ExpiresUtc = now + ClaimLifetime } };
-                return new FormatAccepted(renewed, Changed: true, new SharedVolumeFormatResponse { Formatted = false, Claim = WireClaim(renewed, caller) });
+                return new FormatAccepted(renewed, Changed: true, new SharedVolumeFormatResponse { Formatted = false, Claim = WireClaim(renewed, caller, now) });
 
             case SharedFormatAction.Done:
                 if (uuid is null)
