@@ -146,8 +146,11 @@ bash capture-sysfs.sh            # writes ./hypervolume-sysfs-capture.tar.gz
   runtime's). linux/amd64 only (both stages run as linux/amd64).
   Packages: `ocfs2-tools` `util-linux` `mount` `libssl3t64` `zlib1g` `libstdc++6` `libgcc-s1`. Build-time checks:
   ocfs2-tools ≥ 1.8.7, `mkfs.ocfs2 -U`, the pinned mkfs arguments accepted, every tool resolves, no missing library.
-  ocfs2-tools is pinned to the Debian package version `OCFS2_TOOLS_VERSION=1.8.8-3` (the Dockerfile installs exactly it
-  and its build check refuses anything else: a Debian update fails the build until it is bumped deliberately).
+  The runtime packages are installed from snapshot.debian.org at `DEBIAN_SNAPSHOT=20261123T000000Z`, the timestamp the
+  base image itself was built from (its `debian.sources` names it), so a rebuild gets the same packages; ocfs2-tools
+  is pinned to `OCFS2_TOOLS_VERSION=1.8.8-3` in that snapshot (the build check refuses anything else). Bump
+  `BASE_IMAGE`, `DEBIAN_SNAPSHOT` (read it from the new image's `/etc/apt/sources.list.d/debian.sources`) and, if it
+  changed there, `OCFS2_TOOLS_VERSION` together.
   `tools/run-root-tests-ocfs2.sh` runs on the same `BASE_IMAGE` (read from the Dockerfile) with the SDK from the same
   pinned dotnet-install and installs `ocfs2-tools=<OCFS2_TOOLS_VERSION>`, so its tool tests cover the image's version;
   `HYPERVOLUME_OCFS2_SDK_IMAGE` overrides it (e.g. `mcr.microsoft.com/dotnet/sdk:11.0`, Ubuntu 26.04, ocfs2-tools 1.8.9).

@@ -10,8 +10,8 @@ Usage: tools/run-root-tests-ocfs2.sh [--kernel] [extra dotnet test arguments]
 Needs: Linux, Docker (your user in the docker group), the loop kernel module.
 Runs `dotnet test tests/HyperVolume.Csi.Ocfs2.Tests --filter Category=RequiresRoot` in a --privileged container of the
 driver image's own base (the BASE_IMAGE that src/HyperVolume.Csi.Ocfs2/Dockerfile pins: Debian trixie-slim by digest),
-after installing from it the exact ocfs2-tools version the Dockerfile pins (OCFS2_TOOLS_VERSION, read from the
-Dockerfile) and util-linux, and the SDK global.json pins with the Dockerfile's dotnet-install (same commit and SHA-256;
+after installing, from the same snapshot.debian.org timestamp the image uses (DEBIAN_SNAPSHOT), the exact ocfs2-tools
+version the Dockerfile pins (OCFS2_TOOLS_VERSION; both read from the Dockerfile) and util-linux, and the SDK global.json pins with the Dockerfile's dotnet-install (same commit and SHA-256;
 there is no Debian .NET 11 SDK image). So the tests cover the ocfs2-tools the image ships, printed at the start of
 every run.
 
@@ -46,8 +46,9 @@ base_image="$(arg_of BASE_IMAGE)"
 install_commit="$(arg_of DOTNET_INSTALL_COMMIT)"
 install_sha256="$(arg_of DOTNET_INSTALL_SHA256)"
 tools_version="$(arg_of OCFS2_TOOLS_VERSION)"
-[[ -n "$base_image" && -n "$install_commit" && -n "$install_sha256" && -n "$tools_version" ]] \
-    || { echo "can't read BASE_IMAGE/DOTNET_INSTALL_*/OCFS2_TOOLS_VERSION from $dockerfile" >&2; exit 1; }
+snapshot="$(arg_of DEBIAN_SNAPSHOT)"
+[[ -n "$base_image" && -n "$install_commit" && -n "$install_sha256" && -n "$tools_version" && -n "$snapshot" ]] \
+    || { echo "can't read BASE_IMAGE/DOTNET_INSTALL_*/OCFS2_TOOLS_VERSION/DEBIAN_SNAPSHOT from $dockerfile" >&2; exit 1; }
 image="${HYPERVOLUME_OCFS2_SDK_IMAGE:-$base_image}"
 same_as_image=0
 [[ "$image" == "$base_image" ]] && same_as_image=1
@@ -66,12 +67,21 @@ docker run --rm --privileged \
     -v "$results":/results \
     "${extra[@]}" \
     -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e HYPERVOLUME_OCFS2_ROOT_TESTS=1 \
-    -e INSTALL_COMMIT="$install_commit" -e INSTALL_SHA256="$install_sha256" -e SAME_AS_IMAGE="$same_as_image" -e TOOLS_VERSION="$tools_version" \
+    -e INSTALL_COMMIT="$install_commit" -e INSTALL_SHA256="$install_sha256" -e SAME_AS_IMAGE="$same_as_image" -e TOOLS_VERSION="$tools_version" -e SNAPSHOT="$snapshot" \
     --platform linux/amd64 "$image" bash -c '
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 tools=ocfs2-tools
-[[ "$SAME_AS_IMAGE" == 1 ]] && tools="ocfs2-tools=$TOOLS_VERSION"   # exactly the image'"'"'s package
+if [[ "$SAME_AS_IMAGE" == 1 ]]; then
+    # Exactly the image'"'"'s package, from the same snapshot.debian.org timestamp as the Dockerfile.
+    tools="ocfs2-tools=$TOOLS_VERSION"
+    printf "%s\n" \
+        "Types: deb" "URIs: http://snapshot.debian.org/archive/debian/$SNAPSHOT" "Suites: trixie trixie-updates" \
+        "Components: main" "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" "Check-Valid-Until: no" "" \
+        "Types: deb" "URIs: http://snapshot.debian.org/archive/debian-security/$SNAPSHOT" "Suites: trixie-security" \
+        "Components: main" "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" "Check-Valid-Until: no" \
+        > /etc/apt/sources.list.d/debian.sources
+fi
 apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends "$tools" util-linux mount kmod >/dev/null
 if ! command -v dotnet >/dev/null; then
     # The SDK as the Dockerfile installs it: dotnet-install at the pinned commit, checked against its SHA-256.

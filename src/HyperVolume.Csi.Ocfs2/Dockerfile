@@ -19,8 +19,12 @@
 # ocfs2-tools can turn on mkfs features (O2cb/Ocfs2Commands.cs FsFeatures pins them explicitly).
 ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
-# The exact ocfs2-tools Debian package version (pinned 2026-12-06; tools/run-root-tests-ocfs2.sh installs the same one).
-# A Debian update that replaces it fails the build until this is bumped deliberately (docs/reference/requirements.md).
+# The runtime packages come from snapshot.debian.org at this timestamp: the one the base image itself was built from
+# (its /etc/apt/sources.list.d/debian.sources names it), so a rebuild installs the same packages. Bump it together with
+# BASE_IMAGE (docs/reference/requirements.md). Plain http: apt checks the archive signatures.
+ARG DEBIAN_SNAPSHOT=20261123T000000Z
+
+# The exact ocfs2-tools Debian package version in that snapshot (tools/run-root-tests-ocfs2.sh installs the same one).
 ARG OCFS2_TOOLS_VERSION=1.8.8-3
 
 # dotnet/install-scripts at a fixed commit, and the SHA-256 of its src/dotnet-install.sh (checked before it runs).
@@ -70,6 +74,7 @@ FROM --platform=linux/amd64 ${BASE_IMAGE}
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
 ARG OCFS2_TOOLS_VERSION
+ARG DEBIAN_SNAPSHOT
 LABEL org.opencontainers.image.title="hypervolume-ocfs2" \
       org.opencontainers.image.description="HyperVolume OCFS2 driver for Hyper-V (ocfs2.hypervolume.io: node, resizer and leave modes)" \
       org.opencontainers.image.source="https://github.com/ODickins/HyperVolume" \
@@ -83,7 +88,13 @@ LABEL org.opencontainers.image.title="hypervolume-ocfs2" \
 # findmnt, nsenter, mount, umount. libssl3t64: TLS for the in-cluster Kubernetes API client (loaded at run time). zlib,
 # libstdc++/libgcc: what the AOT binary links (ldd below). No ca-certificates (the API server is trusted only through the
 # service account CA), no icu (InvariantGlobalization), no .NET runtime.
-RUN apt-get update \
+RUN printf '%s\n' \
+        "Types: deb" "URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}" "Suites: trixie trixie-updates" \
+        "Components: main" "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" "Check-Valid-Until: no" "" \
+        "Types: deb" "URIs: http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}" "Suites: trixie-security" \
+        "Components: main" "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" "Check-Valid-Until: no" \
+        > /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends "ocfs2-tools=${OCFS2_TOOLS_VERSION}" util-linux mount libssl3t64 zlib1g libstdc++6 libgcc-s1 \
     && rm -rf /var/lib/apt/lists/*
 
