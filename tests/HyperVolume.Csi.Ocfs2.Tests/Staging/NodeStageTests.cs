@@ -121,6 +121,34 @@ public sealed class NodeStageTests : IDisposable
     }
 
     [Fact]
+    public async Task PreviousClaimUuid_AfterAPlainAbandon_IsNotOurs_AndIsNeverWiped()
+    {
+        var volume = Volume();
+        var previous = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        volume.Claim = new FakeSharedClaim(1, TestIds.Vm2, _agentClock.GetUtcNow().AddMinutes(10), Uuid: previous, Abandoned: true);
+        _node.Inspector.SignatureOcfs2(previous);
+
+        var status = await _node.StageAsync("pvc-1");
+
+        Assert.Equal(StatusCode.FailedPrecondition, status.Code); // the agent sent no previousUuid: not ours
+        Assert.DoesNotContain(_node.Operations.Calls, c => c.StartsWith("wipefs", StringComparison.Ordinal) || c.StartsWith("mkfs", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RecordedUuid_OfOurCurrentClaim_IsReused_AndItsSignatureWiped()
+    {
+        var volume = Volume();
+        var recorded = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+        volume.Claim = new FakeSharedClaim(3, TestIds.Vm1, _agentClock.GetUtcNow().AddMinutes(10), Uuid: recorded);
+        _node.Inspector.SignatureOcfs2(recorded);
+
+        Assert.True((await _node.StageAsync("pvc-1")).IsOk);
+        Assert.Contains(_node.Operations.Calls, c => c.StartsWith("wipefs", StringComparison.Ordinal));
+        Assert.All(_node.Agent.Formats, f => Assert.Equal(recorded, f.Uuid));
+        Assert.Equal(recorded, volume.FsUuid);
+    }
+
+    [Fact]
     public async Task ForeignOcfs2Signature_AbandonsTheClaim_DetachesAndRefuses()
     {
         var volume = Volume();

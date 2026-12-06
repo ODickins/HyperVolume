@@ -584,10 +584,9 @@ public static class LeaveRules
 }
 
 /// <summary>
-/// The filesystem UUID a claim formats with (plan 07 D7, recovery). Derived from the volume and the claim generation,
-/// so the current claimant (after a restart) and the next claimant (the previous generation's UUID) can recognise an
-/// interrupted mkfs of the claim before without a UUID on the wire (the attach reply carries no claim UUID). Also
-/// recorded with <c>renew {uuid}</c>, as the plan requires.
+/// The filesystem UUID a new claim formats with (plan 07 D7), recorded with <c>renew {uuid}</c> before mkfs. Recovery
+/// compares against what the agent returns on the claim (<c>uuid</c>, <c>previousUuid</c>); deriving it from volume and
+/// generation only makes a retry by the same claimant pick the same UUID even before its renew was recorded.
 /// </summary>
 public static class ClaimUuids
 {

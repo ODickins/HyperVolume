@@ -9,7 +9,10 @@ namespace HyperVolume.Csi.Ocfs2.Rules;
 public sealed record MountFormatted(string? FsUuid);
 
 /// <summary>Not formatted and the claim is ours: the blank checks, then format under it.</summary>
-public sealed record FormatUnderClaim(long Generation);
+public sealed record FormatUnderClaim(SharedFormatClaim Claim)
+{
+    public long Generation => Claim.Generation;
+}
 
 /// <summary>Not formatted and another VM's claim (or none returned): <c>Aborted</c>, kubelet retries.</summary>
 public sealed record ClaimNotOurs(string Reason);
@@ -96,7 +99,7 @@ public static class Ocfs2StageRules
 
         return attached.Claim switch
         {
-            { Ours: true } claim => new FormatUnderClaim(claim.Generation),
+            { Ours: true } claim => new FormatUnderClaim(claim),
             { } claim => new ClaimNotOurs($"another node holds the first-format claim (generation {claim.Generation}, until {claim.ExpiresUtc:u}); retrying"),
             null => new ClaimNotOurs("the volume isn't formatted and the agent returned no claim; retrying"),
         };
@@ -104,8 +107,8 @@ public static class Ocfs2StageRules
 
     /// <param name="decision">FormatRules over the O_EXCL inspection, with fs type ocfs2.</param>
     /// <param name="foundUuid">blkid's UUID when it found an OCFS2 signature.</param>
-    /// <param name="currentClaimUuid">This claim's UUID (<see cref="ClaimUuids"/>).</param>
-    /// <param name="previousClaimUuid">The previous generation's UUID (null for generation 1).</param>
+    /// <param name="currentClaimUuid">This claim's UUID (the recorded one, else the one it will record).</param>
+    /// <param name="previousClaimUuid">The agent's <c>previousUuid</c> (only when the previous claim expired or was abandoned after a failed mkfs).</param>
     public static SignatureDecision Signature(FormatDecision decision, string? foundUuid, string currentClaimUuid, string? previousClaimUuid) => decision.Value switch
     {
         FormatNew => new FormatBlank(),

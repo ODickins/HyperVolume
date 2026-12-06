@@ -658,7 +658,7 @@ public sealed class O2cbManager(
             }
 
             var size = locator.ReadSize(device).Value is DeviceSize s ? s.Bytes : attached.VirtualSizeBytes;
-            switch ((await claimedFormat.RunAsync(SharedVolumeRef.Heartbeat, storageId, claim.Generation, device.DevicePath, size, 1, record.ClusterName, ct).ConfigureAwait(false)).Value)
+            switch ((await claimedFormat.RunAsync(SharedVolumeRef.Heartbeat, storageId, claim, device.DevicePath, size, 1, record.ClusterName, ct).ConfigureAwait(false)).Value)
             {
                 case FormatSucceeded formatted:
                     uuid = formatted.Uuid;

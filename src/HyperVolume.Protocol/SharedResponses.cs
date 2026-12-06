@@ -35,7 +35,9 @@ public enum SharedRefusalReason
 
 /// <summary>The first-format claim on a shared volume: who may run mkfs, under which generation, until when.</summary>
 /// <param name="Ours">The claim belongs to the calling VM (only then may it format, renew, finish or abandon).</param>
-public sealed record SharedFormatClaim(long Generation, DateTimeOffset ExpiresUtc, bool Ours);
+/// <param name="Uuid">The UUID recorded for this claim (<c>renew {uuid}</c>); sent only when <paramref name="Ours"/>.</param>
+/// <param name="PreviousUuid">The immediately previous claim's UUID, set only when that claim expired or was abandoned after a failed mkfs; sent only when <paramref name="Ours"/>.</param>
+public sealed record SharedFormatClaim(long Generation, DateTimeOffset ExpiresUtc, bool Ours, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Uuid = null, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PreviousUuid = null);
 
 /// <summary>Where a shared volume is attached to the caller (as on <see cref="VolumeInfoResponse"/>).</summary>
 /// <param name="ControllerVmbusId">Null when attached but the controller's VMBus ID can't be read.</param>

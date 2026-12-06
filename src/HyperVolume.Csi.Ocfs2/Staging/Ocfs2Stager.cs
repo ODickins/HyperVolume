@@ -171,7 +171,7 @@ public sealed class Ocfs2Stager(
                 return await FailAsync(volume, stagingPath, StageExit.ClaimNotOurs, found, notOurs.Reason).ConfigureAwait(false);
             case FormatUnderClaim claim:
                 var clusterName = o2cb.Record?.ClusterName ?? throw new InvalidOperationException("o2cb is ready without a record");
-                switch ((await claimedFormat.RunAsync(reference, volume.StorageId, claim.Generation, found.DevicePath, deviceSize, attached.Slots, clusterName, ct).ConfigureAwait(false)).Value)
+                switch ((await claimedFormat.RunAsync(reference, volume.StorageId, claim.Claim, found.DevicePath, deviceSize, attached.Slots, clusterName, ct).ConfigureAwait(false)).Value)
                 {
                     case FormatStageFailed failed:
                         if (failed.Exit == StageExit.ForeignData)

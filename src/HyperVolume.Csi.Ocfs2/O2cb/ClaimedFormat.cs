@@ -27,10 +27,14 @@ public sealed class ClaimedFormat(
     private readonly TimeSpan _renewEvery = renewEvery ?? DefaultRenewEvery;
 
     public async Task<ClaimedFormatResult> RunAsync(
-        SharedVolumeRef volume, string storageId, long generation, string devicePath, long deviceSize, int slots, string clusterName, CancellationToken cancellationToken)
+        SharedVolumeRef volume, string storageId, SharedFormatClaim claim, string devicePath, long deviceSize, int slots, string clusterName, CancellationToken cancellationToken)
     {
-        var uuid = ClaimUuids.For(storageId, volume.Display, generation);
-        var previous = generation > 1 ? ClaimUuids.For(storageId, volume.Display, generation - 1) : null;
+        // The UUID this claim formats with: the one already recorded for it (the same claimant after a restart), else a
+        // new one. The previous claim's UUID counts only when the agent sends it (that claim expired or was abandoned
+        // after a failed mkfs).
+        var generation = claim.Generation;
+        var uuid = claim.Uuid ?? ClaimUuids.For(storageId, volume.Display, generation);
+        var previous = claim.PreviousUuid;
 
         SignatureDecision decision;
         switch ((await inspector.InspectAsync(devicePath, deviceSize, Ocfs2Driver.FsType, cancellationToken).ConfigureAwait(false)).Value)

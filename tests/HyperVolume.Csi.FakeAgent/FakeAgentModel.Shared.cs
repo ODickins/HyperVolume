@@ -250,7 +250,10 @@ public sealed partial class FakeAgentModel
         };
     }
 
-    private static SharedFormatClaim ClaimOf(FakeSharedClaim claim, FakeVm vm) => new(claim.Generation, claim.ExpiresUtc, claim.VmId == vm.VmId);
+    /// <summary>The wire claim: <c>uuid</c> and <c>previousUuid</c> only for the claimant, as the agent sends them.</summary>
+    private static SharedFormatClaim ClaimOf(FakeSharedClaim claim, FakeVm vm) => claim.VmId == vm.VmId
+        ? new(claim.Generation, claim.ExpiresUtc, true, claim.Uuid, claim.PreviousUuid)
+        : new(claim.Generation, claim.ExpiresUtc, false);
 
     private AgentResponse FormatShared(FakeVm vm, FakePool pool, string name, FormatSharedVolumeRequest format)
     {
@@ -268,9 +271,14 @@ public sealed partial class FakeAgentModel
         switch (format.Action)
         {
             case SharedFormatAction.Renew:
-                if (volume.Formatted || claim.Abandoned)
+                if (volume.Formatted || claim.Abandoned || claim.ExpiresUtc <= now)
                 {
                     return Error(ErrorCode.LeaseConflict, "The claim is no longer current.");
+                }
+
+                if (format.Uuid is not null && claim.Uuid is not null && format.Uuid != claim.Uuid)
+                {
+                    return Error(ErrorCode.InvalidArgument, "The claim already recorded another UUID.");
                 }
 
                 volume.Claim = claim with { ExpiresUtc = now + ClaimTtl, Uuid = format.Uuid ?? claim.Uuid };
@@ -280,7 +288,17 @@ public sealed partial class FakeAgentModel
                 {
                     return volume.FsUuid == format.Uuid
                         ? new SharedVolumeFormatResponse { Formatted = true, FsUuid = volume.FsUuid }
-                        : Error(ErrorCode.LeaseConflict, "Formatted with another UUID.");
+                        : Error(ErrorCode.InvalidArgument, "Formatted with another UUID.");
+                }
+
+                if (claim.Abandoned || claim.ExpiresUtc <= now)
+                {
+                    return Error(ErrorCode.LeaseConflict, "The claim is no longer current.");
+                }
+
+                if (claim.Uuid is not null && format.Uuid != claim.Uuid)
+                {
+                    return Error(ErrorCode.InvalidArgument, "done names another UUID than the claim recorded.");
                 }
 
                 volume.Formatted = true;
@@ -343,7 +361,8 @@ public sealed partial class FakeAgentModel
     {
         if (SharedVolumes.GetValueOrDefault((pool.Name, name)) is not { } volume)
         {
-            return new VolumeDeletedResponse { Pool = pool.Name, Name = name, Deleted = false };
+            // As the agent: a delete that finds the folder gone answers deleted:true.
+            return new VolumeDeletedResponse { Pool = pool.Name, Name = name, Deleted = true };
         }
 
         if (volume.Holders.Count > 0 || volume.AttachedTo.Count > 0)
