@@ -10,13 +10,14 @@ Usage: tools/run-root-tests-ocfs2.sh [--kernel] [extra dotnet test arguments]
 Needs: Linux, Docker (your user in the docker group), the loop kernel module.
 Runs `dotnet test tests/HyperVolume.Csi.Ocfs2.Tests --filter Category=RequiresRoot` in a --privileged container of the
 driver image's own base (the BASE_IMAGE that src/HyperVolume.Csi.Ocfs2/Dockerfile pins: Debian trixie-slim by digest),
-after installing ocfs2-tools and util-linux from it and the SDK global.json pins with the Dockerfile's dotnet-install
-(same commit and SHA-256; there is no Debian .NET 11 SDK image). So the tests cover the ocfs2-tools the image ships
-(1.8.8 in trixie), printed at the start of every run.
+after installing from it the exact ocfs2-tools version the Dockerfile pins (OCFS2_TOOLS_VERSION, read from the
+Dockerfile) and util-linux, and the SDK global.json pins with the Dockerfile's dotnet-install (same commit and SHA-256;
+there is no Debian .NET 11 SDK image). So the tests cover the ocfs2-tools the image ships, printed at the start of
+every run.
 
 HYPERVOLUME_OCFS2_SDK_IMAGE=<image>: another apt-based image instead (one with the SDK skips dotnet-install). The tests
-then cover that distribution's ocfs2-tools (e.g. mcr.microsoft.com/dotnet/sdk:11.0, Ubuntu 26.04: 1.8.9), not the
-image's: the run says so.
+then cover that distribution's ocfs2-tools (e.g. mcr.microsoft.com/dotnet/sdk:11.0, Ubuntu 26.04: 1.8.9); the run
+compares it with the image's pinned version and says whether they match.
 
 Default: the tool tests only (mkfs.ocfs2 -U and the pinned arguments, debugfs.ocfs2 stats/slotmap/hb, tunefs.ocfs2 -S
 offline). No kernel module is loaded and nothing touches configfs.
@@ -44,7 +45,9 @@ arg_of() { sed -n "s/^ARG $1=//p" "$dockerfile" | head -1; }
 base_image="$(arg_of BASE_IMAGE)"
 install_commit="$(arg_of DOTNET_INSTALL_COMMIT)"
 install_sha256="$(arg_of DOTNET_INSTALL_SHA256)"
-[[ -n "$base_image" && -n "$install_commit" && -n "$install_sha256" ]] || { echo "can't read BASE_IMAGE/DOTNET_INSTALL_* from $dockerfile" >&2; exit 1; }
+tools_version="$(arg_of OCFS2_TOOLS_VERSION)"
+[[ -n "$base_image" && -n "$install_commit" && -n "$install_sha256" && -n "$tools_version" ]] \
+    || { echo "can't read BASE_IMAGE/DOTNET_INSTALL_*/OCFS2_TOOLS_VERSION from $dockerfile" >&2; exit 1; }
 image="${HYPERVOLUME_OCFS2_SDK_IMAGE:-$base_image}"
 same_as_image=0
 [[ "$image" == "$base_image" ]] && same_as_image=1
@@ -63,11 +66,13 @@ docker run --rm --privileged \
     -v "$results":/results \
     "${extra[@]}" \
     -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e HYPERVOLUME_OCFS2_ROOT_TESTS=1 \
-    -e INSTALL_COMMIT="$install_commit" -e INSTALL_SHA256="$install_sha256" -e SAME_AS_IMAGE="$same_as_image" \
+    -e INSTALL_COMMIT="$install_commit" -e INSTALL_SHA256="$install_sha256" -e SAME_AS_IMAGE="$same_as_image" -e TOOLS_VERSION="$tools_version" \
     --platform linux/amd64 "$image" bash -c '
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends ocfs2-tools util-linux mount kmod >/dev/null
+tools=ocfs2-tools
+[[ "$SAME_AS_IMAGE" == 1 ]] && tools="ocfs2-tools=$TOOLS_VERSION"   # exactly the image'"'"'s package
+apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends "$tools" util-linux mount kmod >/dev/null
 if ! command -v dotnet >/dev/null; then
     # The SDK as the Dockerfile installs it: dotnet-install at the pinned commit, checked against its SHA-256.
     apt-get install -y -qq --no-install-recommends ca-certificates curl libssl3t64 libstdc++6 libgcc-s1 libicu76 >/dev/null
@@ -82,10 +87,11 @@ cleanup() {
 }
 trap cleanup EXIT
 echo "tools: $(dpkg-query -W -f "ocfs2-tools \${Version}" ocfs2-tools) | $(findmnt --version) | $(. /etc/os-release && echo "$PRETTY_NAME")"
-if [[ "$SAME_AS_IMAGE" == 1 ]]; then
-    echo "these tests cover the ocfs2-tools above: the driver image'"'"'s own (same base image, same packages)"
+installed="$(dpkg-query -W -f "\${Version}" ocfs2-tools)"
+if [[ "$installed" == "$TOOLS_VERSION" ]]; then
+    echo "these tests cover ocfs2-tools $installed: the driver image'"'"'s pinned version"
 else
-    echo "NOTE: HYPERVOLUME_OCFS2_SDK_IMAGE is set: these tests cover the ocfs2-tools above, not the driver image'"'"'s"
+    echo "NOTE: these tests cover ocfs2-tools $installed, NOT the driver image'"'"'s pinned $TOOLS_VERSION"
 fi
 usage_text="$(mkfs.ocfs2 --help 2>&1 || true)"
 grep -q -- "-U uuid" <<<"$usage_text" && echo "mkfs.ocfs2 accepts -U" || { echo "FAILED: mkfs.ocfs2 has no -U" >&2; exit 1; }
