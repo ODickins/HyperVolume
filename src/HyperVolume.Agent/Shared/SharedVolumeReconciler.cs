@@ -88,6 +88,7 @@ public sealed class SharedVolumeReconciler(
     private Task<VolumeFileStat>? _pendingStat;
     private Task<List<(SharedVolumeKey Key, Lease Lease)>>? _heldLeaseRead;
     private bool _pathsWarned;
+    private long _endSnapshot;
 
     /// <summary>How long a cycle waits for a volume a request holds before only renewing (tests shorten it).</summary>
     internal TimeSpan VolumeLockWait { get; init; } = TimeSpan.FromSeconds(3);
@@ -207,6 +208,7 @@ public sealed class SharedVolumeReconciler(
         }
 
         var stamp = locks.CurrentStamp;
+        _endSnapshot = pendingAttaches?.EndSnapshot ?? 0;
         using var tickerStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var ticker = HoldTickerAsync(tickerStop.Token);
         try
@@ -426,7 +428,7 @@ public sealed class SharedVolumeReconciler(
     private async Task HandleOffAsync(string root, VirtualMachine vm, AttachedVirtualDisk disk, SharedDiskPath parsed, CancellationToken cancellationToken)
     {
         var key = parsed.Key;
-        if (pendingAttaches?.MayRelease(key, vm.Id) == false)
+        if (pendingAttaches?.MayReleaseSince(key, vm.Id, _endSnapshot) == false)
         {
             // An earlier attach may still complete (Hyper-V adds disks to an Off VM too): wait for it to end first.
             logger.LogDebug("Not detaching shared volume {Volume} from VM {VmName} (off) yet: an attach may still complete in Hyper-V", key, vm.Name);
@@ -547,20 +549,30 @@ public sealed class SharedVolumeReconciler(
                     continue;
                 }
 
-                if (lease.IsPinned || !string.Equals(lease.HostName, _hostName, StringComparison.OrdinalIgnoreCase))
+                if (lease.IsPinned)
                 {
-                    // Another host's lease (that host refreshes it), or pinned: never released here.
                     continue;
                 }
 
-                if (pendingAttaches?.MayRelease(key, vmId) == false)
+                var now = timeProvider.GetUtcNow();
+                if (!string.Equals(lease.HostName, _hostName, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Another host's lease: that host refreshes it, except one left behind by a live migration. A VM listed
+                    // here without the disk whose lease another host last renewed more than PendingFor + TTL ago (that
+                    // host's own pending window and the lease's life both over) is released here, by compare.
+                    if (!byId.ContainsKey(vmId) || lease.RenewedUtc + PendingSharedAttaches.PendingFor + Ttl >= now)
+                    {
+                        continue;
+                    }
+                }
+
+                if (pendingAttaches?.MayReleaseSince(key, vmId, _endSnapshot) == false)
                 {
                     // A timed-out attach of this volume to this VM may still complete (or VHD Set calls are stuck).
                     logger.LogDebug("Keeping the holder lease of VM {VmId} on shared volume {Volume}: an attach may still complete in Hyper-V", vmId, key);
                     continue;
                 }
 
-                var now = timeProvider.GetUtcNow();
                 if (byId.TryGetValue(vmId, out var vm))
                 {
                     // As the exclusive reconciler: a VM not on the allow-list is never touched; nor one in transition.
@@ -598,7 +610,10 @@ public sealed class SharedVolumeReconciler(
                 if ((await holders.ReleaseIfUnchangedAsync(key, lease, cancellationToken).ConfigureAwait(false)).Value is LeaseReleased)
                 {
                     logger.LogInformation("Released the holder lease of VM {VmName} ({VmId}) on shared volume {Volume}: {Reason}",
-                        lease.OwnerVmName, vmId, key, byId.ContainsKey(vmId) ? "the VM no longer has the disk" : "the VM no longer exists in the cluster");
+                        lease.OwnerVmName, vmId, key,
+                        !byId.ContainsKey(vmId) ? "the VM no longer exists in the cluster"
+                        : string.Equals(lease.HostName, _hostName, StringComparison.OrdinalIgnoreCase) ? "the VM no longer has the disk"
+                        : $"the VM is on this host without the disk, and host {lease.HostName} last renewed the lease at {lease.RenewedUtc:o} (left behind by a live migration)");
                 }
             }
         }

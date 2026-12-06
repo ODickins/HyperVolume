@@ -232,7 +232,7 @@ public sealed class SharedReviewRound4Tests : IDisposable
     // ---- round 5 B: a detach while releases are blocked removes the disk and keeps the lease ----
 
     [Fact]
-    public async Task AfterARestart_ADetachBeforeAnyCycle_RemovesTheDisk_KeepsTheLease_AndAnswersSuccess()
+    public async Task AfterARestart_ADetachBeforeAnyCycle_RemovesTheDisk_KeepsTheLease_AndAnswersNotReady()
     {
         await _f.InventoryAsync();
         await _f.Create("pvc-a");
@@ -244,7 +244,7 @@ public sealed class SharedReviewRound4Tests : IDisposable
         using var reconciler = _f.NewReconciler(pending: pending);
 
         var reply = WireDisclosure.Check(await service.DetachAsync(new DetachSharedVolumeRequest { Name = "pvc-a" }, _f.As(), CancellationToken.None), _f.Root);
-        Assert.True(Assert.IsType<VolumeDetachedResponse>(reply.Value).WasAttached);
+        Assert.Equal(ErrorCode.NotReady, CodeOf(reply));
         Assert.Empty(_f.HyperV.Get(_f.Vm.Id).Disks);
         Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
 
@@ -368,6 +368,14 @@ public sealed class SharedReviewRound4Tests : IDisposable
     [InlineData("k8s-0", "nöde0", false)]
     [InlineData("k8s\t0", "node0", false)]
     [InlineData("k8s-0", "node:0", false)]
+    [InlineData(".", "node0", false)]
+    [InlineData("..", "node0", false)]
+    [InlineData("...", "node0", false)]
+    [InlineData(".k8s-0", "node0", false)]
+    [InlineData("k8s-0", ".", false)]
+    [InlineData("k8s-0", "..", false)]
+    [InlineData("k8s-0", ".node0", false)]
+    [InlineData("k8s-0.", "node.0.", true)]
     public void ClusterRecord_NodeHostnameAndName_AreLimitedToSafeCharacters(string hostname, string nodeName, bool valid)
     {
         var record = new SharedClusterRecord

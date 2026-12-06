@@ -482,7 +482,8 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
             CimMethodParameter.Create("ResourceSettings", new[] { CimHyperVHost.ToEmbeddedString(setting) }, CimType.StringArray, CimFlags.In),
         };
 
-        var (result, error) = InvokeAndWait(session, service, "AddResourceSettings", parameters);
+        // Only the attach adds resource settings here: a call that fails without an answer may still have added them.
+        var (result, error) = InvokeAndWait(session, service, "AddResourceSettings", parameters, ambiguousOnFailure: true);
         using (result)
         {
             if (error is not null)
@@ -507,9 +508,11 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
         return error;
     }
 
-    private static (CimMethodResult Result, WmiFailure? Error) InvokeAndWait(CimCalls session, CimInstance target, string method, CimMethodParametersCollection parameters)
+    private static (CimMethodResult Result, WmiFailure? Error) InvokeAndWait(CimCalls session, CimInstance target, string method, CimMethodParametersCollection parameters, bool ambiguousOnFailure = false)
     {
-        var result = session.InvokeMethod(Namespace, target, method, parameters);
+        var result = ambiguousOnFailure
+            ? Ambiguous(() => session.InvokeMethod(Namespace, target, method, parameters), session.JobTimedOut)
+            : session.InvokeMethod(Namespace, target, method, parameters);
         var returnValue = Convert.ToUInt32(result.ReturnValue.Value, CultureInfo.InvariantCulture);
         var error = returnValue switch
         {
@@ -561,7 +564,9 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
                 return null;
             }
 
-            if (current.State is not (2 or 3 or 4 or 5 or 6))
+            // Only Terminated (8), Killed (9) and Exception (10) are definite failures; running states and anything else
+            // (a missing state reads as 0, 11 Service, unknown values) keep polling, and at the cap are a timeout.
+            if (current.State is 8 or 9 or 10)
             {
                 return new WmiFailure($"job ended in state {current.State}, error {current.ErrorCode}: {current.ErrorDescription}", $"job error {current.ErrorCode}");
             }
@@ -578,6 +583,29 @@ public sealed class CimSharedDiskHost(ILogger<CimSharedDiskHost> logger, ScsiCon
                 markTimedOut();
                 throw new OperationCanceledException("cancelled while the Hyper-V job was still running; it may still complete", token);
             }
+        }
+    }
+
+    /// <summary>
+    /// A mutating call (the attach's <c>AddResourceSettings</c>) that fails without an answer, with any exception (a
+    /// <c>CimException</c> that isn't a timeout included), may still have taken effect: the session is marked timed out and
+    /// an <see cref="OperationCanceledException"/> thrown, which the host maps to <see cref="HyperVError.Timeout"/>.
+    /// </summary>
+    internal static T Ambiguous<T>(Func<T> call, Action markTimedOut)
+    {
+        try
+        {
+            return call();
+        }
+        catch (Exception ex)
+        {
+            markTimedOut();
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
+
+            throw new OperationCanceledException($"the Hyper-V call failed without an answer ({ex.Message}); it may still have taken effect", ex);
         }
     }
 

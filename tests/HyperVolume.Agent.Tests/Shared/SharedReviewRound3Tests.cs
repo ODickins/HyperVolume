@@ -53,8 +53,8 @@ public sealed class SharedReviewRound3Tests : IDisposable
         await reconciler.RunCycleAsync(default);
         Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
 
-        // A detach answers success (nothing attached yet) but keeps the lease (round 5: never notReady).
-        Assert.False(Assert.IsType<VolumeDetachedResponse>(WireDisclosure.Check(await service.DetachAsync(new DetachSharedVolumeRequest { Name = "pvc-a" }, _f.As(), CancellationToken.None), _f.Root).Value).WasAttached);
+        // A detach keeps the lease and answers notReady (round 6: the CSI retries until the lease can go).
+        Assert.Equal(ErrorCode.NotReady, CodeOf(WireDisclosure.Check(await service.DetachAsync(new DetachSharedVolumeRequest { Name = "pvc-a" }, _f.As(), CancellationToken.None), _f.Root)));
         Assert.NotNull(await LeaseOf("pvc-a", _f.Vm.Id));
 
         // Hyper-V finishes the abandoned attach: the record clears, and the detach now removes the disk and the lease.

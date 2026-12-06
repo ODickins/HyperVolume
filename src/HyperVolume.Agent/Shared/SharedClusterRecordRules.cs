@@ -274,12 +274,12 @@ public static class SharedClusterRecordRules
         {
             if (string.IsNullOrEmpty(node.Hostname) || node.Hostname.Length > MaxHostnameLength || !IsNodeText(node.Hostname))
             {
-                return $"a node's hostname must be 1-{MaxHostnameLength} characters of [A-Za-z0-9._-].";
+                return $"a node's hostname must be 1-{MaxHostnameLength} characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).";
             }
 
             if (string.IsNullOrEmpty(node.NodeName) || node.NodeName.Length > MaxNodeNameLength || !IsNodeText(node.NodeName))
             {
-                return $"node {node.Hostname}'s nodeName must be 1-{MaxNodeNameLength} characters of [A-Za-z0-9._-].";
+                return $"node {node.Hostname}'s nodeName must be 1-{MaxNodeNameLength} characters of [A-Za-z0-9._-], not starting with '.' ('.' and '..' are refused).";
             }
 
             if (!IPAddress.TryParse(node.Ip, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork || ip.ToString() != node.Ip)
@@ -332,7 +332,9 @@ public static class SharedClusterRecordRules
 
     /// <summary>
     /// <c>hostname</c> and <c>nodeName</c> go into the guests' <c>cluster.conf</c> and configfs names: ASCII letters, digits,
-    /// <c>.</c>, <c>_</c> and <c>-</c> only (no whitespace, separators or control characters).
+    /// <c>.</c>, <c>_</c> and <c>-</c> only (no whitespace, separators or control characters), and never starting with
+    /// <c>.</c> (so never <c>.</c>, <c>..</c> or any other all-dots name: a configfs directory of that name can't exist).
     /// </summary>
-    internal static bool IsNodeText(string value) => value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+    internal static bool IsNodeText(string value) =>
+        value.Length > 0 && value[0] != '.' && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 }
