@@ -9,8 +9,9 @@ The only credential is the workflow's own `GITHUB_TOKEN`; signatures are keyless
 | What | Where |
 |---|---|
 | CSI driver image, **linux/amd64 only** | `ghcr.io/odickins/hypervolume-csi:<version>`, plus `:latest` for a release without a pre-release suffix. buildx SBOM (SPDX) and SLSA provenance (`mode=max`) in the image index; cosign keyless signature and cosign attestations (`spdxjson`, `slsaprovenance1`) on the digest |
+| OCFS2 driver image (`ocfs2.hypervolume.io`), **linux/amd64 only** | `ghcr.io/odickins/hypervolume-ocfs2:<version>` (+ `:latest` likewise), with the same SBOM, provenance, signature and attestations |
 | Helm chart (version = appVersion = `<version>`) | `oci://ghcr.io/odickins/charts/hypervolume-csi:<version>`, cosign keyless signature |
-| GitHub release `v<version>` (pre-release when the tag has a `-` suffix) | assets: `HyperVolume.Agent-<version>.msi` (unsigned), `hypervolume-csi-<version>.tgz` (the chart), `hypervolume-csi-<version>.yaml` (rendered manifest, image pinned by digest), `hypervolume-csi-<version>-linux-amd64.dbg` (the driver's symbols), `hypervolume-csi-<version>.spdx.json` (SBOM), `hypervolume-csi-<version>.provenance.json` (SLSA provenance), `SHA256SUMS` (of all of these) and `SHA256SUMS.sigstore.json` (its keyless signature bundle); notes with the install and verify commands plus GitHub's generated notes |
+| GitHub release `v<version>` (pre-release when the tag has a `-` suffix) | assets: `HyperVolume.Agent-<version>.msi` (unsigned), `hypervolume-csi-<version>.tgz` (the chart), `hypervolume-csi-<version>.yaml` (rendered manifest, image pinned by digest), `hypervolume-csi-<version>-linux-amd64.dbg` (the driver's symbols), `hypervolume-csi-<version>.spdx.json` (SBOM), `hypervolume-csi-<version>.provenance.json` (SLSA provenance), the same three for the OCFS2 image (`hypervolume-ocfs2-<version>-linux-amd64.dbg`, `.spdx.json`, `.provenance.json`), `SHA256SUMS` (of all of these) and `SHA256SUMS.sigstore.json` (its keyless signature bundle); notes with the install and verify commands plus GitHub's generated notes |
 
 ## Versions
 
@@ -55,11 +56,14 @@ version** (the notes of a pre-release say so).
    `tools/release-attestations.sh` extracts the SBOM and provenance predicates from the layout. A **pre-flight** pushes
    the layout with `oras cp` to a throwaway `registry:3` on the runner, checks the digest survived, and signs, attests
    and verifies there with an ephemeral cosign key, i.e. the publish commands minus keyless.
+   **OCFS2 image** (`ocfs2-image`): the same steps for `src/HyperVolume.Csi.Ocfs2/Dockerfile` (resizer startup check
+   `test/resizer/run-ocfs2-resizer-startup.sh`), assets `hypervolume-ocfs2-<v>-…`.
 3. **Chart**: `test/chart/check-chart.sh` (every static check CI runs), then `helm package --version <v> --app-version <v>`.
 4. **MSI**: `./build.ps1 -Version <v>` on `windows-2025` (all tests, agent publish, MSI). A `TODO(signing)` comment marks
    where code signing goes once a certificate exists.
 5. **Assemble**: `helm template` of the packaged chart (defaults + `namespace.create=true`, `image.digest` = the built
-   digest) checked with kubeconform 1.35.0/1.37.0 and for the pinned image reference; `SHA256SUMS`; the release notes.
+   digest) checked with kubeconform 1.35.0/1.37.0 and for the pinned image reference; `SHA256SUMS` over every asset, the
+   OCFS2 image's symbols, SBOM and provenance included (each required); the release notes (both image digests).
 
 `release.yml` (only on a tag, and not for a dry run):
 
@@ -67,9 +71,10 @@ version** (the notes of a pre-release say so).
   `ghcr.io/odickins/hypervolume-csi:<v>` (the pushed digest must equal the built one), `oras tag … latest` unless a
   pre-release, `cosign sign` + `cosign attest` (SBOM, provenance) keyless, then `cosign verify` /
   `verify-attestation` with the exact identity.
+- **publish-ocfs2-image**: the same for `ghcr.io/odickins/hypervolume-ocfs2:<v>`.
 - **publish-chart** (`packages: write`, `id-token: write`): `helm push` to `oci://ghcr.io/odickins/charts`,
   `cosign sign` of the pushed digest, verify.
-- **release** (`contents: write`, `id-token: write`): `sha256sum -c`, `cosign sign-blob` of `SHA256SUMS`,
+- **release** (`contents: write`, `id-token: write`; after both image pushes and the chart's): `sha256sum -c`, `cosign sign-blob` of `SHA256SUMS`,
   `gh release create --verify-tag --generate-notes` (+ `--prerelease --latest=false` for a `-` suffix).
 
 Everything else runs with `contents: read`. Concurrency: one run per tag, never cancelled. Actions are pinned by commit
