@@ -66,7 +66,8 @@ public sealed class SharedVolumeReconciler(
     SharedVolumeInventory inventory,
     TimeProvider timeProvider,
     ILogger<SharedVolumeReconciler> logger,
-    HostIdentity? host = null) : BackgroundService
+    HostIdentity? host = null,
+    PendingSharedAttaches? pendingAttaches = null) : BackgroundService
 {
     /// <summary>How long the <c>_shared</c> stat may take (hung storage) before the cycle is skipped.</summary>
     public static readonly TimeSpan StatTimeout = TimeSpan.FromSeconds(10);
@@ -84,14 +85,14 @@ public sealed class SharedVolumeReconciler(
     private readonly Dictionary<Guid, (DateTimeOffset At, VmCriticalErrorAction Action)> _criticalCache = [];
     private readonly Dictionary<SharedVolumeKey, DateTimeOffset> _membersChecked = [];
     private IReadOnlyList<HeldHolderLease> _held = [];
-    private Task<bool>? _pendingStat;
+    private Task<VolumeFileStat>? _pendingStat;
     private bool _pathsWarned;
 
     /// <summary>How long a cycle waits for a volume a request holds before only renewing (tests shorten it).</summary>
     internal TimeSpan VolumeLockWait { get; init; } = TimeSpan.FromSeconds(3);
 
     /// <summary>The <c>_shared</c> stat (tests replace it to count or hang it).</summary>
-    internal Func<string, bool> SharedFolderExists { get; init; } = Directory.Exists;
+    internal Func<string, VolumeFileStat> SharedFolderStat { get; init; } = VolumeFiles.Stat;
 
     private ReconcilerOptions Options => reconcilerOptions.CurrentValue;
 
@@ -159,28 +160,36 @@ public sealed class SharedVolumeReconciler(
 
         var sharedRoot = SharedVolumeFiles.SharedRoot(root);
         // Single-flight (as VhdRootMonitor's probe): a stat still hung on the CSV from an earlier cycle is waited for
-        // again, never joined by a second thread, so a hung CSV ties up one thread at most.
+        // again, never joined by a second thread, so a hung CSV ties up one thread at most. Three-way: only a confirmed
+        // "not found" means no shared volumes; "can't tell" (a failed or hung stat) renews this host's holder leases.
         if (_pendingStat is not { IsCompleted: false })
         {
-            _pendingStat = Task.Run(() => SharedFolderExists(sharedRoot), CancellationToken.None);
+            _pendingStat = Task.Run(() => SharedFolderStat(sharedRoot), CancellationToken.None);
         }
 
-        bool exists;
+        VolumeFileStat stat;
         try
         {
-            exists = await _pendingStat.WaitAsync(StatTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
+            stat = await _pendingStat.WaitAsync(StatTimeout, timeProvider, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            logger.LogDebug("The shared volume folder didn't answer within {Seconds} s; skipping this shared cycle", StatTimeout.TotalSeconds);
-            return;
+            stat = new VolumeFileStatFailed($"no answer within {StatTimeout.TotalSeconds:0} s");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+        if (stat.Value is VolumeFileStatFailed failed)
         {
-            logger.LogDebug("The shared volume folder can't be checked ({Error}); skipping this shared cycle", ex.Message);
+            if (_errors.ShouldLog("shared-stat"))
+            {
+                logger.LogWarning("Whether the shared volume folder exists can't be told ({Reason}); only renewing this host's {Count} holder lease(s) this cycle", failed.Reason, _held.Count);
+            }
+
+            await RenewHeldAsync(_held, cancellationToken).ConfigureAwait(false);
             return;
         }
 
+        _errors.Clear("shared-stat");
+        var exists = stat.Value is VolumeFileFound;
         WarnIfPathsMayBeTooLong(root, exists);
         if (!exists)
         {
@@ -244,7 +253,7 @@ public sealed class SharedVolumeReconciler(
             }
         }
 
-        await ReleaseStaleHoldersAsync(root, list.Machines, attached, stamp, cancellationToken).ConfigureAwait(false);
+        await ReleaseStaleHoldersAsync(root, list.Machines, attached, allowed, stamp, cancellationToken).ConfigureAwait(false);
         _held = [.. held.Distinct()];
         inventory.Publish(new SharedVolumeInventorySnapshot(timeProvider.GetUtcNow(), _held, HoldOnly: false));
     }
@@ -407,6 +416,13 @@ public sealed class SharedVolumeReconciler(
     private async Task HandleOffAsync(string root, VirtualMachine vm, AttachedVirtualDisk disk, SharedDiskPath parsed, CancellationToken cancellationToken)
     {
         var key = parsed.Key;
+        if (pendingAttaches?.MayRelease(key, vm.Id) == false)
+        {
+            // An earlier attach may still complete (Hyper-V adds disks to an Off VM too): wait for it to end first.
+            logger.LogDebug("Not detaching shared volume {Volume} from VM {VmName} (off) yet: an attach may still complete in Hyper-V", key, vm.Name);
+            return;
+        }
+
         IReadOnlyList<string> members = [];
         if (parsed.IsMember)
         {
@@ -504,7 +520,7 @@ public sealed class SharedVolumeReconciler(
     /// when this host wrote it and it isn't pinned; a VM not listed here → released only when this host wrote it, it
     /// expired, it isn't pinned, and the failover cluster confirms no VM resource with that ID (it was deleted, not moved).
     /// </summary>
-    private async Task ReleaseStaleHoldersAsync(string root, IReadOnlyList<VirtualMachine> machines, HashSet<(SharedVolumeKey Key, Guid VmId)> attached, long stamp, CancellationToken cancellationToken)
+    private async Task ReleaseStaleHoldersAsync(string root, IReadOnlyList<VirtualMachine> machines, HashSet<(SharedVolumeKey Key, Guid VmId)> attached, VmNamePatterns allowed, long stamp, CancellationToken cancellationToken)
     {
         var byId = machines.ToDictionary(vm => vm.Id);
         foreach (var key in VolumeKeys(root))
@@ -527,10 +543,18 @@ public sealed class SharedVolumeReconciler(
                     continue;
                 }
 
+                if (pendingAttaches?.MayRelease(key, vmId) == false)
+                {
+                    // A timed-out attach of this volume to this VM may still complete (or VHD Set calls are stuck).
+                    logger.LogDebug("Keeping the holder lease of VM {VmId} on shared volume {Volume}: an attach may still complete in Hyper-V", vmId, key);
+                    continue;
+                }
+
                 var now = timeProvider.GetUtcNow();
                 if (byId.TryGetValue(vmId, out var vm))
                 {
-                    if (vm.State is VmState.Transitioning or VmState.Unknown)
+                    // As the exclusive reconciler: a VM not on the allow-list is never touched; nor one in transition.
+                    if (vm.State is VmState.Transitioning or VmState.Unknown || !allowed.IsAllowed(vm.Name))
                     {
                         continue;
                     }

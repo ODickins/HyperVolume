@@ -138,6 +138,7 @@ public static class SharedFileStore
     private static async Task<string?> WriteAtomicAsync(string path, byte[] content, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
     {
         var temp = SharedVolumeFiles.TempPathFor(path);
+        var moved = false;
         try
         {
             using (var stream = new FileStream(temp, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.WriteThrough }))
@@ -152,6 +153,7 @@ public static class SharedFileStore
                 try
                 {
                     File.Move(temp, path, overwrite: true);
+                    moved = true;
                     return null;
                 }
                 catch (Exception ex) when (attempt < Attempts && (ex is UnauthorizedAccessException || (ex is IOException io && IsContention(io))))
@@ -162,8 +164,15 @@ public static class SharedFileStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            TryDelete(temp);
             return ex.Message;
+        }
+        finally
+        {
+            // The temp file never survives anything but a successful move (a failure, an exception, a cancellation).
+            if (!moved)
+            {
+                TryDelete(temp);
+            }
         }
     }
 

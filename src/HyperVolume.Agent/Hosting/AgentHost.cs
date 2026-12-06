@@ -259,9 +259,10 @@ public static class AgentHost
     private static void AddSharedVolumeServices(IServiceCollection services)
     {
         services.AddSingleton<CimSharedDiskHost>();
+        services.AddSingleton<PendingSharedAttaches>();
         services.AddSingleton<ISharedDiskHost>(sp => new GuardedSharedDiskHost(
             sp.GetRequiredService<CimSharedDiskHost>(), sp.GetRequiredService<IVhdRootState>(), sp.GetRequiredService<AgentOptions>(),
-            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<GuardedSharedDiskHost>>()));
+            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<GuardedSharedDiskHost>>(), sp.GetRequiredService<PendingSharedAttaches>()));
         services.AddSingleton(sp => new SharedHyperVListing(() => new GuardedHyperVHost(
             new CimHyperVHost(sp.GetRequiredService<ILogger<CimHyperVHost>>(), sp.GetRequiredService<ScsiControllerResolver>(), sp.GetRequiredService<AgentOptions>()),
             sp.GetRequiredService<AgentOptions>(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<GuardedHyperVHost>>())));

@@ -447,7 +447,7 @@ public sealed class SharedVolumeServiceTests : IDisposable
         var first = (await Attached("pvc-a")).Claim!;
         await _f.Format("pvc-a", first.Generation, SharedFormatAction.Renew, "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c");
 
-        _f.Time.Advance(TimeSpan.FromMinutes(21));
+        _f.Time.Advance(TimeSpan.FromMinutes(23));
         var second = (await Attached("pvc-a", node2)).Claim!;
         Assert.True(second.Ours);
         Assert.Equal(first.Generation + 1, second.Generation);
@@ -703,7 +703,38 @@ public sealed class SharedVolumeServiceTests : IDisposable
         _f.SharedOptions.Set(new Configuration.SharedVolumesOptions { Enabled = true });
         var created = Assert.IsType<SharedClusterRecordResponse>((await _f.PutRecord(Record(), 0)).Value).Record!;
         _f.SharedOptions.Set(new Configuration.SharedVolumesOptions { Enabled = false });
-        Assert.IsType<SharedClusterRecordResponse>((await _f.PutRecord(created with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 1)).Value);
+
+        // Setting the heartbeat region needs the heartbeat volume formatted with that UUID.
+        var withUuid = created with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" };
+        Assert.Equal(SharedRefusalReason.ClusterRecordChangeRefused, RefusedOf(await _f.PutRecord(withUuid, 1)).Reason);
+        WriteFormattedHeartbeat("0b5e5c1a-6d3f-4e2b-9a8c-7d6e5f4a3b2c");
+        Assert.IsType<SharedClusterRecordResponse>((await _f.PutRecord(withUuid, 1)).Value);
+    }
+
+    [Fact]
+    public async Task ClusterRecord_HeartbeatRegionUuid_MustBeTheFormattedHeartbeatVolumesUuid()
+    {
+        await _f.InventoryAsync();
+        var created = Assert.IsType<SharedClusterRecordResponse>((await _f.PutRecord(Record(), 0)).Value).Record!;
+
+        WriteFormattedHeartbeat(fsUuid: null);
+        Assert.Equal(SharedRefusalReason.ClusterRecordChangeRefused, RefusedOf(await _f.PutRecord(created with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 1)).Reason);
+
+        WriteFormattedHeartbeat("1c6f6d2b-7e4f-4f3c-8b9d-8e7f6a5b4c3d");
+        Assert.Equal(SharedRefusalReason.ClusterRecordChangeRefused, RefusedOf(await _f.PutRecord(created with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 1)).Reason);
+        Assert.IsType<SharedClusterRecordResponse>((await _f.PutRecord(created with { HeartbeatRegionUuid = "1c6f6d2b7e4f4f3c8b9d8e7f6a5b4c3d" }, 1)).Value);
+    }
+
+    /// <summary>The heartbeat volume's volume.json, formatted with <paramref name="fsUuid"/> (null = not formatted).</summary>
+    private void WriteFormattedHeartbeat(string? fsUuid)
+    {
+        var key = SharedVolumeKey.Heartbeat(Pool);
+        Directory.CreateDirectory(SharedVolumeFiles.VolumeFolder(_f.Root, key));
+        Assert.Null(SharedFileStore.WriteRecord(SharedVolumeFiles.RecordPath(_f.Root, key), new SharedVolumeRecord
+        {
+            Pool = Pool, Name = key.Name, Kind = SharedRecordKind.O2hb, SizeBytes = GiB, Members = [], Slots = 1, CreatedUtc = _f.Time.GetUtcNow(),
+            AgentVersion = "test", State = SharedRecordState.Ready, Formatted = fsUuid is not null, FsUuid = fsUuid,
+        }));
     }
 
     [Fact]

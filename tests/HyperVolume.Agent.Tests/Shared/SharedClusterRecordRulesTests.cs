@@ -41,7 +41,7 @@ public sealed class SharedClusterRecordRulesTests
 
     private static readonly SharedClusterRecord Stored = Base(4, Node(0, Old), Node(1, Other));
 
-    public sealed record Row(string Why, SharedClusterRecord? Stored, SharedClusterRecord Proposed, long Expected, Outcome Outcome, bool Enabled = true, bool OldHoldsHeartbeat = false);
+    public sealed record Row(string Why, SharedClusterRecord? Stored, SharedClusterRecord Proposed, long Expected, Outcome Outcome, bool Enabled = true, bool OldHoldsHeartbeat = false, string? HeartbeatFsUuid = "0b5e5c1a-6d3f-4e2b-9a8c-7d6e5f4a3b2c");
 
     public static TheoryData<Row> Rows() =>
     [
@@ -60,6 +60,10 @@ public sealed class SharedClusterRecordRulesTests
         new("heartbeatRegionUuid: set once", Stored, Stored with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 4, Outcome.Allowed),
         new("heartbeatRegionUuid: changed", Stored with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, Stored with { HeartbeatRegionUuid = "1b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 4, Outcome.Refused),
         new("heartbeatRegionUuid: cleared", Stored with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, Stored, 4, Outcome.Refused),
+        new("heartbeatRegionUuid: set while _o2hb isn't formatted", Stored, Stored with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 4, Outcome.Refused, HeartbeatFsUuid: null),
+        new("heartbeatRegionUuid: not _o2hb's filesystem UUID", Stored, Stored with { HeartbeatRegionUuid = "1b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 4, Outcome.Refused),
+        new("create: with the heartbeat UUID before _o2hb is formatted", null, Base(0) with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 0, Outcome.Refused, HeartbeatFsUuid: null),
+        new("create: with _o2hb's heartbeat UUID", null, Base(0) with { HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 0, Outcome.Allowed),
         new("append: the caller with number = nextNodeNumber", Stored, Stored with { NextNodeNumber = 3, Nodes = [.. Stored.Nodes, Node(2, Caller)] }, 4, Outcome.Allowed),
         new("append: another VM", Stored, Stored with { NextNodeNumber = 3, Nodes = [.. Stored.Nodes, Node(2, Guid.NewGuid())] }, 4, Outcome.Refused),
         new("append: another number", Stored, Stored with { NextNodeNumber = 6, Nodes = [.. Stored.Nodes, Node(5, Caller)] }, 4, Outcome.Refused),
@@ -101,7 +105,7 @@ public sealed class SharedClusterRecordRulesTests
     [MemberData(nameof(Rows))]
     public void Transition(Row row)
     {
-        var decision = SharedClusterRecordRules.Check(row.Stored, row.Proposed, row.Expected, Caller, row.Enabled, Now, _ => row.OldHoldsHeartbeat);
+        var decision = SharedClusterRecordRules.Check(row.Stored, row.Proposed, row.Expected, Caller, row.Enabled, Now, _ => row.OldHoldsHeartbeat, row.HeartbeatFsUuid);
 
         var actual = decision.Value switch
         {
@@ -134,7 +138,7 @@ public sealed class SharedClusterRecordRulesTests
         Assert.True(rebound.Rebound);
         Assert.Null(rebound.Record.RebindApproved);
 
-        var other = Assert.IsType<ClusterRecordPutAllowed>(SharedClusterRecordRules.Check(stored, stored with { RebindApproved = null, HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 4, Caller, true, Now, _ => false).Value);
+        var other = Assert.IsType<ClusterRecordPutAllowed>(SharedClusterRecordRules.Check(stored, stored with { RebindApproved = null, HeartbeatRegionUuid = "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c" }, 4, Caller, true, Now, _ => false, "0b5e5c1a6d3f4e2b9a8c7d6e5f4a3b2c").Value);
         Assert.Equal(approval, other.Record.RebindApproved);
     }
 

@@ -23,18 +23,25 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
     private readonly ISharedDiskHost _inner;
     private readonly IVhdRootState _root;
     private readonly HyperVCallGuard _guard;
+    private readonly PendingSharedAttaches? _pending;
 
-    public GuardedSharedDiskHost(ISharedDiskHost inner, IVhdRootState root, TimeSpan timeout, TimeProvider timeProvider, ILogger<GuardedSharedDiskHost> logger)
+    /// <param name="pending">Where timed-out attaches are recorded (and this guard's stuck calls exposed); null in tests that don't need it.</param>
+    public GuardedSharedDiskHost(ISharedDiskHost inner, IVhdRootState root, TimeSpan timeout, TimeProvider timeProvider, ILogger<GuardedSharedDiskHost> logger, PendingSharedAttaches? pending = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
         _inner = inner;
         _root = root;
         _guard = new HyperVCallGuard(timeout, timeProvider, logger);
+        _pending = pending;
+        if (pending is not null)
+        {
+            pending.StuckCalls = () => _guard.StuckCalls;
+        }
     }
 
     /// <summary>The service's guard: <c>Agent:HyperVTimeoutSeconds</c> over the CIM host.</summary>
-    public GuardedSharedDiskHost(CimSharedDiskHost inner, IVhdRootState root, AgentOptions agent, TimeProvider timeProvider, ILogger<GuardedSharedDiskHost> logger)
-        : this(inner, root, (agent ?? throw new ArgumentNullException(nameof(agent))).HyperVTimeout, timeProvider, logger)
+    public GuardedSharedDiskHost(CimSharedDiskHost inner, IVhdRootState root, AgentOptions agent, TimeProvider timeProvider, ILogger<GuardedSharedDiskHost> logger, PendingSharedAttaches pending)
+        : this(inner, root, (agent ?? throw new ArgumentNullException(nameof(agent))).HyperVTimeout, timeProvider, logger, pending)
     {
     }
 
@@ -60,14 +67,32 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
             ? Task.FromResult<SharedStorageResult>(refused)
             : _guard.RunAsync($"validating persistent reservations for {path}", JobBudget, token => _inner.ValidateSharedStorageAsync(path, token), e => e, r => r.Value as HyperVError, cancellationToken);
 
-    public Task<DiskAttachResult> AttachSharedDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
+    public async Task<DiskAttachResult> AttachSharedDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
     {
-        if (_root.Path is not { } root || SharedVolumeFiles.ParseDisk(root, path) is not { IsMember: false })
+        if (_root.Path is not { } root || SharedVolumeFiles.ParseDisk(root, path) is not { IsMember: false } parsed)
         {
-            return Task.FromResult<DiskAttachResult>(new HyperVError($"Refusing to attach {path} as a shared disk: only VhdRoot\\_shared\\<pool>\\<name>\\{SharedVolumeFiles.DiskFileName} is ever attached with persistent reservations."));
+            return new HyperVError($"Refusing to attach {path} as a shared disk: only VhdRoot\\_shared\\<pool>\\<name>\\{SharedVolumeFiles.DiskFileName} is ever attached with persistent reservations.");
         }
 
-        return _guard.RunAsync($"attaching shared disk {path} to VM {vmId}", JobBudget, token => _inner.AttachSharedDiskAsync(vmId, path, token), e => e, r => r.Value as HyperVError, cancellationToken);
+        Task<DiskAttachResult>? call = null;
+        var result = await _guard.RunAsync($"attaching shared disk {path} to VM {vmId}", JobBudget, token => call = _inner.AttachSharedDiskAsync(vmId, path, token),
+            e => e, r => r.Value as HyperVError, cancellationToken).ConfigureAwait(false);
+
+        // A timed-out attach may still complete in Hyper-V: until it can't any more, the VM's holder lease is never
+        // released (the abandoned call's end clears it; a job that outran its wait clears after a bound).
+        if (_pending is not null)
+        {
+            if (result.Value is HyperVError { TimedOut: true })
+            {
+                _pending.Add(parsed.Key, vmId, call is { IsCompleted: false } ? call : null);
+            }
+            else if (result.Value is AttachedVirtualDisk)
+            {
+                _pending.Clear(parsed.Key, vmId);
+            }
+        }
+
+        return result;
     }
 
     public Task<DiskRemovalResult> RemoveSharedDiskAsync(Guid vmId, AttachedVirtualDisk disk, IReadOnlyCollection<string> recordedMembers, CancellationToken cancellationToken)

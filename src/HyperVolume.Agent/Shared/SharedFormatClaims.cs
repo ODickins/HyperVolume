@@ -25,6 +25,13 @@ public static class SharedFormatClaims
     /// <summary>Longer than the CSI's mkfs timeout (10 min) plus margin: a new claim can only follow a finished or killed mkfs.</summary>
     public static readonly TimeSpan ClaimLifetime = TimeSpan.FromMinutes(20);
 
+    /// <summary>
+    /// Expiry compares wall clocks across hosts (host clocks must be in sync: domain time / NTP). A claim counts as
+    /// expired for a new claimant only this long after its <c>expiresUtc</c>, while the claimant itself stops renewing or
+    /// finishing at <c>expiresUtc</c>: a small clock skew between hosts can never let two claims overlap.
+    /// </summary>
+    public static readonly TimeSpan ClockSkewMargin = TimeSpan.FromMinutes(2);
+
     public static ClaimDecision DecideAtAttach(SharedVolumeRecord record, Guid caller, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -33,7 +40,7 @@ public static class SharedFormatClaims
             return new ClaimDecision(record, Changed: false);
         }
 
-        if (record.Claim is { Abandoned: false } current && !current.IsExpired(now))
+        if (record.Claim is { Abandoned: false } current && !current.IsExpired(now - ClockSkewMargin))
         {
             return new ClaimDecision(record, Changed: false);
         }
@@ -43,7 +50,7 @@ public static class SharedFormatClaims
         // The previous claimant's mkfs is provably over only when its claim expired (expiry > the mkfs timeout) or it
         // abandoned after a failed mkfs whose process exited and whose flush succeeded: only then may a signature with its
         // UUID be wiped by the next claimant.
-        var previousUuid = previous is { Uuid: { } uuid } && (previous.IsExpired(now) || previous.AbandonedAfterFailedMkfs) ? uuid : null;
+        var previousUuid = previous is { Uuid: { } uuid } && (previous.IsExpired(now - ClockSkewMargin) || previous.AbandonedAfterFailedMkfs) ? uuid : null;
         return new ClaimDecision(record with
         {
             Claim = new SharedClaim

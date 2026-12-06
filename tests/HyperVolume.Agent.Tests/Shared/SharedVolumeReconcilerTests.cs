@@ -44,10 +44,10 @@ public sealed class SharedVolumeReconcilerTests : IDisposable
             Opt.Of(_f.ReconcilerOptions), Opt.Of(_f.LeaseOptions), _f.SharedOptions, _f.RootState, _f.ClusterConfig, listing, _f.SharedDisks, _f.Holders,
             _f.SharedLocks, TestPools.Catalog(_f.Pools, _f.ReconcilerOptions), _f.ClusterSettings, _f.ClusterVms, new SharedVolumeInventory(), _f.Time, _log)
         {
-            SharedFolderExists = path =>
+            SharedFolderStat = path =>
             {
                 stats++;
-                return Directory.Exists(path);
+                return Volumes.VolumeFiles.Stat(path);
             },
         };
 
@@ -70,7 +70,7 @@ public sealed class SharedVolumeReconcilerTests : IDisposable
             Opt.Of(_f.ReconcilerOptions), Opt.Of(_f.LeaseOptions), _f.SharedOptions, _f.RootState, _f.ClusterConfig, _f.Listing, _f.SharedDisks, _f.Holders,
             _f.SharedLocks, TestPools.Catalog(_f.Pools, _f.ReconcilerOptions), _f.ClusterSettings, _f.ClusterVms, new SharedVolumeInventory(), _f.Time, _log)
         {
-            SharedFolderExists = _ => ++stats > 0,
+            SharedFolderStat = _ => ++stats > 0 ? new Volumes.VolumeFileFound() : new Volumes.VolumeFileNotFound(),
         };
 
         _f.ClusterConfig.Current = _f.ClusterConfig.Current with { Source = ClusterConfigSource.None };

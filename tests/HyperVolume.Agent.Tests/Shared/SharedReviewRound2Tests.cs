@@ -126,11 +126,11 @@ public sealed class SharedReviewRound2Tests : IDisposable
             Opt.Of(_f.ReconcilerOptions), Opt.Of(_f.LeaseOptions), _f.SharedOptions, _f.RootState, _f.ClusterConfig, _f.Listing, _f.SharedDisks, _f.Holders,
             _f.SharedLocks, TestPools.Catalog(_f.Pools, _f.ReconcilerOptions), _f.ClusterSettings, _f.ClusterVms, new SharedVolumeInventory(), time, new ListLogger<SharedVolumeReconciler>())
         {
-            SharedFolderExists = _ =>
+            SharedFolderStat = _ =>
             {
                 Interlocked.Increment(ref started);
                 gate.Wait(TimeSpan.FromSeconds(20));
-                return false;
+                return new Volumes.VolumeFileNotFound();
             },
         };
 
