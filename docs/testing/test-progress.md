@@ -604,6 +604,9 @@ the driver's unit tests, the chart's on/off diff and the OCFS2 tool root tests; 
       termination + containerd stop + the leave script (`journalctl -u hypervolume-ocfs2-leave`, bound
       `TimeoutStopSec=300`) against the VM resource's offline/pending timeouts and the VMMS host-shutdown wait; record
       the margin in `evidence.md` and the bound in runbook §13.3
+- [ ] **(19) A shared attach job that outlives the agent's 15-minute pending window** after an agent restart (the window
+      bounds the agent's call, not the Hyper-V job): the holder lease and the attachment end consistent, and a detach
+      during the window answers `notReady` with the disk removed and the lease kept
 
 ## 10. Clean-up after testing
 - [x] Pool key, VM password and test SSH key appeared in chat: no rotation needed, the test VMs and pools are deleted

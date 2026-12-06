@@ -653,8 +653,12 @@ runtime stop), but a hard reset makes the peers wait out deadThreshold.
 **Guest shutdown time bound.** A host-initiated guest shutdown (VMMS on host shutdown, a failover-cluster VM resource
 taken offline with the shut-down action, a drain) waits for the whole guest shutdown: kubelet's graceful node shutdown
 (`shutdownGracePeriod`, when configured), the pods' termination grace, the container runtime stopping, then the leave
-script, which is bounded by `TimeoutStopSec=300` (eight scans of ≤ 15 s, 12 s of grace, ≤ 10 s per OCFS2 mount for
-each of two umounts: 8 mounts fit). Keep the sum below the host's limits, or Hyper-V turns the VM off mid-leave (the
+script. The script is **best effort** in time and is killed at `TimeoutStopSec=300`: eight scans of ≤ 15 s, 12 s of
+grace, ≤ 10 s per umount attempt (pod bind mounts first, then the staging mounts), and its own 270 s deadline after
+which it starts nothing but the final check. It can't promise more, because every pod bind mount of a volume counts as
+a mount (a busy node has many), and a umount stuck in uninterruptible sleep (D state, e.g. storage that stopped
+answering) can't be interrupted; killed at 300 s, the node leaves the cluster the hard way (the peers wait out
+deadThreshold). Keep the sum below the host's limits, or Hyper-V turns the VM off mid-leave (the
 peers then wait out deadThreshold as after a hard reset): the cluster VM resource's offline and pending timeouts
 (`Get-ClusterResource <vm> | Format-List *Timeout*`, `OfflineAction`) and the time VMMS waits for guests at host
 shutdown. The real-host timing is item 18 in `docs/testing/test-progress.md` §9b.

@@ -221,9 +221,11 @@ public static class LeaveScript
 
     /// <summary>
     /// The script, for the cluster <paramref name="clusterName"/> (it stops only that cluster's heartbeat regions, never a
-    /// foreign one). Time bound (inside <see cref="TimeoutStopSec"/>): eight bounded scans of at most
-    /// <see cref="ScanTimeoutSec"/> s each (per pass: the users or holders before TERM and again before KILL), 12 s of
-    /// grace sleeps, and at most 10 s per OCFS2 mount for each of its two umounts.
+    /// foreign one). Best effort in time: eight bounded scans of at most <see cref="ScanTimeoutSec"/> s each (per pass: the
+    /// users or holders before TERM and again before KILL), 12 s of grace sleeps, at most 10 s per umount attempt, and an
+    /// overall deadline (<see cref="DeadlineSec"/>) after which it starts nothing new but the final check; systemd kills it
+    /// at <see cref="TimeoutStopSec"/>. Not a hard bound: every pod bind mount of a volume is a mount too, and a umount
+    /// stuck in uninterruptible sleep (D state) can't be killed by <c>timeout</c>.
     /// </summary>
     public static string Script(string clusterName)
     {
@@ -241,8 +243,11 @@ public static class LeaveScript
     /// <summary>The script's bound without the umounts: eight scans and 12 s of grace sleeps.</summary>
     public const int FixedBoundSec = (8 * ScanTimeoutSec) + 12;
 
-    /// <summary>The unit's stop timeout: above the script's bound for a node with up to 8 OCFS2 mounts (20 s per mount).</summary>
+    /// <summary>The unit's stop timeout: systemd kills the script then.</summary>
     public const int TimeoutStopSec = 300;
+
+    /// <summary>The script's own deadline: past it, only the final mount check and (if clean) the region rmdir run.</summary>
+    public const int DeadlineSec = 270;
 
     private const string ScriptTemplate = """
         #!/bin/sh
@@ -251,12 +256,17 @@ public static class LeaveScript
         # container processes (kubepods, containerd, CRI-O, Docker cgroups) in other mount namespaces that still hold an
         # OCFS2 mount; then, only if no OCFS2 mount is left, stops cluster @CLUSTER@'s heartbeat regions through configfs.
         # Each KILL goes only to processes found again after the TERM grace. Never signals PID 1 or itself; the second pass
-        # never signals a process in the host's mount namespace. POSIX sh, coreutils and util-linux only.
+        # never signals a process in the host's mount namespace. POSIX sh, coreutils and util-linux only. Best effort in
+        # time: past a 270 s deadline it starts nothing but the final check (systemd kills it at 300 s).
         set -u
         PATH=/usr/sbin:/usr/bin:/sbin:/bin
         LC_ALL=C
         export PATH LC_ALL
         self=$$
+        deadline=$(( $(date +%s) + 270 ))
+        time_left() {
+            [ "$(date +%s)" -lt "$deadline" ]
+        }
         hostns=$(readlink /proc/1/ns/mnt)
         nl='
         '
@@ -361,12 +371,17 @@ public static class LeaveScript
             done
         }
 
+        # Pod bind mounts (under a kubelet pods dir) first: they hold the staging mount, not the other way round.
         unmount_all() {
             mounts > "$work/mounts" || :
-            while IFS= read -r m; do
-                [ -n "$m" ] || continue
-                timeout 10 umount "$m" 2>/dev/null || echo "hypervolume-ocfs2-leave: couldn't unmount $m" >&2
-            done < "$work/mounts"
+            for pass in pods rest; do
+                while IFS= read -r m; do
+                    [ -n "$m" ] || continue
+                    case "$m" in */pods/*) [ "$pass" = pods ] || continue ;; *) [ "$pass" = rest ] || continue ;; esac
+                    time_left || { echo "hypervolume-ocfs2-leave: out of time; $m stays mounted" >&2; continue; }
+                    timeout 10 umount "$m" 2>/dev/null || echo "hypervolume-ocfs2-leave: couldn't unmount $m" >&2
+                done < "$work/mounts"
+            done
         }
 
         all=$(mounts)
@@ -383,8 +398,9 @@ public static class LeaveScript
         fi
 
         # Second pass: container processes whose own mount namespace still holds an OCFS2 mount.
-        other_namespace_holders > "$work/others"
-        if [ -s "$work/others" ]; then
+        : > "$work/others"
+        time_left && other_namespace_holders > "$work/others"
+        if [ -s "$work/others" ] && time_left; then
             signal TERM "$work/others"
             sleep 5
             other_namespace_holders > "$work/others"

@@ -142,7 +142,8 @@ public class LeaveScriptTests
         Assert.Contains("After=network-online.target\n", unit, StringComparison.Ordinal);
         Assert.Contains("Before=kubepods.slice kubelet.service containerd.service k3s.service k3s-agent.service\n", unit, StringComparison.Ordinal);
         Assert.Contains($"TimeoutStopSec={LeaveScript.TimeoutStopSec}\n", unit, StringComparison.Ordinal);
-        Assert.True(LeaveScript.TimeoutStopSec >= LeaveScript.FixedBoundSec + (20 * 8), "the unit's stop timeout covers the script's bound for 8 mounts");
+        Assert.True(LeaveScript.DeadlineSec < LeaveScript.TimeoutStopSec, "the script stops starting work before systemd kills it");
+        Assert.True(LeaveScript.DeadlineSec >= LeaveScript.FixedBoundSec + (20 * 6), "the deadline leaves room for the scans and a few mounts");
         Assert.Contains("[Install]\nWantedBy=multi-user.target\n", unit, StringComparison.Ordinal);
     }
 

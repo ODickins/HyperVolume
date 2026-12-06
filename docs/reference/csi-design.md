@@ -351,8 +351,11 @@ the release that ships the shared-volume requests (agent and driver are installe
   cluster, it stops only that cluster's heartbeat regions, and only when the final OCFS2 mount table is empty. One
   bounded scan covers every mount; KILL goes only to the processes found again after the TERM grace; the second pass
   signals only container processes (cgroup kubepods, containerd, CRI-O, Docker, libpod) and counts a namespace as read
-  only once its mountinfo read worked. Bound: eight scans of ≤ 15 s (the maps read under `timeout` too), 12 s of grace,
-  ≤ 10 s per umount (twice), inside `TimeoutStopSec=300` (8 mounts). The unit is removed with `systemctl disable` (no `--now`: stopping it would run the script),
+  only once its mountinfo read worked; pod bind mounts (under a kubelet `pods` dir) are unmounted before the staging
+  mount. Time is **best effort**, not a hard bound: eight scans of ≤ 15 s (the maps read under `timeout` too), 12 s of
+  grace, ≤ 10 s per umount attempt, and a 270 s deadline after which it starts nothing but the final check; systemd
+  kills it at `TimeoutStopSec=300`. Why not a hard bound: every pod bind mount of a volume is an OCFS2 mount too (so
+  "mounts" grows with pods), and a umount stuck in uninterruptible sleep (D state) can't be killed by `timeout`. The unit is removed with `systemctl disable` (no `--now`: stopping it would run the script),
   the files deleted, then `daemon-reload`.
 - **Image:** `ghcr.io/odickins/hypervolume-ocfs2`, Debian trixie-slim + ocfs2-tools (1.8.8 in trixie) + util-linux, the
   binary AOT for linux-x64 (glibc) built on the same base; build-time checks: ocfs2-tools ≥ 1.8.7, `mkfs.ocfs2 -U`, the

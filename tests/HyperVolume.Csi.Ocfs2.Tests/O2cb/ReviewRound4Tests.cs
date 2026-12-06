@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using HyperVolume.Csi.FakeAgent;
 using HyperVolume.Csi.Ocfs2.Configuration;
 using HyperVolume.Csi.Ocfs2.O2cb;
@@ -158,5 +159,62 @@ public sealed class ReviewRound4Tests
         Assert.Contains("cluster/hvocfs2", configfs.Removed);   // the rest of the leave happened
         Assert.Contains("remove unit", host.Calls);
         Assert.True(events.Has(Ocfs2.Kubernetes.Ocfs2EventReasons.Leave));
+    }
+
+    // 4. The script unmounts pod bind mounts before the staging mount, and has its own deadline.
+    private static (int Exit, string Dir) RunScript(string mountsListing, Func<string, string> adjust)
+    {
+        var dir = Directory.CreateTempSubdirectory("ocfs2-leave-r4").FullName;
+        File.WriteAllText(Path.Combine(dir, "mounts"), mountsListing);
+        // findmnt prints the listing minus what umount removed.
+        File.WriteAllText(Path.Combine(dir, "findmnt"), $"#!/bin/sh\ntouch '{dir}/umounted'\ngrep -vxFf '{dir}/umounted' '{dir}/mounts'\nexit 0\n");
+        File.WriteAllText(Path.Combine(dir, "umount"), $"#!/bin/sh\necho \"$1\" >> '{dir}/umounted'\n");
+        File.WriteAllText(Path.Combine(dir, "sleep"), "#!/bin/sh\nexit 0\n");
+        File.WriteAllText(Path.Combine(dir, "kill"), "#!/bin/sh\nexit 0\n");
+        foreach (var tool in new[] { "findmnt", "umount", "sleep", "kill" })
+        {
+            File.SetUnixFileMode(Path.Combine(dir, tool), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var script = adjust(LeaveScript.Script("hvocfs2").Replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", $"PATH={dir}:/usr/sbin:/usr/bin:/sbin:/bin", StringComparison.Ordinal)
+            .Replace("kill \"-$1\"", $"{dir}/kill \"-$1\"", StringComparison.Ordinal)
+            .Replace("/sys/kernel/config/cluster/", $"{dir}/nocluster/", StringComparison.Ordinal));
+        var path = Path.Combine(dir, "leave.sh");
+        File.WriteAllText(path, script);
+        using var sh = Process.Start(new ProcessStartInfo("/bin/sh", [path]) { RedirectStandardError = true, RedirectStandardOutput = true })!;
+        Assert.True(sh.WaitForExit(90_000));
+        return (sh.ExitCode, dir);
+    }
+
+    [Fact]
+    public void Script_UnmountsPodBindMountsBeforeTheStagingMount()
+    {
+        var (exit, dir) = RunScript("/var/lib/kubelet/plugins/x/staging/pvc-1\n/var/lib/kubelet/pods/uid/volumes/kubernetes.io~csi/pvc-1/mount\n", s => s);
+        try
+        {
+            Assert.Equal(0, exit);
+            var order = File.ReadAllLines(Path.Combine(dir, "umounted")).Where(l => l.Length > 0).ToList();
+            Assert.Equal(["/var/lib/kubelet/pods/uid/volumes/kubernetes.io~csi/pvc-1/mount", "/var/lib/kubelet/plugins/x/staging/pvc-1"], order.Distinct().ToList());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Script_PastItsDeadline_StartsNoUmount_AndKeepsTheHeartbeat()
+    {
+        Assert.Contains($"deadline=$(( $(date +%s) + {LeaveScript.DeadlineSec} ))", LeaveScript.Script("hvocfs2"), StringComparison.Ordinal);
+        var (exit, dir) = RunScript("/mnt/ocfs2-a\n", s => s.Replace($"+ {LeaveScript.DeadlineSec} ))", "- 1 ))", StringComparison.Ordinal));
+        try
+        {
+            Assert.Equal(1, exit); // still mounted: no rmdir of the regions
+            Assert.DoesNotContain("/mnt/ocfs2-a", File.ReadAllLines(Path.Combine(dir, "umounted")));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }
