@@ -34,7 +34,8 @@ public enum SharedRefusalReason
 }
 
 /// <summary>The first-format claim on a shared volume: who may run mkfs, under which generation, until when.</summary>
-public sealed record SharedFormatClaim(long Generation, DateTimeOffset ExpiresUtc);
+/// <param name="Ours">The claim belongs to the calling VM (only then may it format, renew, finish or abandon).</param>
+public sealed record SharedFormatClaim(long Generation, DateTimeOffset ExpiresUtc, bool Ours);
 
 /// <summary>Where a shared volume is attached to the caller (as on <see cref="VolumeInfoResponse"/>).</summary>
 /// <param name="ControllerVmbusId">Null when attached but the controller's VMBus ID can't be read.</param>
@@ -178,6 +179,10 @@ public sealed record SharedVolumeFormatResponse
     public int ProtocolVersion { get; init; } = ProtocolInfo.Version;
 
     public required bool Formatted { get; init; }
+
+    /// <summary>The recorded filesystem UUID once formatted.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FsUuid { get; init; }
 
     /// <summary>The claim after this action; absent once formatted.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

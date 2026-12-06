@@ -123,6 +123,13 @@ public sealed record FormatSharedVolumeRequest : IAuthenticatedRequest
 
     public required SharedFormatAction Action { get; init; }
 
+    /// <summary>
+    /// With <c>abandon</c>: the claimant's mkfs failed, its process has exited and a checked flush succeeded, so the next
+    /// claimant may wipe a signature carrying this claim's UUID (plan 07 D7). Omitted = false.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AfterFailedMkfs { get; init; }
+
     /// <summary>The filesystem UUID: the intended one on <c>renew</c>, the formatted one on <c>done</c>.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Uuid { get; init; }
@@ -312,7 +319,7 @@ public sealed record PutSharedClusterRecordRequest : IAuthenticatedRequest
     /// <summary>The whole new record.</summary>
     public required SharedClusterRecord Record { get; init; }
 
-    /// <summary>The generation of the stored record this put replaces.</summary>
+    /// <summary>The generation of the stored record this put replaces; 0 for the creating put (no record yet).</summary>
     public required long ExpectedGeneration { get; init; }
 
     /// <summary>Optional; as on the volume requests: a different root's storage ID is <see cref="ErrorCode.StorageIdMismatch"/>.</summary>

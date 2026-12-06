@@ -281,21 +281,25 @@ public class SharedMessageTests
         {
             Pool = "p", Name = "_o2hb", ControllerNumber = 1, ControllerLocation = 0, ControllerVmbusId = Vmbus,
             VirtualSizeBytes = 1073741824, AlreadyAttached = false, VirtualDiskId = null, Slots = 32, Formatted = false,
-            Claim = new SharedFormatClaim(5, Expires),
+            Claim = new SharedFormatClaim(5, Expires, Ours: true),
         };
         Assert.Equal(response, AssertResponse(response,
-            """{"type":"sharedVolumeAttached","protocolVersion":1,"pool":"p","name":"_o2hb","controllerNumber":1,"controllerLocation":0,"controllerVmbusId":"f8b3781a-1e82-4818-a1c3-63d806ec15bb","virtualSizeBytes":1073741824,"alreadyAttached":false,"virtualDiskId":null,"slots":32,"formatted":false,"claim":{"generation":5,"expiresUtc":"2026-12-06T12:20:00+00:00"}}"""));
+            """{"type":"sharedVolumeAttached","protocolVersion":1,"pool":"p","name":"_o2hb","controllerNumber":1,"controllerLocation":0,"controllerVmbusId":"f8b3781a-1e82-4818-a1c3-63d806ec15bb","virtualSizeBytes":1073741824,"alreadyAttached":false,"virtualDiskId":null,"slots":32,"formatted":false,"claim":{"generation":5,"expiresUtc":"2026-12-06T12:20:00+00:00","ours":true}}"""));
     }
 
     [Fact]
     public void SharedVolumeFormat_WithAndWithoutClaim()
     {
-        var claimed = new SharedVolumeFormatResponse { Formatted = false, Claim = new SharedFormatClaim(2, Expires) };
+        var claimed = new SharedVolumeFormatResponse { Formatted = false, Claim = new SharedFormatClaim(2, Expires, Ours: false) };
         Assert.Equal(claimed, AssertResponse(claimed,
-            """{"type":"sharedVolumeFormat","protocolVersion":1,"formatted":false,"claim":{"generation":2,"expiresUtc":"2026-12-06T12:20:00+00:00"}}"""));
+            """{"type":"sharedVolumeFormat","protocolVersion":1,"formatted":false,"claim":{"generation":2,"expiresUtc":"2026-12-06T12:20:00+00:00","ours":false}}"""));
 
         var done = new SharedVolumeFormatResponse { Formatted = true };
         Assert.Equal(done, AssertResponse(done, """{"type":"sharedVolumeFormat","protocolVersion":1,"formatted":true}"""));
+
+        var withUuid = new SharedVolumeFormatResponse { Formatted = true, FsUuid = "0d4c8f2e-1111-2222-3333-444455556666" };
+        Assert.Equal(withUuid, AssertResponse(withUuid,
+            """{"type":"sharedVolumeFormat","protocolVersion":1,"formatted":true,"fsUuid":"0d4c8f2e-1111-2222-3333-444455556666"}"""));
     }
 
     [Fact]
@@ -431,5 +435,17 @@ public class SharedMessageTests
         var json = System.Text.Json.JsonSerializer.Serialize(response, ProtocolJsonContext.Default.AgentResponse);
         Assert.Equal("""{"type":"sharedVolumeSize","protocolVersion":1,"sizeBytes":5}""", json);
         Assert.Equal(response.Value, System.Text.Json.JsonSerializer.Deserialize(json, ProtocolJsonContext.Default.AgentResponse).Value);
+    }
+
+    [Fact]
+    public void FormatSharedVolume_AbandonAfterFailedMkfs_IsWrittenOnlyWhenTrue()
+    {
+        var abandon = new FormatSharedVolumeRequest { Name = "pvc-a", Generation = 3, Action = SharedFormatAction.Abandon, AfterFailedMkfs = true };
+        var json = System.Text.Encoding.UTF8.GetString(ProtocolCodec.Encode(new AgentRequest(abandon)));
+        Assert.Contains("\"afterFailedMkfs\":true", json);
+        var plain = System.Text.Encoding.UTF8.GetString(ProtocolCodec.Encode(new AgentRequest(abandon with { AfterFailedMkfs = false })));
+        Assert.DoesNotContain("afterFailedMkfs", plain);
+        var decoded = Assert.IsType<AgentRequest>(ProtocolCodec.DecodeRequest(System.Text.Encoding.UTF8.GetBytes(json)).Value);
+        Assert.True(Assert.IsType<FormatSharedVolumeRequest>(decoded.Value).AfterFailedMkfs);
     }
 }
