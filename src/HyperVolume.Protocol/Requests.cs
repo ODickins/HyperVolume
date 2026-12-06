@@ -156,4 +156,15 @@ public union AgentRequest(
     DeleteVolumeRequest,
     CapacityRequest,
     ListVolumesRequest,
-    GetVolumeRequest);
+    GetVolumeRequest,
+    CreateSharedVolumeRequest,
+    AttachSharedVolumeRequest,
+    FormatSharedVolumeRequest,
+    DetachSharedVolumeRequest,
+    ResizeSharedVolumeRequest,
+    DeleteSharedVolumeRequest,
+    GetSharedVolumeRequest,
+    GetSharedVolumeSizeRequest,
+    GetSharedNodeStatusRequest,
+    GetSharedClusterRecordRequest,
+    PutSharedClusterRecordRequest);

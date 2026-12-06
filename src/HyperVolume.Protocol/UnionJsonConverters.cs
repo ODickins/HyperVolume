@@ -55,6 +55,39 @@ public sealed class AgentRequestJsonConverter : JsonConverter<AgentRequest>
             case GetVolumeRequest get:
                 JsonSerializer.Serialize(writer, get, ProtocolJsonContext.Default.GetVolumeRequest);
                 break;
+            case CreateSharedVolumeRequest createShared:
+                JsonSerializer.Serialize(writer, createShared, ProtocolJsonContext.Default.CreateSharedVolumeRequest);
+                break;
+            case AttachSharedVolumeRequest attachShared:
+                JsonSerializer.Serialize(writer, attachShared, ProtocolJsonContext.Default.AttachSharedVolumeRequest);
+                break;
+            case FormatSharedVolumeRequest formatShared:
+                JsonSerializer.Serialize(writer, formatShared, ProtocolJsonContext.Default.FormatSharedVolumeRequest);
+                break;
+            case DetachSharedVolumeRequest detachShared:
+                JsonSerializer.Serialize(writer, detachShared, ProtocolJsonContext.Default.DetachSharedVolumeRequest);
+                break;
+            case ResizeSharedVolumeRequest resizeShared:
+                JsonSerializer.Serialize(writer, resizeShared, ProtocolJsonContext.Default.ResizeSharedVolumeRequest);
+                break;
+            case DeleteSharedVolumeRequest deleteShared:
+                JsonSerializer.Serialize(writer, deleteShared, ProtocolJsonContext.Default.DeleteSharedVolumeRequest);
+                break;
+            case GetSharedVolumeRequest getShared:
+                JsonSerializer.Serialize(writer, getShared, ProtocolJsonContext.Default.GetSharedVolumeRequest);
+                break;
+            case GetSharedVolumeSizeRequest getSharedSize:
+                JsonSerializer.Serialize(writer, getSharedSize, ProtocolJsonContext.Default.GetSharedVolumeSizeRequest);
+                break;
+            case GetSharedNodeStatusRequest getNodeStatus:
+                JsonSerializer.Serialize(writer, getNodeStatus, ProtocolJsonContext.Default.GetSharedNodeStatusRequest);
+                break;
+            case GetSharedClusterRecordRequest getRecord:
+                JsonSerializer.Serialize(writer, getRecord, ProtocolJsonContext.Default.GetSharedClusterRecordRequest);
+                break;
+            case PutSharedClusterRecordRequest putRecord:
+                JsonSerializer.Serialize(writer, putRecord, ProtocolJsonContext.Default.PutSharedClusterRecordRequest);
+                break;
             default:
                 throw new JsonException("Cannot serialise an empty AgentRequest.");
         }
@@ -109,6 +142,30 @@ public sealed class AgentResponseJsonConverter : JsonConverter<AgentResponse>
                 break;
             case VolumeInfoResponse info:
                 JsonSerializer.Serialize(writer, info, ProtocolJsonContext.Default.VolumeInfoResponse);
+                break;
+            case SharedVolumeResponse sharedVolume:
+                JsonSerializer.Serialize(writer, sharedVolume, ProtocolJsonContext.Default.SharedVolumeResponse);
+                break;
+            case SharedVolumeAttachedResponse sharedAttached:
+                JsonSerializer.Serialize(writer, sharedAttached, ProtocolJsonContext.Default.SharedVolumeAttachedResponse);
+                break;
+            case SharedVolumeFormatResponse sharedFormat:
+                JsonSerializer.Serialize(writer, sharedFormat, ProtocolJsonContext.Default.SharedVolumeFormatResponse);
+                break;
+            case SharedVolumeInfoResponse sharedInfo:
+                JsonSerializer.Serialize(writer, sharedInfo, ProtocolJsonContext.Default.SharedVolumeInfoResponse);
+                break;
+            case SharedVolumeSizeResponse sharedSize:
+                JsonSerializer.Serialize(writer, sharedSize, ProtocolJsonContext.Default.SharedVolumeSizeResponse);
+                break;
+            case SharedNodeStatusResponse nodeStatus:
+                JsonSerializer.Serialize(writer, nodeStatus, ProtocolJsonContext.Default.SharedNodeStatusResponse);
+                break;
+            case SharedClusterRecordResponse record:
+                JsonSerializer.Serialize(writer, record, ProtocolJsonContext.Default.SharedClusterRecordResponse);
+                break;
+            case SharedRefusedResponse sharedRefused:
+                JsonSerializer.Serialize(writer, sharedRefused, ProtocolJsonContext.Default.SharedRefusedResponse);
                 break;
             case PongResponse pong:
                 JsonSerializer.Serialize(writer, pong, ProtocolJsonContext.Default.PongResponse);
