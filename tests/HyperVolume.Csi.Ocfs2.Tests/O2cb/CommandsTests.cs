@@ -142,7 +142,7 @@ public class LeaveScriptTests
         Assert.Contains("After=network-online.target\n", unit, StringComparison.Ordinal);
         Assert.Contains("Before=kubepods.slice kubelet.service containerd.service k3s.service k3s-agent.service\n", unit, StringComparison.Ordinal);
         Assert.Contains($"TimeoutStopSec={LeaveScript.TimeoutStopSec}\n", unit, StringComparison.Ordinal);
-        Assert.True(LeaveScript.TimeoutStopSec >= 72 + (20 * 9), "the unit's stop timeout covers the script's bound for 9 mounts");
+        Assert.True(LeaveScript.TimeoutStopSec >= LeaveScript.FixedBoundSec + (20 * 8), "the unit's stop timeout covers the script's bound for 8 mounts");
         Assert.Contains("[Install]\nWantedBy=multi-user.target\n", unit, StringComparison.Ordinal);
     }
 
@@ -280,9 +280,12 @@ public class LeaveScriptTests
     {
         var script = LeaveScript.Script("hvocfs2");
         Assert.DoesNotContain("\"$p\"/fd/*", script, StringComparison.Ordinal);
-        Assert.Equal(3, Count(script, "timeout 20 ls -l"));
+        Assert.Equal(3, Count(script, "timeout 15 ls -l"));
+        Assert.Equal(1, Count(script, "timeout 15 sh -c \"$maps_scan\""));            // the maps read is bounded too
+        Assert.Equal(8 * LeaveScript.ScanTimeoutSec + 12, LeaveScript.FixedBoundSec);
         Assert.Contains("timeout 10 umount", script, StringComparison.Ordinal);
-        Assert.Equal(1, Count(script, "users > "));                                  // one scan for all mounts
+        Assert.Equal(2, Count(script, "users > "));                                  // one scan for all mounts, again before KILL
+        Assert.Equal(2, Count(script, "other_namespace_holders > "));
         Assert.Contains("findmnt -ln -t ocfs2 -o TARGET", script, StringComparison.Ordinal); // list output: no \x20 escapes
     }
 

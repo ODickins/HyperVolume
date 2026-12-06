@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Grpc.Core;
 using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.FakeAgent;
@@ -116,5 +117,91 @@ public sealed class ReviewRound3Tests : IDisposable
 
         Assert.Equal(StatusCode.Aborted, again.Code);
         Assert.Contains(node.Staging("pvc-1"), node.Mounter.Unmounted);
+    }
+
+    // 3. KILL goes only to processes found again after the TERM grace: a process that exits on TERM is never killed.
+    [Fact]
+    public void Script_KillsOnlyTheProcessesStillUsingAMount_AfterTheGrace()
+    {
+        var dir = Directory.CreateTempSubdirectory("ocfs2-leave-recompute").FullName;
+        var mount = Path.Combine(dir, "mnt");
+        Directory.CreateDirectory(mount);
+        using var child = Process.Start(new ProcessStartInfo("/bin/sleep", ["60"]) { WorkingDirectory = mount })!;
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "findmnt"), $"#!/bin/sh\n[ -f '{dir}/umounted' ] && exit 1\nprintf '%s\\n' '{mount}'\n");
+            // Records, and really delivers TERM to our own child (it exits), never KILL.
+            File.WriteAllText(Path.Combine(dir, "kill"),
+                $"#!/bin/sh\necho \"$@\" >> '{dir}/killed'\n[ \"$1\" = -TERM ] && [ \"$2\" = {child.Id} ] && /bin/kill -TERM {child.Id}\nexit 0\n");
+            File.WriteAllText(Path.Combine(dir, "umount"), $"#!/bin/sh\necho \"$@\" >> '{dir}/umounted'\n");
+            File.WriteAllText(Path.Combine(dir, "sleep"), "#!/bin/sh\n/bin/sleep 0.5\n");
+            foreach (var tool in new[] { "findmnt", "kill", "umount", "sleep" })
+            {
+                File.SetUnixFileMode(Path.Combine(dir, tool), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            var script = LeaveScript.Script("hvocfs2").Replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", $"PATH={dir}:/usr/sbin:/usr/bin:/sbin:/bin", StringComparison.Ordinal)
+                .Replace("kill \"-$1\"", $"{dir}/kill \"-$1\"", StringComparison.Ordinal)
+                .Replace("/sys/kernel/config/cluster/", $"{dir}/nocluster/", StringComparison.Ordinal);
+            var path = Path.Combine(dir, "leave.sh");
+            File.WriteAllText(path, script);
+            using var sh = Process.Start(new ProcessStartInfo("/bin/sh", [path]) { RedirectStandardError = true, RedirectStandardOutput = true })!;
+            Assert.True(sh.WaitForExit(90_000));
+            Assert.Equal(0, sh.ExitCode);
+
+            var killed = File.ReadAllLines(Path.Combine(dir, "killed"));
+            Assert.Contains($"-TERM {child.Id}", killed);
+            Assert.DoesNotContain($"-KILL {child.Id}", killed);
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill();
+            }
+
+            child.WaitForExit();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // 3. The second pass: container processes only, a namespace counted as read only after a read worked, maps bounded.
+    [Fact]
+    public void Script_SecondPass_IsForContainerProcesses_AndCountsANamespaceOnlyOnceRead()
+    {
+        var script = LeaveScript.Script("hvocfs2");
+        Assert.Contains("in_container \"$p\" || continue", script, StringComparison.Ordinal);
+        Assert.Contains("*kubepods*|*containerd*|*crio*|*docker*|*libpod*", script, StringComparison.Ordinal);
+        Assert.Contains("readheld) seen=\"$seen $ns \"; held=\"$held $ns \"", script, StringComparison.Ordinal);
+        Assert.Contains("read) seen=\"$seen $ns \"", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("seen=\"$seen $ns \"\n                if [ -r", script, StringComparison.Ordinal); // not before the read
+        Assert.Contains("timeout 15 sh -c \"$maps_scan\"", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Script_InContainer_ReadsTheCgroup()
+    {
+        // Run only in_container from the script against fake /proc/<pid>/cgroup files.
+        var dir = Directory.CreateTempSubdirectory("ocfs2-incontainer").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "11"));
+            File.WriteAllText(Path.Combine(dir, "11", "cgroup"), "0::/kubepods.slice/kubepods-besteffort.slice/cri-containerd-abc.scope\n");
+            Directory.CreateDirectory(Path.Combine(dir, "12"));
+            File.WriteAllText(Path.Combine(dir, "12", "cgroup"), "0::/system.slice/sshd.service\n");
+            var script = LeaveScript.Script("hvocfs2");
+            var function = script[script.IndexOf("in_container() {", StringComparison.Ordinal)..];
+            function = function[..(function.IndexOf("\n}\n", StringComparison.Ordinal) + 3)].Replace("/proc/", dir + "/", StringComparison.Ordinal);
+            var path = Path.Combine(dir, "t.sh");
+            File.WriteAllText(path, function + "in_container 11 && echo 11\nin_container 12 && echo 12\nin_container 13 && echo 13\nexit 0\n");
+            using var sh = Process.Start(new ProcessStartInfo("/bin/sh", [path]) { RedirectStandardOutput = true })!;
+            var output = sh.StandardOutput.ReadToEnd();
+            sh.WaitForExit();
+            Assert.Equal("11\n", output);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

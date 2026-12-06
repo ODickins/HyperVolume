@@ -345,8 +345,10 @@ the release that ships the shared-volume requests (agent and driver are installe
   harmless). The shutdown unit `hypervolume-ocfs2-leave.service` runs `/opt/hypervolume/ocfs2-leave.sh` after kubelet and
   the runtime stop (never signals PID 1 or, in its second pass, the host mount namespace); installed for the record's
   cluster, it stops only that cluster's heartbeat regions, and only when the final OCFS2 mount table is empty. One
-  bounded scan covers every mount (three link listings of ≤ 20 s, 12 s of grace, ≤ 10 s per umount, twice), inside
-  `TimeoutStopSec=270`. The unit is removed with `systemctl disable` (no `--now`: stopping it would run the script),
+  bounded scan covers every mount; KILL goes only to the processes found again after the TERM grace; the second pass
+  signals only container processes (cgroup kubepods, containerd, CRI-O, Docker, libpod) and counts a namespace as read
+  only once its mountinfo read worked. Bound: eight scans of ≤ 15 s (the maps read under `timeout` too), 12 s of grace,
+  ≤ 10 s per umount (twice), inside `TimeoutStopSec=300` (8 mounts). The unit is removed with `systemctl disable` (no `--now`: stopping it would run the script),
   the files deleted, then `daemon-reload`.
 - **Image:** `ghcr.io/odickins/hypervolume-ocfs2`, Debian trixie-slim + ocfs2-tools (1.8.8 in trixie) + util-linux, the
   binary AOT for linux-x64 (glibc) built on the same base; build-time checks: ocfs2-tools ≥ 1.8.7, `mkfs.ocfs2 -U`, the
