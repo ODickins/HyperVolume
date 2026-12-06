@@ -406,7 +406,7 @@ public sealed class FakeLeases : INodeLeases
             Published.Add(state);
         }
 
-        ByNodeName[state.NodeName] = new PeerLease(state.NodeName, state.AppliedGeneration, state.Ready, state.Sizes, DateTimeOffset.UtcNow);
+        ByNodeName[state.NodeName] = new PeerLease(state.NodeName, state.VmId, state.AppliedGeneration, state.Ready, state.Sizes, DateTimeOffset.UtcNow);
         return Task.FromResult<LeasePublishResult>(new LeasePublished());
     }
 }

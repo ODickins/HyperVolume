@@ -4,6 +4,7 @@ using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Devices;
 using HyperVolume.Csi.FakeAgent;
 using HyperVolume.Csi.Ocfs2.Configuration;
+using HyperVolume.Csi.Ocfs2.Kubernetes;
 using HyperVolume.Csi.Ocfs2.O2cb;
 using HyperVolume.Protocol;
 
@@ -116,6 +117,26 @@ public sealed class ReviewRound2Tests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    // 7. A Lease speaks for a node only under that node's own Lease name, and carries its VM ID for the rules to check.
+    [Fact]
+    public void ToPeer_ReadsTheVmId_AndIgnoresALeaseNotNamedForItsNode()
+    {
+        static LeaseObject Lease(string name, string? vmId) => new(
+            new LeaseMeta(name, "ns", null, new Dictionary<string, string>
+            {
+                [HyperVolume.Csi.Ocfs2.Rules.NodeLeaseNames.NodeName] = "node-b",
+                [HyperVolume.Csi.Ocfs2.Rules.NodeLeaseNames.AppliedGeneration] = "7",
+                [HyperVolume.Csi.Ocfs2.Rules.NodeLeaseNames.Ready] = "true",
+                [HyperVolume.Csi.Ocfs2.Rules.NodeLeaseNames.VmId] = vmId ?? "not-a-guid",
+            }, null),
+            new LeaseSpec("node-b", 40, null));
+
+        var peer = KubernetesNodeLeases.ToPeer(Lease(HyperVolume.Csi.Ocfs2.Rules.NodeLeaseNames.For("node-b"), TestIds.Vm2.ToString("D")));
+        Assert.Equal(TestIds.Vm2, peer!.VmId);
+        Assert.Null(KubernetesNodeLeases.ToPeer(Lease(HyperVolume.Csi.Ocfs2.Rules.NodeLeaseNames.For("node-b"), null))!.VmId);
+        Assert.Null(KubernetesNodeLeases.ToPeer(Lease("hypervolume-ocfs2-forged", TestIds.Vm2.ToString("D"))));
     }
 
     private sealed class RecordingExec : IExec

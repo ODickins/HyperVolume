@@ -162,7 +162,7 @@ public sealed class ExpandTests : IDisposable
         _node.Expander.ExpandAsync(new Ocfs2ExpandRequest(NodeHarness.IdOf("pvc-1"), _node.Staging("pvc-1"), _node.Staging("pvc-1"), bytes, 0), CancellationToken.None);
 
     private void Lease(string node, long size) =>
-        _node.Leases.ByNodeName[node] = new PeerLease(node, 1, true, new Dictionary<string, long> { ["pvc-1"] = size }, DateTimeOffset.UtcNow);
+        _node.Leases.ByNodeName[node] = new PeerLease(node, node == "node-1" ? TestIds.Vm2 : TestIds.Vm1, 1, true, new Dictionary<string, long> { ["pvc-1"] = size }, DateTimeOffset.UtcNow);
 
     [Fact]
     public async Task Expand_Resizes_Rescans_WaitsForEverySlotmapNode_ThenTunefs()

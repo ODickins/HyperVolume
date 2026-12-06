@@ -319,17 +319,22 @@ the release that ships the shared-volume requests (agent and driver are installe
   (two `debugfs.ocfs2 -R hb` reads; every other advancing number's Lease must report `appliedGeneration` ≥ the generation
   that added this node; this node's own slot advancing waits deadThreshold × 2 s + 10 s, then refuses) → `o2cb
   start-heartbeat` → the record re-read and late joiners added (two nodes passing the barrier together) → ready. Online
-  additions write `ipv4_port`, `ipv4_address`, then `num` (o2nm refuses `num` first), a half-made node dir removed on failure.
+  additions write `ipv4_port`, `ipv4_address`, then `num` (o2nm refuses `num` first, and any of the three a second time
+  with EBUSY), a half-made node dir removed on failure and removed and made again when found with one of them set.
   Steady state: the record polled every 5 s (additions applied online, changes to live entries →
   not ready), the per-node Lease `hypervolume-ocfs2-<node>-<hash>` renewed every 10 s (`appliedGeneration`, `vmId`,
-  `ready`, `sizes`), devices rescanned when a peer's `sizes` or `getSharedVolumeSize` (60 s fallback) show a larger size.
+  `ready`, `sizes`, `nodeName`), devices rescanned when a peer's `sizes` or `getSharedVolumeSize` (60 s fallback) show a
+  larger size. The barrier and Grow trust a Lease only under its node's own name and with `nodeName` and `vmId` equal to
+  the record entry's (any node's service account can write any node Lease: create can't be narrowed by name, and the
+  names follow node names the chart can't know); the resizer's leader-election Role is limited to
+  `external-resizer-ocfs2-hypervolume-io`.
 - **NodeStage** (`Staging/Ocfs2Stager.cs`): o2cb ready (`Unavailable`) → `attachSharedVolume` → device, size never below
   the agent's (one rescan, else `Aborted`) → identity (D17: warn semantics when Hyper-V reports no disk ID) → formatted:
   recorded UUID and superblock size ≤ device, then `Mount`; else the D7 claim: ours → blank checks on an O_EXCL fd →
   `renew {uuid}` → mkfs (pinned arguments, `-U`, never `-F`, renewals every 60 s) → checked flush → `done`; a signature
   with the claim's `uuid` or the agent's `previousUuid` → `wipefs -a` and mkfs again; anything else → `abandon` +
   refuse; mkfs failure → checked flush → `abandon afterFailedMkfs`. Never `Mount` while unformatted. After mount: host
-  view, then the post-mount size check (`getSharedVolumeSize`; still smaller → unmount + `Aborted`). Slot exhaustion →
+  view, then the post-mount size check (`getSharedVolumeSize`; still smaller, or the read fails → unmount + `Aborted`). Slot exhaustion →
   event, best-effort detach, `FailedPrecondition`. The table is `Rules/Ocfs2StageRules.cs`.
 - **NodeUnstage / Publish / stats / health:** OCFS2 copies on the unchanged interfaces (§7's teardown order;
   `detachSharedVolume`). **NodeExpand:** `resizeSharedVolume` → rescan → own size in the Lease → `Grow`: ≤ 90 s until
@@ -338,7 +343,11 @@ the release that ships the shared-volume requests (agent and driver are installe
   any mount namespace → stay; else rmdir regions → nodes → cluster (EBUSY → refused, never forced) → remove the
   shutdown unit (not while the host shuts down) → `detachSharedVolume(o2hb)` (unreachable agent: stays attached,
   harmless). The shutdown unit `hypervolume-ocfs2-leave.service` runs `/opt/hypervolume/ocfs2-leave.sh` after kubelet and
-  the runtime stop (never signals PID 1 or, in its second pass, the host mount namespace).
+  the runtime stop (never signals PID 1 or, in its second pass, the host mount namespace); installed for the record's
+  cluster, it stops only that cluster's heartbeat regions, and only when the final OCFS2 mount table is empty. One
+  bounded scan covers every mount (three link listings of ≤ 20 s, 12 s of grace, ≤ 10 s per umount, twice), inside
+  `TimeoutStopSec=270`. The unit is removed with `systemctl disable` (no `--now`: stopping it would run the script),
+  the files deleted, then `daemon-reload`.
 - **Image:** `ghcr.io/odickins/hypervolume-ocfs2`, Debian trixie-slim + ocfs2-tools (1.8.8 in trixie) + util-linux, the
   binary AOT for linux-x64 (glibc) built on the same base; build-time checks: ocfs2-tools ≥ 1.8.7, `mkfs.ocfs2 -U`, the
   pinned mkfs arguments accepted, every tool resolves, no missing library.

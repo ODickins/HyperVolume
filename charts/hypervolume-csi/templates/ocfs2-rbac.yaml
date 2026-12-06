@@ -49,6 +49,10 @@ roleRef:
   kind: ClusterRole
   name: hypervolume-ocfs2-node
 ---
+# Not narrowed with resourceNames: each node's Lease is named after its Kubernetes node
+# (hypervolume-ocfs2-<node>-<hash>), which the chart can't know, create can't be restricted by name, and the join barrier
+# and Grow list every node's Lease. Instead a Lease only counts when it has its node's own name and its nodeName and vmId
+# annotations equal the cluster record's entry (written by the agents from the socket's VM ID); others are ignored.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -137,9 +141,15 @@ metadata:
   labels:
     {{- $resizer | nindent 4 }}
 rules:
+  # external-resizer's leader-election Lease is external-resizer-<driver name, non-alphanumerics as dashes>; only that
+  # one (create can't be restricted by name).
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
-    verbs: ["get", "watch", "list", "delete", "update", "create"]
+    resourceNames: ["external-resizer-ocfs2-hypervolume-io"]
+    verbs: ["get", "watch", "list", "delete", "update"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
