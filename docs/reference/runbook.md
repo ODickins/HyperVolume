@@ -633,6 +633,15 @@ that can't run OCFS2 gets no topology labels; `kubectl describe node <node>` sho
 (`Ocfs2PreflightFailed`, `Ocfs2NotReady`, `Ocfs2RegistrationRefused`, `Ocfs2JoinBarrier`). The pod's `/readyz` lists the
 reason too. Example workload: [`deploy/examples/ocfs2-rwx.yaml`](../../deploy/examples/ocfs2-rwx.yaml).
 
+**Re-join of an already-registered node** (after a reboot, a driver restart without a kernel cluster, a leave): the
+join barrier waits conservatively. A node already in the record takes the record's **current** generation as its
+requirement (not the older one that first added it), so every live peer (its heartbeat slot advancing, or its Lease
+ready and renewed within 30 s) must have applied the newest record before this node starts its heartbeat. Peers apply a
+new generation within one 5 s poll, so this normally adds seconds; a peer that is alive but can't publish its Lease
+(API server unreachable from it) holds the re-join until it can, and the event `Ocfs2JoinBarrier` names it. If the
+node's own previous heartbeat is still running (a quick re-join), it also waits up to deadThreshold × 2 s + 10 s for it
+to stop.
+
 **In pods:** `fsGroupChangePolicy: OnRootMismatch` (a recursive chown of a shared volume is slow and races other nodes).
 **fcntl (POSIX) locks are node-local on OCFS2** (flock is cluster-wide): SQLite and other fcntl-locking programs must not
 share a database across nodes.
@@ -640,6 +649,15 @@ share a database across nodes.
 **Drain before reboot:** always `kubectl drain <node> --ignore-daemonsets` before rebooting an OCFS2 node. An undrained
 reboot still unmounts and leaves through the shutdown unit `hypervolume-ocfs2-leave.service` (runs after kubelet and the
 runtime stop), but a hard reset makes the peers wait out deadThreshold.
+
+**Guest shutdown time bound.** A host-initiated guest shutdown (VMMS on host shutdown, a failover-cluster VM resource
+taken offline with the shut-down action, a drain) waits for the whole guest shutdown: kubelet's graceful node shutdown
+(`shutdownGracePeriod`, when configured), the pods' termination grace, the container runtime stopping, then the leave
+script, which is bounded by `TimeoutStopSec=300` (eight scans of ≤ 15 s, 12 s of grace, ≤ 10 s per OCFS2 mount for
+each of two umounts: 8 mounts fit). Keep the sum below the host's limits, or Hyper-V turns the VM off mid-leave (the
+peers then wait out deadThreshold as after a hard reset): the cluster VM resource's offline and pending timeouts
+(`Get-ClusterResource <vm> | Format-List *Timeout*`, `OfflineAction`) and the time VMMS waits for guests at host
+shutdown. The real-host timing is item 18 in `docs/testing/test-progress.md` §9b.
 
 ### 13.4 Opt a node out (leave)
 1. Drain the node's OCFS2 pods (`kubectl drain <node> --ignore-daemonsets`, or move them).
