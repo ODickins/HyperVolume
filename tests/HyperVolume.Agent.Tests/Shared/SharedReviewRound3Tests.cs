@@ -85,10 +85,9 @@ public sealed class SharedReviewRound3Tests : IDisposable
         _f.Time.Advance(PendingSharedAttaches.PendingFor);
         Assert.True(pending.MayRelease(key, _f.Vm.Id));
 
-        // An attach call still running blocks its own (volume, VM), until it ends; Clear never drops it meanwhile.
+        // An attach call still running blocks its own (volume, VM), until it ends.
         var running = new TaskCompletionSource<DiskAttachResult>();
         pending.Add(key, _f.Vm.Id, running.Task);
-        pending.Clear(key, _f.Vm.Id);
         Assert.False(pending.MayRelease(key, _f.Vm.Id));
         Assert.True(pending.IsPending(key, _f.Vm.Id));
         Assert.True(pending.MayRelease(_f.Key("pvc-b"), _f.Vm.Id));

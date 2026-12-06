@@ -258,20 +258,4 @@ public sealed class SharedReviewRound6Tests : IDisposable
         Assert.Equal(ErrorCode.NoFreeSlot, CodeOf(await _f.Attach("pvc-a")));
         Assert.Null(await LeaseOf("pvc-a", _f.Vm.Id));
     }
-
-    // ---- 6: Clear never drops a re-armed entry ----
-
-    [Fact]
-    public void Clear_NeverDropsAnEntryReArmedAfterAnIndefiniteEnd()
-    {
-        var pending = new PendingSharedAttaches(_f.Time);
-        _f.Time.Advance(PendingSharedAttaches.PendingFor);
-        var key = _f.Key("pvc-a");
-        pending.Add(key, _f.Vm.Id, Task.FromResult<DiskAttachResult>(HyperVError.Timeout("job wait (test)")));
-
-        pending.Clear(key, _f.Vm.Id);
-
-        Assert.True(pending.IsPending(key, _f.Vm.Id));
-        Assert.False(pending.MayRelease(key, _f.Vm.Id));
-    }
 }

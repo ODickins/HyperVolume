@@ -86,19 +86,18 @@ public sealed class GuardedSharedDiskHost : ISharedDiskHost
             _pending?.Add(parsed.Key, vmId, call);
             throw;
         }
+        catch (Exception ex) when (call is not null)
+        {
+            // Hyper-V was asked and the call failed without an answer: the attach may still have taken effect.
+            _pending?.Add(parsed.Key, vmId, call);
+            return HyperVError.Timeout($"attaching shared disk {path} to VM {vmId} failed without an answer ({ex.Message}); it may still complete");
+        }
 
         // A timed-out attach Hyper-V was asked to do may still complete: until it provably can't, the VM's holder lease is
         // never released. A breaker refusal (the call never started) records nothing.
-        if (_pending is not null && call is not null)
+        if (_pending is not null && call is not null && result.Value is HyperVError { TimedOut: true })
         {
-            if (result.Value is HyperVError { TimedOut: true })
-            {
-                _pending.Add(parsed.Key, vmId, call);
-            }
-            else if (result.Value is AttachedVirtualDisk)
-            {
-                _pending.Clear(parsed.Key, vmId);
-            }
+            _pending.Add(parsed.Key, vmId, call);
         }
 
         return result;

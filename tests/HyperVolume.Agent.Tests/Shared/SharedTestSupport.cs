@@ -30,6 +30,9 @@ public sealed class FakeSharedDiskHost(FakeHyperVHost hyperV) : ISharedDiskHost
     /// <summary>When set, attaches hang until it completes (an abandoned call), then attach.</summary>
     public TaskCompletionSource? AttachHang { get; set; }
 
+    /// <summary>Runs at the start of every attach call (tests interleave other events with it).</summary>
+    public Action? DuringAttach { get; set; }
+
     /// <summary>With <see cref="AttachHang"/>: the hung call ends cancelled when its token fires.</summary>
     public bool AttachHangObservesToken { get; set; }
 
@@ -82,6 +85,7 @@ public sealed class FakeSharedDiskHost(FakeHyperVHost hyperV) : ISharedDiskHost
     public async Task<DiskAttachResult> AttachSharedDiskAsync(Guid vmId, string path, CancellationToken cancellationToken)
     {
         Calls.Add($"attach {vmId}");
+        DuringAttach?.Invoke();
         if (AttachHang is { } hang)
         {
             // Stuck in Hyper-V (ignores its token, as a hung native call does, unless AttachHangObservesToken: the call then

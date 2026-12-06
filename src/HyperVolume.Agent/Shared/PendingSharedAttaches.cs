@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using HyperVolume.Agent.HyperV;
 
 namespace HyperVolume.Agent.Shared;
@@ -11,11 +10,12 @@ namespace HyperVolume.Agent.Shared;
 /// <list type="bullet">
 /// <item>the agent started less than <see cref="PendingFor"/> ago (an attach from before the start may still complete;
 /// nothing about it is known, so every volume and VM counts, with no seeding and no lease read);</item>
-/// <item>an entry exists for that (volume, VM): <see cref="GuardedSharedDiskHost"/> adds one when an attach Hyper-V was
-/// asked to do timed out or its caller cancelled it. It is removed only when that call ends with a definite answer
-/// (attached, no free slot, a Hyper-V error that isn't a timeout); a call that ends timed out, cancelled or faulted (its job
-/// may still run) re-arms it for <see cref="PendingFor"/> from then;</item>
-/// <item>a recorded attach call for that same (volume, VM) is still running.</item>
+/// <item>the pair is pending (<see cref="IsPending"/>): <see cref="GuardedSharedDiskHost"/> records each attach call
+/// Hyper-V was asked to do that timed out, failed without an answer or was cancelled by its caller. Each recorded call
+/// protects the pair on its own: while it runs, and after it ended without a definite answer (timed out, cancelled,
+/// faulted: its job may still run) for <see cref="PendingFor"/> from that end. A definite end (attached, no free slot, a
+/// Hyper-V error that isn't a timeout) drops only that call's protection, never another call's, and a new call never
+/// shortens what an earlier one still holds.</item>
 /// </list>
 /// A release decided from a VM listing must also see that no recorded call for the pair ended after it took
 /// <see cref="EndSnapshot"/> (before the listing; <see cref="EndedSince"/>): a call that ended with the disk attached in
@@ -27,17 +27,17 @@ namespace HyperVolume.Agent.Shared;
 public sealed class PendingSharedAttaches
 {
     /// <summary>
-    /// How long a possibly running attach counts as pending, and the startup window: past the longest job wait (5 min at the
-    /// 300 s maximum <c>HyperVTimeoutSeconds</c>) plus the guard's budget and margin.
+    /// How long a call that ended without a definite answer keeps its pair pending, and the startup window: past the
+    /// longest job wait (5 min at the 300 s maximum <c>HyperVTimeoutSeconds</c>) plus the guard's budget and margin.
     /// </summary>
     public static readonly TimeSpan PendingFor = TimeSpan.FromMinutes(15);
 
     private readonly TimeProvider _time;
     private readonly SharedVolumeLocks? _locks;
     private readonly DateTimeOffset _startedUtc;
-    private readonly ConcurrentDictionary<(SharedVolumeKey Key, Guid VmId), Entry> _pending = new();
-    private readonly ConcurrentDictionary<(SharedVolumeKey Key, Guid VmId), int> _running = new();
-    private readonly ConcurrentDictionary<(SharedVolumeKey Key, Guid VmId), long> _lastEnd = new();
+    private readonly Lock _lock = new();
+    private readonly Dictionary<(SharedVolumeKey Key, Guid VmId), List<RecordedCall>> _calls = [];
+    private readonly Dictionary<(SharedVolumeKey Key, Guid VmId), (long Sequence, DateTimeOffset AtUtc)> _lastEnd = [];
     private long _endSequence;
 
     public PendingSharedAttaches(TimeProvider timeProvider, SharedVolumeLocks? locks = null)
@@ -51,79 +51,97 @@ public sealed class PendingSharedAttaches
     /// <summary>The agent started less than <see cref="PendingFor"/> ago: no holder lease is released anywhere.</summary>
     public bool InStartupWindow => _time.GetUtcNow() < _startedUtc + PendingFor;
 
-    /// <summary>Recorded attach calls for (volume, VM) that haven't ended yet (abandoned by the guard, or cancelled by their caller).</summary>
-    public int RunningFor(SharedVolumeKey key, Guid vmId) => _running.TryGetValue((key, vmId), out var count) ? count : 0;
-
     /// <summary>The end counter now: take it before the VM listing a release will be decided from.</summary>
-    public long EndSnapshot => Interlocked.Read(ref _endSequence);
+    public long EndSnapshot
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _endSequence;
+            }
+        }
+    }
+
+    /// <summary>Recorded attach calls for (volume, VM) that haven't ended yet (abandoned by the guard, or cancelled by their caller).</summary>
+    public int RunningFor(SharedVolumeKey key, Guid vmId)
+    {
+        lock (_lock)
+        {
+            return _calls.TryGetValue((key, vmId), out var calls) ? calls.Count(c => c.Running) : 0;
+        }
+    }
+
+    /// <summary>A recorded attach call for (volume, VM) is running, or ended without a definite answer less than <see cref="PendingFor"/> ago.</summary>
+    public bool IsPending(SharedVolumeKey key, Guid vmId)
+    {
+        lock (_lock)
+        {
+            return Prune((key, vmId)) is { Count: > 0 };
+        }
+    }
 
     /// <summary>A recorded attach call for (volume, VM) ended after <paramref name="snapshot"/> was taken.</summary>
-    public bool EndedSince(SharedVolumeKey key, Guid vmId, long snapshot) => _lastEnd.TryGetValue((key, vmId), out var end) && end > snapshot;
+    public bool EndedSince(SharedVolumeKey key, Guid vmId, long snapshot)
+    {
+        lock (_lock)
+        {
+            return _lastEnd.TryGetValue((key, vmId), out var end) && end.Sequence > snapshot;
+        }
+    }
 
     /// <summary>
-    /// Records an attach Hyper-V was asked to do that may still complete. <paramref name="call"/>: the inner call; when it
-    /// ends, the entry is removed on a definite answer and re-armed otherwise, the end is counted and the volume's change
-    /// stamp marked, and only then does the call stop counting as running.
+    /// Records an attach Hyper-V was asked to do that may still complete. <paramref name="call"/>: the inner call. When it
+    /// ends: a definite answer drops this call's protection, anything else keeps it for <see cref="PendingFor"/> from then;
+    /// the end is counted and the volume's change stamp marked in the same step.
     /// </summary>
     public void Add(SharedVolumeKey key, Guid vmId, Task<DiskAttachResult> call)
     {
         ArgumentNullException.ThrowIfNull(call);
         var slot = (key, vmId);
-        var entry = new Entry(_time.GetUtcNow() + PendingFor);
-        _running.AddOrUpdate(slot, 1, (_, count) => count + 1);
-        _pending[slot] = entry;
+        var recorded = new RecordedCall();
+        lock (_lock)
+        {
+            if (!_calls.TryGetValue(slot, out var calls))
+            {
+                _calls[slot] = calls = [];
+            }
+
+            calls.Add(recorded);
+        }
+
         call.ContinueWith(ended =>
         {
-            if (IsDefinite(ended))
+            var definite = IsDefinite(ended);
+            lock (_lock)
             {
-                // Only this entry: a later attempt's own entry stays.
-                _pending.TryRemove(new KeyValuePair<(SharedVolumeKey, Guid), Entry>(slot, entry));
+                var now = _time.GetUtcNow();
+                if (_calls.TryGetValue(slot, out var calls))
+                {
+                    if (definite)
+                    {
+                        calls.Remove(recorded);
+                    }
+                    else
+                    {
+                        recorded.Running = false;
+                        recorded.Until = now + PendingFor;
+                    }
+
+                    Prune(slot);
+                }
+
+                _lastEnd[slot] = (++_endSequence, now);
+                PruneEnds(now);
+
+                // In the same step: whoever sees the call no longer running also sees the end and the change stamp.
+                _locks?.MarkChanged(key);
             }
-            else
-            {
-                _pending.TryUpdate(slot, new Entry(_time.GetUtcNow() + PendingFor), entry);
-            }
-
-            _lastEnd[slot] = Interlocked.Increment(ref _endSequence);
-            _locks?.MarkChanged(key);
-
-            // Last: until here the call counts as running, so no one sees "not running, no entry" too early.
-            _running.AddOrUpdate(slot, 0, (_, count) => count - 1);
-            _running.TryRemove(new KeyValuePair<(SharedVolumeKey, Guid), int>(slot, 0));
-        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        },CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
-    /// <summary>
-    /// A later attach of the same volume to the same VM completed. Only an entry whose last outcome was definite is
-    /// dropped, never one still running or re-armed after a call ended without a definite answer (its job may still add the
-    /// disk again). Definite outcomes already remove their entry, so this only ever drops such leftovers.
-    /// </summary>
-    public void Clear(SharedVolumeKey key, Guid vmId)
-    {
-        if (RunningFor(key, vmId) == 0 && _pending.TryGetValue((key, vmId), out var entry) && entry.Definite)
-        {
-            _pending.TryRemove(new KeyValuePair<(SharedVolumeKey, Guid), Entry>((key, vmId), entry));
-        }
-    }
-
-    public bool IsPending(SharedVolumeKey key, Guid vmId)
-    {
-        if (!_pending.TryGetValue((key, vmId), out var entry))
-        {
-            return false;
-        }
-
-        if (_time.GetUtcNow() < entry.Until)
-        {
-            return true;
-        }
-
-        _pending.TryRemove(new KeyValuePair<(SharedVolumeKey, Guid), Entry>((key, vmId), entry));
-        return false;
-    }
-
-    /// <summary>The VM's holder lease on <paramref name="key"/> may be released: past the startup window, nothing pending and no recorded attach call running for it.</summary>
-    public bool MayRelease(SharedVolumeKey key, Guid vmId) => !InStartupWindow && RunningFor(key, vmId) == 0 && !IsPending(key, vmId);
+    /// <summary>The VM's holder lease on <paramref name="key"/> may be released: past the startup window and nothing pending for the pair.</summary>
+    public bool MayRelease(SharedVolumeKey key, Guid vmId) => !InStartupWindow && !IsPending(key, vmId);
 
     /// <summary><see cref="MayRelease"/> and no recorded call for the pair ended since <paramref name="snapshot"/> (taken before the listing).</summary>
     public bool MayReleaseSince(SharedVolumeKey key, Guid vmId, long snapshot) => MayRelease(key, vmId) && !EndedSince(key, vmId, snapshot);
@@ -132,11 +150,42 @@ public sealed class PendingSharedAttaches
     internal static bool IsDefinite(Task<DiskAttachResult> ended) =>
         ended.IsCompletedSuccessfully && ended.Result.Value is AttachedVirtualDisk or NoFreeScsiSlot or HyperVError { TimedOut: false };
 
-    /// <summary>Reference identity: removal and re-arming touch only the entry they were made for.</summary>
-    private sealed class Entry(DateTimeOffset until, bool definite = false)
+    /// <summary>Drops the pair's calls that no longer protect it (and the pair when none is left). Under the lock.</summary>
+    private List<RecordedCall>? Prune((SharedVolumeKey, Guid) slot)
     {
-        public DateTimeOffset Until { get; } = until;
+        if (!_calls.TryGetValue(slot, out var calls))
+        {
+            return null;
+        }
 
-        public bool Definite { get; } = definite;
+        var now = _time.GetUtcNow();
+        calls.RemoveAll(c => !c.Running && c.Until <= now);
+        if (calls.Count == 0)
+        {
+            _calls.Remove(slot);
+            return null;
+        }
+
+        return calls;
+    }
+
+    /// <summary>Forgets ends older than <see cref="PendingFor"/> of pairs with nothing running. Under the lock.</summary>
+    private void PruneEnds(DateTimeOffset now)
+    {
+        foreach (var (slot, end) in _lastEnd.ToList())
+        {
+            if (now - end.AtUtc > PendingFor && !(_calls.TryGetValue(slot, out var calls) && calls.Any(c => c.Running)))
+            {
+                _lastEnd.Remove(slot);
+            }
+        }
+    }
+
+    /// <summary>One recorded call: running until it ends; after an indefinite end, protecting until <see cref="Until"/>.</summary>
+    private sealed class RecordedCall
+    {
+        public bool Running { get; set; } = true;
+
+        public DateTimeOffset Until { get; set; }
     }
 }
