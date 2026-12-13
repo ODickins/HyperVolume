@@ -124,6 +124,9 @@ helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace 
 # k3s: the same plus the preset
 helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace --set image.registry=<registry/namespace> \
   -f charts/hypervolume-csi/values.k3s.yaml
+# MicroK8s: its kubelet root is /var/snap/microk8s/common/var/lib/kubelet, so use the preset (and microk8s helm/kubectl)
+microk8s helm install hypervolume-csi charts/hypervolume-csi -n "$NS" --create-namespace --set image.registry=<registry/namespace> \
+  -f charts/hypervolume-csi/values.microk8s.yaml
 # both StorageClasses (hypervolume-xfs, hypervolume-ext4) are installed; leave one out with --set storageClasses.<fs>.enabled=false
 kubectl -n "$NS" rollout status ds/"$DS" --timeout=5m
 kubectl -n "$NS" rollout status deploy/hypervolume-csi-resizer --timeout=2m

@@ -58,6 +58,7 @@ Remove-Item .\authKey
 ```bash
 helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> -n hypervolume-system --create-namespace
 # k3s with a kubelet root other than /var/lib/kubelet: add --set kubeletDir=<dir> (values.k3s.yaml explains)
+# MicroK8s: add --set kubeletDir=/var/snap/microk8s/common/var/lib/kubelet (values.microk8s.yaml explains)
 ```
 
 Or from a checkout of the repository (with your own image; the same command in bash and PowerShell):
@@ -68,6 +69,9 @@ helm install hypervolume-csi charts/hypervolume-csi -n hypervolume-system --crea
 
 # k3s
 helm install hypervolume-csi charts/hypervolume-csi -n hypervolume-system --create-namespace --set image.registry=registry.example.com/storage -f charts/hypervolume-csi/values.k3s.yaml
+
+# MicroK8s (its own helm and kubectl: microk8s helm ..., microk8s kubectl ...)
+microk8s helm install hypervolume-csi charts/hypervolume-csi -n hypervolume-system --create-namespace --set image.registry=registry.example.com/storage -f charts/hypervolume-csi/values.microk8s.yaml
 ```
 
 `--create-namespace` does nothing when step 2 already made the namespace. `NOTES.txt` prints the Secret steps again
@@ -85,7 +89,7 @@ kubectl get --raw "/api/v1/namespaces/hypervolume-system/pods/<node pod>:9811/pr
 ## Upgrade
 
 ```bash
-helm upgrade hypervolume-csi charts/hypervolume-csi -n hypervolume-system -f my-values.yaml   # k3s: add -f charts/hypervolume-csi/values.k3s.yaml first
+helm upgrade hypervolume-csi charts/hypervolume-csi -n hypervolume-system -f my-values.yaml   # k3s / MicroK8s: add -f charts/hypervolume-csi/values.k3s.yaml / values.microk8s.yaml first
 ```
 
 Keep your overrides (at least `image.registry`) in a values file rather than using `--reuse-values`, which ignores
@@ -122,7 +126,7 @@ under `auth`).
 ### Host paths
 | Value | Default | |
 |---|---|---|
-| `kubeletDir` | `/var/lib/kubelet` | kubelet's `--root-dir`. Feeds the driver's `--kubelet-dir`, the `kubelet-dir` hostPath (mounted at the same path, `Bidirectional`), and the defaults of the two below. kubeadm and k3s use the default (`values.k3s.yaml`). |
+| `kubeletDir` | `/var/lib/kubelet` | kubelet's `--root-dir`. Feeds the driver's `--kubelet-dir`, the `kubelet-dir` hostPath (mounted at the same path, `Bidirectional`), and the defaults of the two below. kubeadm and k3s use the default (`values.k3s.yaml`); MicroK8s uses `/var/snap/microk8s/common/var/lib/kubelet` (`values.microk8s.yaml`). |
 | `pluginDir` | `""` = `<kubeletDir>/plugins/csi.hypervolume.io` | The driver's directory: socket `csi.sock` (mounted at `/csi` in every container), `locks/`. The registrar's `--kubelet-registration-path` is `<pluginDir>/csi.sock`. When set, the driver also gets `--plugin-dir`, and a path outside `kubeletDir` is mounted into the driver at its host path. |
 | `registrationDir` | `""` = `<kubeletDir>/plugins_registry` | kubelet's plugin registration directory (the registrar's `/registration`). |
 

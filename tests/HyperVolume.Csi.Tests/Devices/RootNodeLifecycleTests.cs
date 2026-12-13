@@ -152,12 +152,21 @@ public sealed class RootNodeLifecycleTests : IAsyncLifetime
         Assert.Equal("ext4", staged.Top.FsType);
         Assert.Contains("errors=remount-ro", staged.Top.Options, StringComparison.Ordinal);
         await File.WriteAllTextAsync(Path.Combine(staging, "data.txt"), "ext4");
+        // fsync: ext4 allocates the file's block at writeback (delayed allocation), which otherwise can land between the
+        // two free-space reads below (seen in CI: off by exactly one 4 KiB block).
+        using (var written = new FileStream(Path.Combine(staging, "data.txt"), FileMode.Open, FileAccess.ReadWrite))
+        {
+            written.Flush(flushToDisk: true);
+        }
 
-        // NodeGetVolumeStats' statvfs (the real P/Invoke) and the device check.
+        // NodeGetVolumeStats' statvfs (the real P/Invoke) and the device check. The free space is read on both sides of
+        // the probe: the filesystem may still settle (journal), so the probe's figure must be one of the two.
         var probe = new LinuxVolumeHealthProbe();
+        var freeBefore = new DriveInfo(staging).AvailableFreeSpace;
         var usage = Assert.IsType<FilesystemUsage>(probe.Stat(staging).Value);
+        var freeAfter = new DriveInfo(staging).AvailableFreeSpace;
         Assert.Equal(new DriveInfo(staging).TotalSize, usage.TotalBytes);
-        Assert.Equal(new DriveInfo(staging).AvailableFreeSpace, usage.AvailableBytes);
+        Assert.Contains(usage.AvailableBytes, new[] { freeBefore, freeAfter });
         Assert.True(usage.UsedBytes > 0 && usage.TotalInodes > usage.FreeInodes && usage.UsedInodes > 0);
         Assert.False(usage.ReadOnly);
         Assert.True(probe.DeviceExists(loop.Number));

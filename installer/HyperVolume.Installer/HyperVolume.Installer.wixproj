@@ -20,6 +20,12 @@
          CI. Without it the build stops with WIX7015. Anyone building the MSI for a revenue-generating organisation should
          read the EULA first: the fee applies to the user of the WiX tools, i.e. whoever builds. -->
     <AcceptEula>wix7</AcceptEula>
+    <!-- ICE43/ICE57: false positives for the Start menu shortcut (Package.wxs, in the exe's component). They assume
+         ProgramMenuFolder may be per-user, but this package is always per-machine (Scope="perMachine", ALLUSERS=1), so
+         the shortcut goes to the all-users Start menu with the exe as its KeyPath. A registry KeyPath doesn't help:
+         HKMU still fails ICE57, and HKCU would write to the installing account's hive (SYSTEM) for nothing. Every
+         other ICE still runs, with warnings as errors. -->
+    <SuppressIces>ICE43;ICE57</SuppressIces>
   </PropertyGroup>
 
   <ItemGroup>

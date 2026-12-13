@@ -7,7 +7,7 @@
 # -- kubelet's root directory on the nodes (kubelet --root-dir). Every host path that depends on it follows:
 # the driver's --kubelet-dir, the kubelet-dir hostPath (Bidirectional), the plugin directory and the registration
 # directory below (unless set), and the registrar's --kubelet-registration-path. kubeadm and k3s (not rootless)
-# use /var/lib/kubelet; see values.k3s.yaml.
+# use /var/lib/kubelet (see values.k3s.yaml); MicroK8s uses /var/snap/microk8s/common/var/lib/kubelet (values.microk8s.yaml).
 kubeletDir: /var/lib/kubelet
 
 # -- The driver's own host directory (its CSI socket csi.sock, and locks/ for the per-volume flocks).

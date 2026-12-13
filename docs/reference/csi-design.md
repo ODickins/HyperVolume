@@ -15,7 +15,7 @@ Status: `src/HyperVolume.Csi` is an empty .NET Worker template (references Proto
 | Node ID | Hyper-V VM ID (`callerVmId`). The provisioner's ownership matching uses the Kubernetes node name (`NODE_NAME`); the two are independent. |
 | Packaging | Helm chart, every host path overridable (`kubeletDir` default `/var/lib/kubelet`, `pluginDir`, `registrationDir`), images overridable. |
 | Images | GHCR `ghcr.io/odickins/hypervolume-csi`, GitHub Actions, amd64. |
-| Target distros | kubeadm and k3s. Minimum Kubernetes = oldest upstream-supported minor at M1 time, pinned in M0. |
+| Target distros | kubeadm, k3s and MicroK8s (kubelet root `/var/snap/microk8s/common/var/lib/kubelet`: chart preset `values.microk8s.yaml`; added 2026-12-06). Minimum Kubernetes = oldest upstream-supported minor at M1 time, pinned in M0. |
 | Stuck volumes on a running VM | **No mutating agent command.** Read-only agent `volume show` (§9) + runbook: power off the lease-owner VM, or detach by hand on its host, or wait ≤ lease TTL. |
 | Quota / space exhausted | Final error (`OutOfRange`) + event; no reschedule. Capacity reporting makes it rare (§5). |
 | Capacity tracking | M1: off (`storageCapacity: false`). M3: on, owner-ref **level 0** (pod-owned). |

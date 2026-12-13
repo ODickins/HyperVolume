@@ -58,6 +58,8 @@
       </Directory>
     </StandardDirectory>
 
+    <StandardDirectory Id="ProgramMenuFolder" />
+
     <!-- Browse target for the VHDX root dialog only. No components live here, so MSI never creates or removes it.
          Its real value comes from the SetDirectory actions above. -->
     <StandardDirectory Id="TARGETDIR">
@@ -66,7 +68,19 @@
 
     <ComponentGroup Id="AgentComponents" Directory="INSTALLFOLDER">
       <Component Id="AgentService">
-        <File Id="AgentExe" Source="$(AgentPublishDir)HyperVolume.Agent.exe" KeyPath="yes" />
+        <File Id="AgentExe" Source="$(AgentPublishDir)HyperVolume.Agent.exe" KeyPath="yes">
+          <!-- Start menu: the interactive console (a hypervolume> prompt for the admin commands). Its elevate option
+               asks for administrator (UAC) as it opens, since most commands need it; declined, it opens unelevated
+               and says so. Not advertised: it takes the exe's own icon and is installed and removed with the exe.
+               ICE43/ICE57 are suppressed for this (HyperVolume.Installer.wixproj). -->
+          <Shortcut Id="AgentConsoleShortcut"
+                    Directory="ProgramMenuFolder"
+                    Name="HyperVolume Agent Console"
+                    Description="Manage the HyperVolume agent: pools, keys, volumes, logs."
+                    Arguments="shell --elevate"
+                    WorkingDirectory="INSTALLFOLDER"
+                    Advertise="no" />
+        </File>
 
         <ServiceInstall Id="AgentServiceInstall"
                         Name="HyperVolumeAgent"

@@ -311,8 +311,9 @@ public sealed partial class VolumeRequestHandlerTests : IDisposable
     {
         var small = _hyperV.AddVm("small-1", VmState.Running); // quota 1 GiB
         await Inventory();
-        var hostA = OtherHost(TimeSpan.FromSeconds(10));
-        var hostB = OtherHost(TimeSpan.FromSeconds(10));
+        // The loser must wait out the winner's create (not time out as NotReady): generous for a busy CI runner.
+        var hostA = OtherHost(TimeSpan.FromSeconds(30));
+        var hostB = OtherHost(TimeSpan.FromSeconds(30));
         _hyperV.DuringNextCreate = () => Task.Delay(200); // widen the window: the first create is slow
 
         var results = await Task.WhenAll(

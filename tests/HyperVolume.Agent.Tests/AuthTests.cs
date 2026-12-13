@@ -262,8 +262,20 @@ public sealed class PoolKeyFileTests : IDisposable
         start.Set();
         var results = await Task.WhenAll(tasks);
 
-        var found = results.Select(r => Assert.IsType<PoolKeyFound>(r.Value)).ToList();
+        // A loser may get Busy: it couldn't take the lock within its retry budget (~0.2-0.8 s) while the winner was still
+        // writing the key, which a loaded Windows runner hit (CI, 2026-12-13). That is the documented, retryable outcome;
+        // a retry then finds the winner's key. What must never happen is a second key.
+        Assert.All(results, r => Assert.True(r.Value is PoolKeyFound or PoolKeyBusy, $"Unexpected result {r.Value}"));
+        var found = results.Select(r => r.Value).OfType<PoolKeyFound>().ToList();
         Assert.Single(found, f => f.Created);
+        foreach (var _ in results.Where(r => r.Value is PoolKeyBusy))
+        {
+            var retried = Assert.IsType<PoolKeyFound>(PoolKeyFiles.Create(poolPath, DateTimeOffset.UnixEpoch).Value);
+            Assert.False(retried.Created);
+            found.Add(retried);
+        }
+
+        Assert.Equal(8, found.Count);
         Assert.Single(found.Select(f => f.Key.AuthKey).Distinct());
         Assert.Equal(found[0].Key.AuthKey, TestKeys.KeyIn(poolPath));
     }
@@ -1463,7 +1475,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         // Count the captured entries first: ListLogger records an entry and then forwards it, and background work (the key
         // store reloads on the thread pool) may still be logging, so the sink can trail the capture by a moment.
         var captured = fixture.AllLogMessages.Count();
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30); // generous for a busy CI runner: ends once the sink has caught up
         while (sink.Events.Count < captured && DateTime.UtcNow < deadline)
         {
             await Task.Delay(10);

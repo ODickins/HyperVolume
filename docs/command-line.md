@@ -20,7 +20,30 @@ cd "C:\Program Files\HyperVolume\Agent"
 
 Most commands need an **elevated** prompt (Run as administrator). The ones that don't are marked "No elevation needed" below.
 
-Running `HyperVolume.Agent.exe` with no arguments prints a summary of every command and exits; it never starts the agent. The service, which the MSI installs and starts, runs the agent.
+Running `HyperVolume.Agent.exe` with no arguments in a prompt prints a summary of every command and exits; it never starts the agent. The service, which the MSI installs and starts, runs the agent.
+
+### The HyperVolume console
+
+The quickest way in is the **HyperVolume Agent Console** in the Start menu. It asks for administrator (UAC) as it opens and gives you a `hypervolume>` prompt where you type the commands below without the exe name:
+
+```text
+hypervolume> pool list
+hypervolume> auth show-key --pool web
+```
+
+Each command works exactly as it does from PowerShell, with the same output and checks. A command that fails shows its exit code, and the console stays open. Lines copied from this page that start with `HyperVolume.Agent.exe` work too. Quote a value with spaces in `"…"` or `'…'`; backslashes in paths are typed as they are.
+
+You can also open the console by double-clicking `HyperVolume.Agent.exe` in Explorer, or by running `HyperVolume.Agent.exe shell` in a prompt you already have open.
+
+| In the console | What it does |
+|---|---|
+| `help` | The summary of every command, and these console words. |
+| `help <command>` | That command's usage, the same as `<command> --help`. |
+| `elevate` | Reopens the console as administrator in a new window. If you decline the UAC prompt, the console stays as it is; an unelevated console says so when it opens. |
+| `cls` or `clear` | Clears the screen. |
+| `exit` or `quit` | Closes the console. Ctrl+Z then Enter does too. |
+
+Ctrl+C at the prompt clears the line. While a command runs, Ctrl+C behaves as it does in PowerShell: `logs` (but not `logs level`) and `support` stop cleanly and return to the prompt; any other command closes the console. `run` can't be used from the console. To turn colour off, open it with `HyperVolume.Agent.exe --no-colour shell`. If you set `HYPERVOLUME_AGENT_SETTINGS`, open an elevated prompt, set it there and run `shell`: the console won't reopen itself as administrator while it is set, because the elevated window wouldn't see it.
 
 ### Help
 
@@ -298,6 +321,7 @@ For `pack`, `--latest` takes the newest snapshot of each host (the default), `--
 | Command | What it does |
 |---|---|
 | `run` | Runs the agent in the console instead of as the service, for debugging. Needs elevation and takes no options. Stop the service first (`Stop-Service HyperVolumeAgent`): only one agent can run on a host, and a second one is refused. |
+| `shell` | Opens the HyperVolume console (see [The HyperVolume console](#the-hypervolume-console)). `shell --elevate` asks for administrator first, as the Start menu shortcut does. |
 | `help` | Shows a summary of every command. No elevation needed. |
 
 For a command's options, run `HyperVolume.Agent.exe <command> --help`.

@@ -37,22 +37,33 @@ public sealed class LogsCommandTests : IDisposable
     {
         var capture = new CliCapture(mode);
         using var cancel = new CancellationTokenSource();
+        var time = new ManualTimeProvider(Now);
+        Task pressCtrlC = Task.CompletedTask;
         if (ctrlC)
         {
             await cancel.CancelAsync();
         }
         else if (args.Length > 0 && args[0] == LogFilters.Tail)
         {
-            // Ctrl+C a moment after start: the first read and its output are done by then.
-            cancel.CancelAfter(TimeSpan.FromSeconds(1));
+            // Ctrl+C once the first read and its output are done: when the follower waits for its first poll (a timer on
+            // the manual clock, which never moves here). Not after a fixed time, which a busy CI runner can take before
+            // the first read even starts (then nothing is printed). The 30 s cap only keeps a regression from hanging.
+            time = new ManualTimeProvider(Now) { ControlsTimers = true };
+            var polling = time;
+            pressCtrlC = Task.Run(async () =>
+            {
+                SpinWait.SpinUntil(() => polling.PendingTimers > 0, TimeSpan.FromSeconds(30));
+                await cancel.CancelAsync();
+            });
         }
 
-        var context = new LogsCommandContext(SettingsPath, new ManualTimeProvider(Now), LogsTest.Utc, capture.Output, capture.Error, terminal,
+        var context = new LogsCommandContext(SettingsPath, time, LogsTest.Utc, capture.Output, capture.Error, terminal,
             path => new FileSystemLogDirectory(path), cancel.Token)
         {
             IndexCap = cap,
         };
         var code = await LogsCommand.RunAsync(args, context);
+        await pressCtrlC;
         capture.Output.Flush();
         capture.Error.Flush();
         return capture.Result(code, _temp.Path);

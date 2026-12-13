@@ -115,7 +115,9 @@ on k3s `sudo k3s ctr images import -`).
 kubeadm uses `/var/lib/kubelet`. So does k3s: its kubelet runs with the upstream default root directory unless k3s
 is rootless (`~/.rancher/k3s/agent/kubelet`, not supported by this driver) or started with
 `--kubelet-arg=root-dir=<dir>`. Check on a node with `ps -o args= -C kubelet,k3s | tr ' ' '\n' | grep root-dir`
-(no output = the default) or `ls /var/lib/kubelet/pods`.
+(no output = the default) or `ls /var/lib/kubelet/pods`. MicroK8s (the snap) uses
+`/var/snap/microk8s/common/var/lib/kubelet` (`grep root-dir /var/snap/microk8s/current/args/kubelet`; no line = that
+default): use the Helm chart with `values.microk8s.yaml`, or move every path below as for any other directory.
 
 If kubelet uses another directory, every host path that contains `/var/lib/kubelet` must change together: the
 driver's `--kubelet-dir`, the `kubelet-dir`, `plugin-dir` and `registration-dir` volumes, and the registrar's
@@ -154,4 +156,4 @@ patches:
 
 (Container 0 is the driver, 2 the registrar; volumes 0–2 are `kubelet-dir`, `plugin-dir`, `registration-dir`.) With
 the Helm chart this is `--set kubeletDir=/data/kubelet` (plus `pluginDir`/`registrationDir` if those move separately;
-k3s preset `values.k3s.yaml`).
+k3s preset `values.k3s.yaml`, MicroK8s preset `values.microk8s.yaml`).

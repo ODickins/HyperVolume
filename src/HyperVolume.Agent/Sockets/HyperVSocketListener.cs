@@ -274,26 +274,31 @@ public sealed class HyperVSocketListener(AgentOptions options, ConnectionSession
 
     private async Task ServeAsync(long id, IAcceptedClient client, Guid vmId, AdmittedConnection slot, CancellationToken stoppingToken)
     {
-        // The slot is released exactly once whatever happens (Dispose is idempotent, and a no-op after an eviction).
-        using (slot)
+        try
         {
-            try
+            // The slot is released exactly once whatever happens (Dispose is idempotent, and a no-op after an eviction).
+            using (slot)
             {
-                using (client)
+                try
                 {
-                    await using var stream = client.OpenStream();
-                    await session.RunAsync(stream, new CallerContext(vmId), slot, stoppingToken).ConfigureAwait(false);
+                    using (client)
+                    {
+                        await using var stream = client.OpenStream();
+                        await session.RunAsync(stream, new CallerContext(vmId), slot, stoppingToken).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // R5-003: throttled per VM like every other per-connection event.
+                    ConnectionSession.LogFailure(logger, _connectionFailureLog, vmId, ex);
                 }
             }
-            catch (Exception ex)
-            {
-                // R5-003: throttled per VM like every other per-connection event.
-                ConnectionSession.LogFailure(logger, _connectionFailureLog, vmId, ex);
-            }
-            finally
-            {
-                _connections.TryRemove(id, out _);
-            }
+        }
+        finally
+        {
+            // Only after the slot is released: shutdown (and WhenAllServed) waits on a snapshot of this table, so a
+            // connection removed before its release could let the wait finish with its slot still counted.
+            _connections.TryRemove(id, out _);
         }
     }
 }

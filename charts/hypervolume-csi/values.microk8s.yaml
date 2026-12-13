@@ -1,0 +1,16 @@
+# MicroK8s preset: microk8s helm install hypervolume-csi charts/hypervolume-csi -n hypervolume-system --create-namespace -f charts/hypervolume-csi/values.microk8s.yaml
+#
+# MicroK8s (the snap, classic confinement) runs kubelet with --root-dir=${SNAP_COMMON}/var/lib/kubelet, so kubelet's
+# pods/, plugins/ and plugins_registry/ live under /var/snap/microk8s/common/var/lib/kubelet, not /var/lib/kubelet.
+# Every host path the chart derives from kubeletDir (the driver's --kubelet-dir and its Bidirectional mount, the
+# plugin socket, the registrar's --kubelet-registration-path and plugins_registry) follows this one value.
+# Check on a node: `grep root-dir /var/snap/microk8s/current/args/kubelet` (no line = the snap default below) or
+# `ls /var/snap/microk8s/common/var/lib/kubelet/pods`.
+#
+# Other MicroK8s defaults the driver relies on: privileged pods (kube-apiserver --allow-privileged=true), hostPID and
+# hostNetwork are allowed; the kubelet dir is on the root filesystem, whose mount propagation is shared. The driver's
+# startup self-check refuses to start (not ready + a Node event) if the kubelet dir isn't a shared mount or lacks pods/
+# and plugins/, so a wrong kubeletDir shows up at once rather than as a stuck NodeStage.
+# MicroK8s ships helm and kubectl as `microk8s helm` / `microk8s kubectl`; the minimum Kubernetes version (1.35)
+# applies to the snap channel (`snap install microk8s --classic --channel=1.35/stable` or later).
+kubeletDir: /var/snap/microk8s/common/var/lib/kubelet
