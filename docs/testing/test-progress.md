@@ -589,7 +589,7 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
 - [ ] **Uninstall** removes the shortcut (and only the files it always removed)
 
 ## 8e. Follow-ups found on the failover cluster (rc.6, 2026-12-13)
-- [ ] **A volume's virtual size can't be read from the other host while a VM has it open** (important for pools with a
+- [x] **A volume's virtual size can't be read from the other host while a VM has it open** (important for pools with a
       quota): `GetVirtualHardDiskSettingData` on the host whose VM doesn't have the disk fails "job ended in state 10,
       error 32774 … The process cannot access the file because it is being used by another process". Seen on both
       hosts every time the volume was attached on the other one (TEST-NODE2 18:11:57 while on k3s-w1, TEST-NODE1
@@ -604,11 +604,15 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       (2026-12-13 20:00): it refused any file with a log to replay, and while k3s-w2 had the disk open both headers
       carried LogGuid `db50d50c-…` (sequence 18 and 19, log 1 MiB at 1 MiB), so `volume show` on TEST-NODE1 still printed
       the raw job error and the Warning came back. Second build: the log's active sequence is replayed in memory
-      (`VhdxLog`) before the metadata is read, and a failed file read adds its reason to the message. To verify on the
-      cluster with the next build: with the volume on the other host, no "Cannot read the virtual size" Warning on either host;
-      `volume show` on the other host prints the size "read from the file"; a pool with a quota (`pool set k3s --quota 50`)
-      creates and grows a PVC from a VM on each host while a volume is attached on the other; online grow on one host,
-      then `volume show` on the other shows the new size
+      (`VhdxLog`) before the metadata is read, and a failed file read adds its reason to the message. Checked offline
+      first against the first 8 MiB of the live writer VHDX: 26 real Hyper-V log entries (one block allocation each),
+      active sequence = the last 2, size 2147483648. **PASS on the cluster with 371446c (2026-12-13 20:14–20:20)**:
+      TEST-NODE1 `volume show` of the writer volume (on k3s-w2 / TEST-NODE2) → "2147483648 bytes (2.00 GiB), read from
+      the file", no "virtual size" Warning since the reinstall; `pool set k3s --quota 50`, then PVCs `qtest-w1` (k3s-w1,
+      TEST-NODE1) and `qtest-w2` (k3s-w2, TEST-NODE2) created 1Gi and grown online to 2Gi while the writer's volume was
+      attached on TEST-NODE2 (both Bound 2Gi, `df` 1.9G, no Warning events); TEST-NODE2 `volume show` of qtest-w1's PV
+      (attached on TEST-NODE1) → 2.00 GiB "read from the file" after the grow; no "virtual size", `notReady` or quota
+      lines in TEST-NODE2's agent log
 - [ ] **"Cluster settings out of sync" Warning on every cluster.json change**: hosts apply cluster.json on their own
       ~30 s cycles, so the host that applies a change first logs the Warning straight away, naming a host that simply
       hasn't reached its next cycle (TEST-NODE2 17:36:56 after `logs level debug`; again 17:38:26 after the per-host
@@ -617,9 +621,10 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       once it is older than `HostStatusService.SettleTime` (two `Agent:ClusterConfigPollSeconds`, at least 60 s), measured
       from the newer of the two hosts' `appliedAtUtc`; one rule (`HostStatusService.IsOutOfSync`) for the agent's Warning,
       the handshake and support snapshots; a snapshot shows a younger difference as "different (a change still
-      applying) config hash", not under PROBLEMS. Unit-tested. On the cluster with bcd07eb (2026-12-13 19:59): `logs level
-      debug --for 5m` on TEST-NODE1 then `support snapshot` within seconds → no out-of-sync Warning on TEST-NODE1
-      (TEST-NODE2 not checked yet). Still to verify: no Warning on TEST-NODE2 and no PROBLEM in that snapshot; a host kept on old settings
+      applying) config hash", not under PROBLEMS. Unit-tested. On the cluster with bcd07eb (2026-12-13 19:59) and 371446c
+      (20:14): `logs level debug --for 5m` on TEST-NODE1 then `support snapshot` within seconds → no out-of-sync Warning
+      on TEST-NODE1; the 20:14:43 snapshot's summary: "PROBLEMS (0)", and "TEST-NODE2: live …, different (a change still
+      applying) config hash, same storage ID". Still to verify: no Warning on TEST-NODE2; a host kept on old settings
       (agent stopped < 15 min while the other applies a change) is still reported after ~60 s
 
 ## 9. Not yet tested (M2 and later stages)
