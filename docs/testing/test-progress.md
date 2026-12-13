@@ -650,8 +650,11 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       (2026-12-13 20:25, see §8 quick migration): the source's "pinned by this host for VM …, which is no longer on this
       host" Warning (with the `release-lease` advice) fires on its first cycle after the VM leaves, before the
       destination's agent has had a chance to take the lease over; the destination's takeover of a pinned lease from
-      another host is silent. Proposed: warn only once the lease still names this host a grace period after the VM
-      left; log Information on the destination ("took over the pinned lease from host X: the saved VM moved here")
+      another host is silent. **Fixed on `rc6-followups`**: the source warns only once its pinned lease still names it
+      `VolumeReconciler.PinnedOwnerGoneGrace` (2 min) after it first saw the VM gone (Debug before that; the clock
+      restarts if the VM comes back), and the destination logs Information "is saved and now on this host: took over the
+      lease on volume … from host X and kept it pinned". Unit-tested; to verify on the cluster: repeat the quick
+      migration of a saved VM → no Warning on the source, the Information line on the destination
 
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a

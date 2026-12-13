@@ -534,6 +534,13 @@ A Warning "pinned by host X, which has had no live status for over an hour" (fro
 `volume show`, with that host's last heartbeat) means a pinned lease's host is down: if that host won't come back,
 release the lease as above.
 
+A saved VM can be quick-migrated (`Move-ClusterVirtualMachineRole … -MigrationType Quick`, or its role moved): the
+lease stays pinned and follows it, and the destination's agent logs "is saved and now on this host: took over the lease
+… from host X and kept it pinned" at its next cycle (verified on a failover cluster, 2026-12-13). A Warning from the
+source host "pinned by this host for VM …, which has not been on this host for N min, and no other host has taken the
+lease over" comes only after 2 minutes (`VolumeReconciler.PinnedOwnerGoneGrace`) with no takeover: the VM was deleted,
+or its new host's agent isn't running. Check where the VM is before releasing anything.
+
 **Host shutdown.** Hyper-V's default automatic stop action is Save, so a host reboot saves its node VMs. The agent pins
 the leases of VMs with that action when Windows announces the shutdown (PRESHUTDOWN, at most 25 s, then the agent stops;
 Windows allows a service up to 3 minutes by default), so their volumes stay held while the host is down, and it warns about such VMs (the agent log, the

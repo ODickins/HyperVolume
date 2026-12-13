@@ -240,6 +240,7 @@ public sealed class HoldAndPinReconcilerTests : IDisposable
         Assert.Equal("hv01", lease.HostName);
         Assert.True(lease.IsPinned);
         Assert.DoesNotContain(Logged(LogLevel.Error), e => Says(e, "was saved while"));
+        Assert.Single(Logged(LogLevel.Information), e => Says(e, "is saved and now on this host: took over the lease") && Says(e, "from host hv02") && Says(e, "kept it pinned"));
     }
 
     [Fact]
@@ -325,12 +326,57 @@ public sealed class HoldAndPinReconcilerTests : IDisposable
         await Cycle();
 
         _hyperV.RemoveVm(vm.Id);
-        _time.Advance(TimeSpan.FromDays(3));
         await Cycle();
+        Assert.DoesNotContain(Logged(LogLevel.Warning), e => Says(e, "no other host has taken the lease over"));
+
+        _time.Advance(VolumeReconciler.PinnedOwnerGoneGrace);
+        await Cycle();
+        _time.Advance(TimeSpan.FromDays(3));
         await Cycle();
 
         Assert.True((await LeaseOf(volume)).IsPinned);
-        Assert.Single(Logged(LogLevel.Warning), e => Says(e, "no longer on this host") && Says(e, "volume release-lease"));
+        Assert.Single(Logged(LogLevel.Warning), e => Says(e, "no other host has taken the lease over") && Says(e, "volume release-lease"));
+    }
+
+    [Fact]
+    public async Task PinnedLease_WhoseSavedVmQuickMigrated_IsNotWarnedAbout_OnceTheNewHostTakesItOver()
+    {
+        // Test cluster, 2026-12-13: the source warned 0.1 s before the destination re-pinned the lease.
+        var volume = NewVolume();
+        var vm = _hyperV.AddVm("node-1", VmState.Running, DiskFor(volume));
+        _hyperV.SetState(vm.Id, VmState.Saved);
+        await Cycle();
+
+        _hyperV.RemoveVm(vm.Id);
+        await Cycle();
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await Cycle();
+        await _otherHostLeases.PinAsync(volume, vm.Id, "node-1", PinReasons.VmSaved, CancellationToken.None); // the destination
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await Cycle();
+
+        Assert.DoesNotContain(Logged(LogLevel.Warning), e => Says(e, "no other host has taken the lease over"));
+        Assert.Equal("hv02", (await LeaseOf(volume)).HostName);
+    }
+
+    [Fact]
+    public async Task PinnedLease_OwnerBackOnThisHost_StartsTheGraceAgain_WhenItLeavesLater()
+    {
+        var volume = NewVolume();
+        var vm = _hyperV.AddVm("node-1", VmState.Running, DiskFor(volume));
+        _hyperV.SetState(vm.Id, VmState.Saved);
+        await Cycle();
+
+        _hyperV.RemoveVm(vm.Id);
+        await Cycle();
+        _time.Advance(TimeSpan.FromMinutes(1));
+        _hyperV.RestoreVm(vm with { State = VmState.Saved });
+        await Cycle();
+        _hyperV.RemoveVm(vm.Id);
+        _time.Advance(TimeSpan.FromMinutes(1.5));
+        await Cycle();
+
+        Assert.DoesNotContain(Logged(LogLevel.Warning), e => Says(e, "no other host has taken the lease over"));
     }
 
     [Fact]

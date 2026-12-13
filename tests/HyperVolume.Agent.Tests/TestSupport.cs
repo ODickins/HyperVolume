@@ -321,6 +321,9 @@ public sealed class FakeHyperVHost : IHyperVHost
     /// <summary>Takes a VM off this host (deleted, or migrated away).</summary>
     public void RemoveVm(Guid vmId) => _vms.RemoveAll(v => v.Id == vmId);
 
+    /// <summary>Puts a VM <see cref="RemoveVm"/> took away back (same ID), as when it migrates back to this host.</summary>
+    public void RestoreVm(VirtualMachine vm) => _vms.Add(vm);
+
     public static AttachedVirtualDisk Disk(string path, int controller = 0, int location = 1) =>
         new(path, controller, location, new DiskWmiReference($"disk-{location}", $"drive-{location}"), ControllerVmbusIdFor(controller));
 
