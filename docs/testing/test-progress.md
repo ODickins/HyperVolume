@@ -613,7 +613,7 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       attached on TEST-NODE2 (both Bound 2Gi, `df` 1.9G, no Warning events); TEST-NODE2 `volume show` of qtest-w1's PV
       (attached on TEST-NODE1) → 2.00 GiB "read from the file" after the grow; no "virtual size", `notReady` or quota
       lines in TEST-NODE2's agent log
-- [ ] **"Cluster settings out of sync" Warning on every cluster.json change**: hosts apply cluster.json on their own
+- [x] **"Cluster settings out of sync" Warning on every cluster.json change**: hosts apply cluster.json on their own
       ~30 s cycles, so the host that applies a change first logs the Warning straight away, naming a host that simply
       hasn't reached its next cycle (TEST-NODE2 17:36:56 after `logs level debug`; again 17:38:26 after the per-host
       change). A support snapshot taken in that window lists it under PROBLEMS, and guests' handshakes carried
@@ -624,7 +624,8 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       applying) config hash", not under PROBLEMS. Unit-tested. On the cluster with bcd07eb (2026-12-13 19:59) and 371446c
       (20:14): `logs level debug --for 5m` on TEST-NODE1 then `support snapshot` within seconds → no out-of-sync Warning
       on TEST-NODE1; the 20:14:43 snapshot's summary: "PROBLEMS (0)", and "TEST-NODE2: live …, different (a change still
-      applying) config hash, same storage ID". Still to verify: no Warning on TEST-NODE2; a host kept on old settings
+      applying) config hash, same storage ID"; TEST-NODE2's agent log (`--since 15m`) has no out-of-sync line either:
+      **PASS**. Still to verify (with the host-loss tests): a host kept on old settings
       (agent stopped < 15 min while the other applies a change) is still reported after ~60 s
 
 ## 9. Not yet tested (M2 and later stages)
