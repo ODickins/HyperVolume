@@ -542,7 +542,7 @@ public sealed class SupportReviewTests : IDisposable
         File.WriteAllText(HostStatusService.FileFor(_f.Root, "hv02"), "null");
         File.WriteAllText(HostStatusService.FileFor(_f.Root, "hv03"), "{ broken");
         var skipped = new List<string>();
-        HostStatusService.Compare(_f.Root, "hv01", "x", null, SupportFixture.Now, (file, _) => skipped.Add(Path.GetFileName(file)));
+        HostStatusService.Compare(_f.Root, "hv01", "x", null, null, SupportFixture.Now, TimeSpan.FromSeconds(60), (file, _) => skipped.Add(Path.GetFileName(file)));
         Assert.Equal(["hv03.json"], skipped);
     }
 

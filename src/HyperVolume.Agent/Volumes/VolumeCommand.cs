@@ -157,7 +157,12 @@ public static partial class VolumeCommand
         var virtualSize = (await hyperV.GetVirtualDiskSizeAsync(diskPath, cancellationToken).ConfigureAwait(false)).Value switch
         {
             VirtualDiskSize size => CliSpan.Value($"{size.VirtualSizeBytes} bytes ({GiB(size.VirtualSizeBytes)})"),
-            HyperVError e => CliSpan.WarningText($"(unreadable: {e.Message})"),
+            HyperVError e => VhdxMetadata.ReadVirtualSize(diskPath) switch
+            {
+                { VirtualSizeBytes: { } fromFile } =>
+                    CliSpan.Value($"{fromFile} bytes ({GiB(fromFile)}), read from the file (Hyper-V can't open it here{(e.TimedOut ? ": timed out" : ", e.g. while a VM on another host has it")})"),
+                var file => CliSpan.WarningText($"(unreadable: {VhdxMetadata.WithFileProblem(e.Message, file.Problem ?? "unknown")})"),
+            },
             _ => CliSpan.WarningText("(unknown)"),
         };
 

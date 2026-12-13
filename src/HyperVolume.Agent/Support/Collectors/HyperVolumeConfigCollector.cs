@@ -90,6 +90,7 @@ public sealed class HyperVolumeConfigCollector : ISupportCollector
             }
         }
 
+        var settle = HostStatusService.SettleTime(context.AgentSettings.Agent.ClusterConfigPollSeconds);
         var index = 0;
         var outOfSync = new List<string>();
         var mismatches = new List<string>();
@@ -105,6 +106,7 @@ public sealed class HyperVolumeConfigCollector : ISupportCollector
             }
 
             var live = HostStatusService.IsLive(status, now);
+            var outOfSyncNow = HostStatusService.IsOutOfSync(mine?.AppliedConfigHash, mine?.AppliedAtUtc, status, now, settle);
             var sameHash = string.Equals(status.AppliedConfigHash, mine?.AppliedConfigHash, StringComparison.OrdinalIgnoreCase);
             var sameId = status.StorageId is null || myStorageId is null || status.StorageId == myStorageId;
             hosts.Add(new JsonObject
@@ -116,6 +118,7 @@ public sealed class HyperVolumeConfigCollector : ISupportCollector
                 ["lastHeartbeatUtc"] = Collect.Iso(status.LastHeartbeatUtc),
                 ["live"] = live,
                 ["sameHashAsThisHost"] = sameHash,
+                ["appliedAtUtc"] = Collect.Iso(status.AppliedAtUtc),
                 ["storageId"] = status.StorageId?.ToString("D"),
                 ["sameStorageIdAsThisHost"] = sameId,
                 ["hyperVUnavailableSinceUtc"] = Collect.Iso(status.HyperVUnavailableSinceUtc),
@@ -125,11 +128,12 @@ public sealed class HyperVolumeConfigCollector : ISupportCollector
                 continue;
             }
 
-            others.Add(new OtherHost(status.HostName, live, status.AppliedConfigHash, sameHash, status.StorageId, sameId, status.LastHeartbeatUtc, status.HyperVUnavailableSinceUtc));
+            others.Add(new OtherHost(status.HostName, live, status.AppliedConfigHash, sameHash, status.StorageId, sameId, status.LastHeartbeatUtc, status.HyperVUnavailableSinceUtc,
+                StillApplying: !sameHash && !outOfSyncNow));
 
             // The same rules as HostStatusService.Compare, over the files read safely above.
             var name = string.IsNullOrWhiteSpace(status.HostName) ? stem : status.HostName;
-            if (live && !sameHash)
+            if (live && outOfSyncNow)
             {
                 outOfSync.Add($"{name} applied {status.AppliedConfigHash ?? "none"}");
             }
@@ -147,6 +151,7 @@ public sealed class HyperVolumeConfigCollector : ISupportCollector
             ["thisHostAppliedConfigHash"] = mine?.AppliedConfigHash,
             ["thisHostStorageId"] = myStorageId?.ToString("D"),
             ["staleAfterMinutes"] = HostStatusService.StaleAfter.TotalMinutes,
+            ["outOfSyncAfterSeconds"] = settle.TotalSeconds,
             ["notRead"] = hostsProblem,
             ["hosts"] = hosts,
             ["configOutOfSync"] = new JsonArray([.. outOfSync.Select(h => (JsonNode)h)]),

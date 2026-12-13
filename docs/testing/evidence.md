@@ -85,6 +85,19 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
   the volume before its (already evicted) pod was removed. A Saved VM's disks must stay exclusively its own until it
   is resumed or turned off — the pinned lease.
 
+- **Failover cluster, two hosts (2026-12-13, Windows Server 2025, CSV):** while a VM on one host has a VHDX attached,
+  the other host's `Msvm_ImageManagementService.GetVirtualHardDiskSettingData` for it fails (job state 10, error
+  32774, "Failed to open attachment … The process cannot access the file because it is being used by another
+  process"), and so does `Add-VMHardDiskDrive` of the same file to a VM there (Hyper-V's cross-host lock). A plain
+  shared read of the file (`FileAccess.Read`, `FileShare.ReadWrite`) still works from that host (the first 8 bytes
+  read `vhdxfile`). The owning host reads the size fine. While the VM has the dynamic VHDX open, both VHDX headers
+  carry a non-empty `LogGuid` (sequence numbers 18 and 19, same GUID, log 1 MiB at offset 1 MiB): Hyper-V keeps the
+  metadata log active for as long as the disk is open, so a reader from another host must replay the log's active
+  sequence, not refuse the file.
+- Live migration of a clustered node VM moves the lease's `hostName` to the destination at the destination agent's
+  next renewal (same VM, same generation); the guest's vsock connection to the source host's agent aborts at the
+  switch-over (a `ConnectionSession` Warning there); a writer pod saw no pause over 2 s (2026-12-13)
+
 ## Kubernetes and the CSI driver
 
 ### Kestrel closes idle gRPC connections (2026-12-04)

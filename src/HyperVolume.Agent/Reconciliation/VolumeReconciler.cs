@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using HyperVolume.Agent.Checkpoints;
 using HyperVolume.Agent.Cluster;
 using HyperVolume.Agent.Configuration;
@@ -68,6 +69,16 @@ public sealed class VolumeReconciler(
 
     private readonly SemaphoreSlim _cycleLock = new(1, 1);
     private readonly RepeatSuppressor _repeats = new();
+
+    /// <summary>
+    /// How long a lease this host pinned may name it after the VM left before that is warned about. A quick migration
+    /// of a saved VM looks the same at first: the destination's agent re-pins the lease with its own host name at its
+    /// next cycle (test cluster, 2026-12-13: the source warned 0.1 s before the destination took it over).
+    /// </summary>
+    public static readonly TimeSpan PinnedOwnerGoneGrace = TimeSpan.FromMinutes(2);
+
+    /// <summary>When this host first saw each of its pinned leases with the VM no longer here (see <see cref="PinnedOwnerGoneGrace"/>).</summary>
+    private readonly ConcurrentDictionary<VolumeKey, DateTimeOffset> _pinnedOwnerGoneSince = new();
     private VmNamePatterns _allowedVms = new(reconcilerOptions.CurrentValue.EffectiveAllowedVmNamePatterns);
     private IReadOnlyList<string>? _allowedPatterns;
     private bool _inactive;
@@ -1132,6 +1143,7 @@ public sealed class VolumeReconciler(
             && context.LocalVms.TryGetValue(held.OwnerVmId, out var owner)
             && context.Attachments.All(a => a.Vm.Id != owner.Id))
         {
+            _pinnedOwnerGoneSince.TryRemove(key, out _);
             if (held.IsPinned && owner.State is VmState.Saved or VmState.Transitioning or VmState.Unknown)
             {
                 // S8: a pinned lease whose owner is still saved (or saving) but doesn't list the disk: keep it, never guess.
@@ -1151,13 +1163,28 @@ public sealed class VolumeReconciler(
         }
         else if (lease.Value is LeaseFound { Lease: { IsPinned: true } pinned }
                  && string.Equals(pinned.HostName, _hostName, StringComparison.OrdinalIgnoreCase)
-                 && !context.LocalVms.ContainsKey(pinned.OwnerVmId)
-                 && _repeats.IsNew($"{key}|pinned-owner-gone|{pinned.OwnerVmId}"))
+                 && !context.LocalVms.ContainsKey(pinned.OwnerVmId))
         {
-            // S8: only this host's pinned leases. The VM was deleted, or moved to a host whose agent takes it over.
-            logger.LogWarning(
-                "The lease on volume {Volume} is pinned by this host for VM {VmName} ({VmId}), which is no longer on this host (deleted, or moved: the new host's agent takes the lease over). It stays pinned: nothing frees a pinned lease automatically. If the VM is gone for good, release it with: HyperVolume.Agent.exe volume release-lease{PoolArgument} --name {Name} --confirm",
-                key, pinned.OwnerVmName, pinned.OwnerVmId, PoolArgument(key), key.Name);
+            // S8: only this host's pinned leases. The VM was deleted, or moved to a host whose agent takes it over:
+            // give that agent PinnedOwnerGoneGrace to do so before warning.
+            var now = timeProvider.GetUtcNow();
+            var since = _pinnedOwnerGoneSince.GetOrAdd(key, now);
+            if (now - since >= PinnedOwnerGoneGrace && _repeats.IsNew($"{key}|pinned-owner-gone|{pinned.OwnerVmId}"))
+            {
+                logger.LogWarning(
+                    "The lease on volume {Volume} is pinned by this host for VM {VmName} ({VmId}), which has not been on this host for {Minutes:0} min, and no other host has taken the lease over (the VM was deleted, or moved to a host whose agent isn't running). It stays pinned: nothing frees a pinned lease automatically. If the VM is gone for good, release it with: HyperVolume.Agent.exe volume release-lease{PoolArgument} --name {Name} --confirm",
+                    key, pinned.OwnerVmName, pinned.OwnerVmId, (now - since).TotalMinutes, PoolArgument(key), key.Name);
+            }
+            else if (now == since)
+            {
+                logger.LogDebug(
+                    "The lease on volume {Volume} is pinned by this host for VM {VmName} ({VmId}), which is no longer on this host; waiting up to {GraceSeconds:0} s for the VM's new host to take it over",
+                    key, pinned.OwnerVmName, pinned.OwnerVmId, PinnedOwnerGoneGrace.TotalSeconds);
+            }
+        }
+        else
+        {
+            _pinnedOwnerGoneSince.TryRemove(key, out _);
         }
 
         // 6. Orphan lease: no VHDX beside it (and no checkpoint file descending from it).
@@ -1358,6 +1385,12 @@ public sealed class VolumeReconciler(
                 logger.LogInformation(
                     "VM {VmName} ({VmId}) is saved: pinned the lease on volume {Volume} (no expiry; was until {ExpiresUtc:o}). It stays held until the VM is resumed or turned off.",
                     vm.Name, vm.Id, key, before.ExpiresUtc);
+                break;
+            case AcquireKind.AlreadyOwned when result.Previous is { } moved && !string.Equals(moved.HostName, _hostName, StringComparison.OrdinalIgnoreCase):
+                // A saved VM quick-migrated (or its role moved) here: the lease follows the VM, pinned all along.
+                logger.LogInformation(
+                    "VM {VmName} ({VmId}) is saved and now on this host: took over the lease on volume {Volume} from host {PreviousHost} and kept it pinned (no expiry; {Was}, generation {Generation})",
+                    vm.Name, vm.Id, key, moved.HostName, moved.IsPinned ? $"pinned since {moved.PinnedUtc:o}, {moved.PinnedReason ?? "no reason recorded"}" : $"was live until {moved.ExpiresUtc:o}", newLease.Generation);
                 break;
             case AcquireKind.AlreadyOwned when result.Previous is { PinnedReason: var oldReason } && oldReason != PinReasons.VmSaved:
                 logger.LogInformation("VM {VmName} ({VmId}) is saved: the lease on volume {Volume} stays pinned (was {PinnedReason}, now {NewReason})",

@@ -420,9 +420,11 @@ Debug on every host; `--host <name>` limits it to one host, `--source HyperVolum
 one component, `--for 4h` makes it last longer. It is stored in the shared `cluster.json` (`LogLevels`), so every agent
 applies it within `Agent:ClusterConfigPollSeconds` without a restart, and Debug/Verbose expire after an hour on their
 own. Watch with `& $agent logs tail --level dbg`; `& $agent logs level` shows what every host runs (and which hasn't
-applied it yet); `& $agent logs level reset` (or `reset --all`) ends it early. Each change alters `cluster.json`, so
-until every host has polled, guests' handshakes report `configOutOfSync` and nodes may get one `AgentWarning` event
-(throttled, one per 30 minutes); it clears by itself. A host's base level stays `configure --log-level`.
+applied it yet); `& $agent logs level reset` (or `reset --all`) ends it early. Each change alters `cluster.json`, and
+each host applies it on its next poll. A host counts as out of sync (the agent's "Cluster settings out of sync"
+Warning, `configOutOfSync` in guests' handshakes, a support snapshot's PROBLEMS) only when it has run a different
+`cluster.json` for longer than two polls (at least 60 s), so a change on its way raises nothing. A host's base level
+stays `configure --log-level`.
 
 **Volume health.** `NodeGetVolumeHealth` (CSI v1.14, alpha) reports per volume: `Inaccessible` `DeviceMissing` or
 `FilesystemIoError`, `Degraded` `FilesystemReadOnly`, `StorageIdChanged` or `InCheckpointChain` (from local facts and
@@ -531,6 +533,13 @@ can't be read. It deletes the lease only if it is still exactly what it checked.
 A Warning "pinned by host X, which has had no live status for over an hour" (from any host's agent; also in
 `volume show`, with that host's last heartbeat) means a pinned lease's host is down: if that host won't come back,
 release the lease as above.
+
+A saved VM can be quick-migrated (`Move-ClusterVirtualMachineRole … -MigrationType Quick`, or its role moved): the
+lease stays pinned and follows it, and the destination's agent logs "is saved and now on this host: took over the lease
+… from host X and kept it pinned" at its next cycle (verified on a failover cluster, 2026-12-13). A Warning from the
+source host "pinned by this host for VM …, which has not been on this host for N min, and no other host has taken the
+lease over" comes only after 2 minutes (`VolumeReconciler.PinnedOwnerGoneGrace`) with no takeover: the VM was deleted,
+or its new host's agent isn't running. Check where the VM is before releasing anything.
 
 **Host shutdown.** Hyper-V's default automatic stop action is Save, so a host reboot saves its node VMs. The agent pins
 the leases of VMs with that action when Windows announces the shutdown (PRESHUTDOWN, at most 25 s, then the agent stops;

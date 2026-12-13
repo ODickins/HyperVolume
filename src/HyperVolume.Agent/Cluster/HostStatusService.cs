@@ -44,8 +44,8 @@ public interface IHostSyncState
 
 /// <summary>
 /// Writes this host's status file (on every config apply and every <see cref="HeartbeatInterval"/>) and compares the
-/// other live hosts' files with it: a different applied config hash is <c>ConfigOutOfSync</c> (Warning), a different
-/// storage ID is <c>StorageIdMismatch</c> (Error: hosts may be looking at different copies of the root). Files whose
+/// other live hosts' files with it: a different applied config hash that has lasted longer than
+/// <see cref="SettleTime"/> is <c>ConfigOutOfSync</c> (Warning), a different storage ID is <c>StorageIdMismatch</c> (Error: hosts may be looking at different copies of the root). Files whose
 /// heartbeat is older than <see cref="StaleAfter"/> are ignored. Writes only while the root is available.
 /// </summary>
 public sealed class HostStatusService(
@@ -61,6 +61,45 @@ public sealed class HostStatusService(
     public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan WarningInterval = TimeSpan.FromMinutes(10);
+
+    /// <summary>The shortest <see cref="SettleTime"/>, whatever the poll interval (room for clock skew between hosts).</summary>
+    public static readonly TimeSpan MinimumSettleTime = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// How long two hosts may run different cluster.json hashes before it counts as out of sync. Every host polls
+    /// cluster.json on its own <c>Agent:ClusterConfigPollSeconds</c> cycle, so after a change (a <c>logs level</c> or
+    /// <c>pool set</c>) the last host applies it up to one poll later; two polls, and at least
+    /// <see cref="MinimumSettleTime"/>, leave room for that and for clock skew.
+    /// </summary>
+    public static TimeSpan SettleTime(int pollSeconds)
+    {
+        var twoPolls = TimeSpan.FromSeconds(2.0 * pollSeconds);
+        return twoPolls > MinimumSettleTime ? twoPolls : MinimumSettleTime;
+    }
+
+    /// <summary>
+    /// True when <paramref name="other"/> runs a different cluster.json hash than this host and has for longer than
+    /// <paramref name="settle"/>. The difference started no later than the newer of the two hosts' last applies, so a
+    /// difference younger than that is a change still on its way to one of them, not a host stuck on other settings.
+    /// With neither apply time known, any difference counts.
+    /// </summary>
+    public static bool IsOutOfSync(string? myHash, DateTimeOffset? myAppliedAt, HostStatus other, DateTimeOffset now, TimeSpan settle)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        if (string.Equals(other.AppliedConfigHash, myHash, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        DateTimeOffset? latest = (myAppliedAt, other.AppliedAtUtc) switch
+        {
+            ({ } a, { } b) => a > b ? a : b,
+            ({ } a, null) => a,
+            (null, { } b) => b,
+            _ => null,
+        };
+        return latest is not { } since || now - since >= settle;
+    }
 
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly TimedSuppressor _warnings = new(timeProvider, WarningInterval);
@@ -130,7 +169,8 @@ public sealed class HostStatusService(
                 Write(ready.Path, new HostStatus(host.HostName, AgentInfo.Version, status.Hash, status.AppliedAtUtc, now, storageId, unavailableSince));
             }
 
-            _findings = Compare(ready.Path, host.HostName, status.Hash, storageId, now,
+            _findings = Compare(ready.Path, host.HostName, status.Hash, status.AppliedAtUtc, storageId, now,
+                SettleTime(agent.ClusterConfigPollSeconds),
                 (file, error) => logger.LogDebug("Skipping unreadable host status file {File}: {Error}", file, error));
             Report(_findings);
         }
@@ -212,11 +252,20 @@ public sealed class HostStatusService(
     /// <summary>
     /// Compares the other live hosts' status files with this host's applied hash and storage ID: what the service reports
     /// (<c>ConfigOutOfSync</c>, <c>StorageIdMismatch</c>), and what <c>support snapshot</c> records (taking
-    /// <paramref name="myHash"/> from its own <c>_hosts</c> file). Files older than <see cref="StaleAfter"/> are ignored;
+    /// <paramref name="myHash"/> and <paramref name="myAppliedAt"/> from its own <c>_hosts</c> file). A different hash
+    /// counts only once it is older than <paramref name="settle"/> (<see cref="IsOutOfSync"/>). Files older than
+    /// <see cref="StaleAfter"/> are ignored;
     /// unreadable ones are skipped (<paramref name="skipped"/> is told the file and why). Read-only.
     /// </summary>
     public static HostSyncFindings Compare(
-        string root, string myHostName, string? myHash, Guid? myStorageId, DateTimeOffset now, Action<string, string>? skipped = null)
+        string root,
+        string myHostName,
+        string? myHash,
+        DateTimeOffset? myAppliedAt,
+        Guid? myStorageId,
+        DateTimeOffset now,
+        TimeSpan settle,
+        Action<string, string>? skipped = null)
     {
         ArgumentNullException.ThrowIfNull(myHostName);
         var folder = VolumeFiles.HostsFolderPath(root);
@@ -252,7 +301,7 @@ public sealed class HostStatusService(
             }
 
             var otherName = string.IsNullOrWhiteSpace(other.HostName) ? name : other.HostName;
-            if (!string.Equals(other.AppliedConfigHash, myHash, StringComparison.OrdinalIgnoreCase))
+            if (IsOutOfSync(myHash, myAppliedAt, other, now, settle))
             {
                 outOfSync.Add(new HostConfigHash(otherName, other.AppliedConfigHash));
             }

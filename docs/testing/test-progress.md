@@ -73,7 +73,13 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       (line 282 at 19:20:09); after reconnect kubelet on w2 stopped it (~19:20:44), and the replacement was Running on w1
       19:21:34 (kubelet back-off) continuing from line 315; counter file: two writers only (1, 315), no gaps, repeats or
       interleaving
-- [ ] Live migration of a node VM between two hosts on the same CSV (needs a second host)
+- [x] **Live migration of a node VM between two hosts on the same CSV** — PASS on rc.6 (2026-12-13, failover cluster,
+      k3s v1.37.3+k3s1): `writer` (xfs, 2 GiB, appends a numbered line + `sync` every second) on k3s-w2;
+      `Move-ClusterVirtualMachineRole -Name k3s-w2 -Node TEST-NODE1 -MigrationType Live` → VM Running on TEST-NODE1, the
+      pod kept running (no restart), no gap in the numbering and no pause over 2 s; the lease moved with the VM:
+      "VM k3s-w2 … on host TEST-NODE1, live … renewed 18:17:42Z, generation 1" (same VM, same generation). TEST-NODE2
+      logged the guest's vsock connection aborting at the switch-over (`ConnectionSession` Warning, 18:17:35). Found:
+      §8e size unreadable from the other host
 
 ## 1b. MicroK8s (Ubuntu snap; kubelet root `/var/snap/microk8s/common/var/lib/kubelet`)
 MicroK8s keeps kubelet's `pods/`, `plugins/` and `plugins_registry/` under the snap's directory, so every kubelet host
@@ -94,6 +100,18 @@ path moves (chart preset `values.microk8s.yaml`; `test/chart/check-chart.sh` che
       re-stage work (kubelet reconstruction under the snap's kubelet dir)
 - [ ] Node VM reboot with a mounted volume: the pod comes back with its data
 - [ ] Orphan check names the volume by kubelet's `volumesInUse` (`kubernetes.io/csi/csi.hypervolume.io^…`) as on kubeadm
+
+## 1c. Two-host failover cluster, k3s (rc.6, 2026-12-13)
+Hyper-V hosts TEST-NODE1/TEST-NODE2 (Windows Server 2025, cluster `test-cluster1`, CSV `C:\ClusterStorage\Volume1`, agent
+0.1.0-rc.6 MSI on both); k3s v1.37.3+k3s1 on Ubuntu 26.04.1 (kernel 7.0.0-48, `hv_sock` in the base modules): k3s-cp1
+(server, tainted `CriticalAddonsOnly=true:NoExecute`), k3s-w1 (TEST-NODE1), k3s-w2 (TEST-NODE2), clustered VM roles,
+stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 0.1.0-rc.6 with defaults.
+- [x] **Install and lifecycle** — PASS: every node pod 4/4 Ready within 60 s (k3s-cp1 too: the node DaemonSet tolerates
+      every taint), resizer 2/2; xfs PVC bound and the writer Running on k3s-w1 6 s after apply (created 18:11:53,
+      attached SCSI 0:2 18:11:54); online grow 1 → 2 GiB (resized 18:13:26, `df` 1.9G, writer uninterrupted)
+- [x] **Move between nodes on different hosts** — PASS: nodeSelector k3s-w1 → k3s-w2 (TEST-NODE1 → TEST-NODE2):
+      detached + lease released on TEST-NODE1 18:14:54.7, attached on TEST-NODE2 18:14:55.7; log lines 1…175 with no gap,
+      the only pause 6 s (old pod's last line 18:14:53, new pod's first 18:14:59)
 
 ## 2. Faults (M1 §5, M2 §5)
 - [x] kubelet restarted mid-stage: pod Running, data intact, one staging and one pod mount
@@ -179,7 +197,14 @@ path moves (chart preset `values.microk8s.yaml`; `test/chart/check-chart.sh` che
 - [x] Same host, Running VM with a checkpoint: its `.vhdx` can't be attached to another VM ("used by another process")
 - [x] Same host, **Saved** VM: its `.vhdx` **was** attached to another VM without error (no lock) — the hole plan 06's
       pinned leases close
-- [ ] Across two hosts on the CSV: Running VM on host A, attach on host B (with and without a checkpoint)
+- [x] **Across two hosts on the CSV, Running VM** — PASS on rc.6 (2026-12-13): the `writer` volume attached to k3s-w2
+      (Running, TEST-NODE2); `Add-VMHardDiskDrive -VMName k3s-w1 -ControllerType SCSI -Path <its .vhdx>` on TEST-NODE1
+      → "Failed to open attachment … The process cannot access the file because it is being used by another process."
+- [x] **Across two hosts on the CSV, Saved VM** — 2026-12-13: with k3s-w2 Saved on TEST-NODE2, `Add-VMHardDiskDrive
+      -VMName k3s-w1 -ControllerType SCSI -Path <writer .vhdx>` on TEST-NODE1 **succeeded** (attached at SCSI 0:2, removed
+      again at once): Hyper-V holds no lock on a saved VM's disk across hosts either, so the pinned lease is the only
+      guard (it refused the CSI path, see §8)
+- [ ] Across two hosts on the CSV: with a checkpoint on host A's VM
 
 ## 4. Release v0.1.0-rc.1 (2026-12-03/04)
 - [x] Release workflow green; image, chart (OCI) and `SHA256SUMS` signatures verified with cosign against the
@@ -294,6 +319,13 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       --host VDGL-CZC40479MP`; `logs level` showed the host block, its expiry and "not applied yet" until the agent
       applied it ("Log level now Debug (cluster.json (host …), until …)", 3 s later); `reset --host .` → "Information
       (agent.json)" within 30 s; both changes audited
+- [x] **Plan 04, two hosts** — PASS on rc.6 (2026-12-13, failover cluster TEST-NODE1/TEST-NODE2): `logs level debug
+      --for 15m` on TEST-NODE1 (audited 17:36:41) → "Log level now Debug (cluster.json, until …)" on TEST-NODE2 at
+      17:36:56 and TEST-NODE1 at 17:37:02; `logs level verbose --host TEST-NODE1 --for 10m` run on TEST-NODE2 (17:38:14)
+      → TEST-NODE1 "Log level now Verbose (cluster.json (host TEST-NODE1), …)" 17:38:32, TEST-NODE2 applied the new hash
+      (17:38:26) and stayed at Debug; `logs level reset --all` (17:38:42) → TEST-NODE2 back to "Information
+      (agent.json)" 17:38:56. Every change reached both hosts within one ~30 s cycle. `logs level` straight after a
+      change showed "not applied yet" for the host that hadn't caught up, then cleared within moments. Follow-up found: see §8e
 - [ ] Plan 04 (log levels), still to do: two hosts follow `logs level debug`; per-host on the other host; no key in any log
       at Verbose through a full lifecycle; "not applied yet" right after a change
 - [x] **Plan 05 single host** — PASS on 0.1.1-upgradetest (2026-12-04): `support snapshot` → `_support\<HOST>_<time>`
@@ -312,6 +344,15 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       permissions left untouched; a junction inside a snapshot → pack written with "… is a reparse point: not followed, not
       packed", 0 entries from it. (BUILTIN\Users is listed rightly: besides RX, a folder under `C:\` inherits the drive root's `Users:(CI)(AD)` and
       `(CI)(IO)(WD)`, create-folders and create-files)
+- [x] **Plan 05, two hosts** — PASS on rc.6 (2026-12-13): `support snapshot` on both hosts (both written to the
+      share, 26 collectors ok each), `support pack --latest` on TEST-NODE2 → one 65 KiB zip with both snapshots,
+      `cross-host.txt` (0 disagreements; no volumes yet), `held-by-host.txt`, `pack.txt` ("Pool keys searched for while
+      packing: 1; occurrences scrubbed: 0"; 0 warnings). Both summaries: same storage ID 69c7e232-…, CSV
+      `C:\ClusterStorage\Volume1`, the other host live. TEST-NODE2's summary lists "cluster settings out of sync: TEST-NODE1
+      applied 41142f…": the snapshot ran 4 s after `logs level reset --all`, before TEST-NODE1's next apply (true at
+      that moment; see §8e). Independent key search of the unpacked pack (95 files, both `logs.zip` unpacked):
+      the `_default` pool key with dashes, without dashes, its 8- and 12-character groups and both base64 encodings of
+      its bytes appear in **0** files (logs at Information/Debug/Verbose, no volumes yet)
 - [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
@@ -328,7 +369,13 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       resume** (lines 1–49 before the save; a 327 s gap between 49 and 50), then its evicted pod was unstaged and the
       lease released; the replacement resumed from 54, no gaps/duplicates (Running after kubelet's ~2 min retry
       back-off). Without the pin those post-resume writes would have hit a filesystem already mounted elsewhere
-- [ ] Same with a second host: the other host's attach refused by the pinned lease ("while that VM is saved")
+- [x] **Same with a second host** — PASS on 371446c (rc6-followups), failover cluster, 2026-12-13: `Save-VM k3s-w2` on
+      TEST-NODE2 20:22:12 → lease pinned 20:22:25 (`vmSaved`, generation 1; `volume show` on both hosts "held while the VM
+      is saved: expires never"); writer moved to k3s-w1 (nodeSelector patch, old pod force-deleted) → kubelet
+      `FailedMount` x8 over 90 s: "agent: volumeInUse: Volume k3s/pvc-92335d71-… is leased to VM k3s-w2 on host
+      TEST-NODE2 while that VM is saved (no expiry; …)"; `Start-ClusterGroup k3s-w2` 20:26:44 → lease "live" (normal TTL)
+      within 30 s; the resumed VM's pod wrote lines up to 7721, then the replacement on k3s-w1 continued from 7722 at
+      20:27:32 (48 s after the resume); 7901 lines, no gaps or duplicates; the only pause is save → resume
 - [x] **Stuck VMMS** — PASS on rc.2, 2026-12-04 (`NtSuspendProcess(vmms)` 17:01:03–17:05:10): Warning at 17:01:33.9
       (the 30 s timeout), `hyperVUnavailable` `AgentWarning` Node event at 17:02:15, `_hosts` `hyperVUnavailableSinceUtc`
       17:01:33.93; lease renewed during the outage (17:04:44, expiry +120 s); a later listing call hung past 35 s and
@@ -415,7 +462,15 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       not pinned, generation 1; the Save stop-action Warnings stopped. Seen once, 1 minute after the re-attach
       (22:12:43): "Cannot read the virtual size of volume … GetVirtualHardDiskSettingData … returned 32768" for both of
       New Virtual Machine's volumes (see Follow-ups)
-- [ ] Quick migration of a Saved VM: the destination re-pins with its own host name; the source never takes it back
+- [x] **Quick migration of a Saved VM** — PASS on 371446c, 2026-12-13: with k3s-w2 saved and pinned by TEST-NODE2,
+      `Move-ClusterVirtualMachineRole -Name k3s-w2 -Node TEST-NODE1 -MigrationType Quick` (group Offline on
+      test-node1) → TEST-NODE1 re-pinned with its own host name at its first renewal (20:25:15; `pinnedUtc` 20:22:25 and
+      generation 1 kept); 60 s later still TEST-NODE1, TEST-NODE2 never took it back; resumed on TEST-NODE1 (see above).
+      Logs: TEST-NODE2 20:22:25.059 [INF] "is saved: pinned the lease …"; TEST-NODE1 20:26:55.540 [INF] "back to the
+      normal TTL (was pinned since 20:22:25 …, vmSaved)". Two log gaps (§8e): TEST-NODE2 logged a **Warning** at
+      20:25:14.905 "pinned by this host for VM k3s-w2, which is no longer on this host … release it with … release-lease"
+      0.1 s before TEST-NODE1 took the lease over (a normal quick migration looks like a problem), and TEST-NODE1 logged
+      nothing when it took the pinned lease over from TEST-NODE2
 - [ ] Host shutdown in a failover cluster (drain on shutdown live-migrates instead of saving): if the source pinned
       first (`hostShutdownSave`), the destination unpins within one reconcile cycle ("back to the normal TTL"), takes
       the host name, and no volume stays pinned; if the destination renewed first, the source's pin is skipped
@@ -431,10 +486,11 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [x] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
 ## 8b. Physical failover cluster with an iSCSI-backed CSV (waiting for hardware)
-- [ ] **Every host points at the same storage** (first, before any fault test): on each host run
-      `HyperVolume.Agent.exe storage show` (no elevation needed; also from the console). The `VHDX root` path and the
-      `Storage ID` must be identical on every host. A different ID means that host's root is a different folder or a
-      copy; the agent never shares volumes across different storage IDs, so fix it before going on
+- [x] **Every host points at the same storage** — PASS on rc.6 (2026-12-13, owner): both cluster hosts show the same
+      `VHDX root` and `Storage ID`. Check (first, before any fault test): on each host run `HyperVolume.Agent.exe
+      storage show` (no elevation needed; also from the console). The `VHDX root` path and the `Storage ID` must be
+      identical on every host. A different ID means that host's root is a different folder or a copy; the agent never
+      shares volumes across different storage IDs, so fix it before going on
 
 Reviewer suggestion (2026-12-04). One pod appends a sequence number and fsyncs every record; the app logs each
 **acknowledged** write (number + time). Run each fault separately; on recovery check data integrity, not just
@@ -517,30 +573,88 @@ Found:
 ## 8d. Agent console and Start menu shortcut (to run in the next real-cluster session)
 Added 2026-12-13 (`HyperVolume.Agent.exe shell`, see [command line](../command-line.md#the-hypervolume-console)).
 Unit-tested only; WiX and the Windows console behaviour need a real host. Install the MSI built from the merged main
-(`./build.ps1`), as an upgrade over the installed agent:
+(`./build.ps1`), as an upgrade over the installed agent. Released in v0.1.0-rc.6 and run on the two-host failover cluster:
 - [ ] **MSI builds and upgrades cleanly**: no new ICE warnings in the `./build.ps1` log (watch ICE38/ICE43/ICE57 for the
       shortcut); upgrade over the installed agent succeeds; `Get-Service HyperVolumeAgent` Running; agent.json untouched;
       pods with volumes unaffected (the service only restarts, as on any upgrade)
-- [ ] **Shortcut exists**: Start menu → "HyperVolume Agent Console", for every user (log on as a second admin and check);
-      it carries the HyperVolume icon
-- [ ] **Shortcut asks for admin**: opening it shows a UAC prompt; accepted → one elevated window titled by the exe,
-      banner `HyperVolume Agent <version> console`, no "isn't elevated" warning, `hypervolume>` prompt
-- [ ] **UAC declined**: opens unelevated with the "isn't elevated" warning; `pool list` works or refuses exactly as in
-      an unelevated PowerShell; `elevate` → UAC → new elevated window, the old one closes
-- [ ] **Commands work**: `pool list`, `auth list`, `volume show <a real volume>`, `storage show`, `logs list` give the
-      same output as in PowerShell; `logs` pager opens and `q` returns to the prompt; `logs tail` + Ctrl+C returns to
-      the prompt; a change (`pool set <pool> --description "console test"`, then set it back) shows in the audit log
-- [ ] **Console words**: `help` (summary + "In this console"), `help pool`, `help pool add`, `shell --help`, `cls`,
-      `exit`; an unknown word → "Unknown command" + "Type help"; `run` refused; a pasted
-      `.\HyperVolume.Agent.exe pool list` and `& "C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe" pool list` work
-- [ ] **Ctrl+C at the prompt** clears the line and keeps the console (try it ten times quickly); Ctrl+Z then Enter closes it
-- [ ] **Explorer double-click** of `C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe` opens the console (unelevated,
-      with the warning); in an existing PowerShell, `.\HyperVolume.Agent.exe` with no arguments still prints the help
-      and exits 0
-- [ ] **Nothing else changed**: a scheduled task or `Start-Process -NoNewWindow -RedirectStandardOutput x.txt` of the exe
-      with no arguments writes the help and exits (never waits at a prompt); `run` from an elevated prompt still
-      refuses while the service holds the instance lock
+      Build half done (2026-12-13): the v0.1.0-rc.6 release build log (`build.ps1` on windows-2025) has no ICE or WiX
+      warnings. The upgrade half is still open: rc.6 went onto the cluster hosts before this was recorded
+- [x] **Shortcut exists** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): Start menu → "HyperVolume Agent
+      Console", for every user (log on as a second admin and check); it carries the HyperVolume icon
+- [x] **Shortcut asks for admin** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): opening it shows a UAC prompt;
+      accepted → one elevated window titled by the exe, banner `HyperVolume Agent <version> console`, no "isn't
+      elevated" warning, `hypervolume>` prompt
+- [x] **UAC declined** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): opens unelevated with the "isn't
+      elevated" warning; `pool list` works or refuses exactly as in an unelevated PowerShell; `elevate` → UAC → new
+      elevated window, the old one closes
+- [x] **Commands work** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): `pool list`, `auth list`, `volume show
+      <a real volume>`, `storage show`, `logs list` give the same output as in PowerShell; `logs` pager opens and `q`
+      returns to the prompt; `logs tail` + Ctrl+C returns to the prompt; a change (`pool set <pool> --description
+      "console test"`, then set it back) shows in the audit log. No volumes exist on the cluster yet: `volume show <a
+      real volume>` gets re-checked once k3s has one
+- [x] **Console words** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): `help` (summary + "In this console"),
+      `help pool`, `help pool add`, `shell --help`, `cls`, `exit`; an unknown word → "Unknown command" + "Type help";
+      `run` refused; a pasted `.\HyperVolume.Agent.exe pool list` and `& "C:\Program
+      Files\HyperVolume\Agent\HyperVolume.Agent.exe" pool list` work
+- [x] **Ctrl+C at the prompt** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): it clears the line and keeps the
+      console (try it ten times quickly); Ctrl+Z then Enter closes it
+- [x] **Explorer double-click** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): a double-click of `C:\Program
+      Files\HyperVolume\Agent\HyperVolume.Agent.exe` opens the console (unelevated, with the warning); in an existing
+      PowerShell, `.\HyperVolume.Agent.exe` with no arguments still prints the help and exits 0
+- [x] **Nothing else changed** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): a scheduled task or
+      `Start-Process -NoNewWindow -RedirectStandardOutput x.txt` of the exe with no arguments writes the help and exits
+      (never waits at a prompt); `run` from an elevated prompt still refuses while the service holds the instance lock
 - [ ] **Uninstall** removes the shortcut (and only the files it always removed)
+
+## 8e. Follow-ups found on the failover cluster (rc.6, 2026-12-13)
+- [x] **A volume's virtual size can't be read from the other host while a VM has it open** (important for pools with a
+      quota): `GetVirtualHardDiskSettingData` on the host whose VM doesn't have the disk fails "job ended in state 10,
+      error 32774 … The process cannot access the file because it is being used by another process". Seen on both
+      hosts every time the volume was attached on the other one (TEST-NODE2 18:11:57 while on k3s-w1, TEST-NODE1
+      18:15:03 after the move to k3s-w2, TEST-NODE2 18:17:37 after the live migration), each cleared ("can be read again")
+      when it came back. Effect: that host's pool usage is incomplete, so **in a pool with a quota, creates and resizes
+      from VMs on that host answer notReady for as long as any volume of the pool is attached on another host**, and
+      each host logs the Warning per volume. `volume show` on that host prints the raw job error as the virtual size.
+      Single-host testing couldn't see it (the owning host can read the size). A shared read of the file works from
+      both hosts while the VM has it (`[IO.File]::Open(…, 'Read', 'ReadWrite')` → `vhdxfile`). **Fixed on
+      `rc6-followups`**: `VirtualDiskSizeCache` (and `volume show`) read the size from the VHDX's own metadata when
+      Hyper-V fails (`VhdxMetadata`, trusted only with checksums valid). First build (bcd07eb) **FAILED** on the cluster
+      (2026-12-13 20:00): it refused any file with a log to replay, and while k3s-w2 had the disk open both headers
+      carried LogGuid `db50d50c-…` (sequence 18 and 19, log 1 MiB at 1 MiB), so `volume show` on TEST-NODE1 still printed
+      the raw job error and the Warning came back. Second build: the log's active sequence is replayed in memory
+      (`VhdxLog`) before the metadata is read, and a failed file read adds its reason to the message. Checked offline
+      first against the first 8 MiB of the live writer VHDX: 26 real Hyper-V log entries (one block allocation each),
+      active sequence = the last 2, size 2147483648. **PASS on the cluster with 371446c (2026-12-13 20:14–20:20)**:
+      TEST-NODE1 `volume show` of the writer volume (on k3s-w2 / TEST-NODE2) → "2147483648 bytes (2.00 GiB), read from
+      the file", no "virtual size" Warning since the reinstall; `pool set k3s --quota 50`, then PVCs `qtest-w1` (k3s-w1,
+      TEST-NODE1) and `qtest-w2` (k3s-w2, TEST-NODE2) created 1Gi and grown online to 2Gi while the writer's volume was
+      attached on TEST-NODE2 (both Bound 2Gi, `df` 1.9G, no Warning events); TEST-NODE2 `volume show` of qtest-w1's PV
+      (attached on TEST-NODE1) → 2.00 GiB "read from the file" after the grow; no "virtual size", `notReady` or quota
+      lines in TEST-NODE2's agent log
+- [x] **"Cluster settings out of sync" Warning on every cluster.json change**: hosts apply cluster.json on their own
+      ~30 s cycles, so the host that applies a change first logs the Warning straight away, naming a host that simply
+      hasn't reached its next cycle (TEST-NODE2 17:36:56 after `logs level debug`; again 17:38:26 after the per-host
+      change). A support snapshot taken in that window lists it under PROBLEMS, and guests' handshakes carried
+      `configOutOfSync` (a possible `AgentWarning` Node event). **Fixed on `rc6-followups`**: a different hash counts only
+      once it is older than `HostStatusService.SettleTime` (two `Agent:ClusterConfigPollSeconds`, at least 60 s), measured
+      from the newer of the two hosts' `appliedAtUtc`; one rule (`HostStatusService.IsOutOfSync`) for the agent's Warning,
+      the handshake and support snapshots; a snapshot shows a younger difference as "different (a change still
+      applying) config hash", not under PROBLEMS. Unit-tested. On the cluster with bcd07eb (2026-12-13 19:59) and 371446c
+      (20:14): `logs level debug --for 5m` on TEST-NODE1 then `support snapshot` within seconds → no out-of-sync Warning
+      on TEST-NODE1; the 20:14:43 snapshot's summary: "PROBLEMS (0)", and "TEST-NODE2: live …, different (a change still
+      applying) config hash, same storage ID"; TEST-NODE2's agent log (`--since 15m`) has no out-of-sync line either:
+      **PASS**. Still to verify (with the host-loss tests): a host kept on old settings
+      (agent stopped < 15 min while the other applies a change) is still reported after ~60 s
+
+- [ ] **A quick migration of a Saved VM logs a false Warning on the source, and nothing on the destination**
+      (2026-12-13 20:25, see §8 quick migration): the source's "pinned by this host for VM …, which is no longer on this
+      host" Warning (with the `release-lease` advice) fires on its first cycle after the VM leaves, before the
+      destination's agent has had a chance to take the lease over; the destination's takeover of a pinned lease from
+      another host is silent. **Fixed on `rc6-followups`**: the source warns only once its pinned lease still names it
+      `VolumeReconciler.PinnedOwnerGoneGrace` (2 min) after it first saw the VM gone (Debug before that; the clock
+      restarts if the VM comes back), and the destination logs Information "is saved and now on this host: took over the
+      lease on volume … from host X and kept it pinned". Unit-tested; to verify on the cluster: repeat the quick
+      migration of a saved VM → no Warning on the source, the Information line on the destination
 
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a

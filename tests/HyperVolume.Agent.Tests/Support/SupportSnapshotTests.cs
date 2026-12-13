@@ -449,6 +449,24 @@ public sealed class SupportSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task HostsFiles_AChangeStillApplying_IsShownButNotAProblem()
+    {
+        // hv01 (this host) applied "aaa" 10 s before the snapshot; hv02 is still on its old hash. Two config polls
+        // (60 s by default) haven't passed, so it's a change on its way, not a host on other settings.
+        Directory.CreateDirectory(VolumeFiles.HostsFolderPath(_f.Root));
+        File.WriteAllText(HostStatusService.FileFor(_f.Root, "hv01"), JsonSerializer.Serialize(new { hostName = "hv01", agentVersion = "0.1.0", appliedConfigHash = "aaa", appliedAtUtc = SupportFixture.Now.AddSeconds(-10), lastHeartbeatUtc = SupportFixture.Now.AddSeconds(-10), storageId = SupportFixture.StorageId }));
+        File.WriteAllText(HostStatusService.FileFor(_f.Root, "hv02"), JsonSerializer.Serialize(new { hostName = "hv02", agentVersion = "0.1.0", appliedConfigHash = "bbb", appliedAtUtc = SupportFixture.Now.AddHours(-1), lastHeartbeatUtc = SupportFixture.Now.AddSeconds(-20), storageId = SupportFixture.StorageId }));
+        var written = Assert.IsType<SnapshotWritten>((await Run()).Value);
+        var summary = File.ReadAllText(Path.Combine(written.Folder, "summary.txt"));
+        Assert.DoesNotContain("cluster settings out of sync", summary, StringComparison.Ordinal);
+        Assert.Contains("hv02: live", summary, StringComparison.Ordinal);
+        Assert.Contains("different (a change still applying) config hash", summary, StringComparison.Ordinal);
+        var hosts = File.ReadAllText(Path.Combine(written.Folder, "hypervolume", "hosts.json"));
+        Assert.Contains("\"configOutOfSync\": []", hosts, StringComparison.Ordinal);
+        Assert.Contains("\"outOfSyncAfterSeconds\": 60", hosts, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task TheSnapshot_ChangesNothingOnTheHost()
     {
         PlantKeys();
