@@ -39,9 +39,7 @@ The main goal is that HyperVolume never touches a VHDX file whose state it doesn
 - **Seamless volumes:** create, delete, move and resize as smoothly as on any cloud provider.
 - **Secure by design:** nothing is exposed on the network, and anything that must be exposed (such as the Hyper-V socket between VM and host) is authenticated.
 
-Longer term:
-
-- **Snapshots:** volume snapshots through the standard Kubernetes snapshot API.
+Volume snapshots and shared (ReadWriteMany) volumes are deferred until there is demand for them: building and testing them would take a lot of time for little benefit today, and shared volumes would also need fencing (STONITH) decisions, where a fault could affect neighbouring workloads.
 
 ## How it works
 
@@ -87,7 +85,7 @@ A pool is the trust boundary: one pool per Kubernetes cluster, each with its own
 
 ## Command line
 
-The agent's command line gives you a clear view of the state from any host, since every host reads the same shared files on the storage. Pools, quotas, keys and logging are all managed from it, rather than by editing JSON by hand.
+The agent's command line gives you a clear view of the state from any host, since every host reads the same shared files on the storage. Pools, quotas, keys and logging are all managed from it, rather than by editing JSON by hand. `volume list` shows every volume with its size, which VM holds it and on which host, and `volume show` explains a single volume and what to do if it is stuck.
 
 ## Requirements
 
