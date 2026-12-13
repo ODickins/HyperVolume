@@ -294,6 +294,13 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       --host VDGL-CZC40479MP`; `logs level` showed the host block, its expiry and "not applied yet" until the agent
       applied it ("Log level now Debug (cluster.json (host …), until …)", 3 s later); `reset --host .` → "Information
       (agent.json)" within 30 s; both changes audited
+- [x] **Plan 04, two hosts** — PASS on rc.6 (2026-12-13, failover cluster TEST-NODE1/TEST-NODE2): `logs level debug
+      --for 15m` on TEST-NODE1 (audited 17:36:41) → "Log level now Debug (cluster.json, until …)" on TEST-NODE2 at
+      17:36:56 and TEST-NODE1 at 17:37:02; `logs level verbose --host TEST-NODE1 --for 10m` run on TEST-NODE2 (17:38:14)
+      → TEST-NODE1 "Log level now Verbose (cluster.json (host TEST-NODE1), …)" 17:38:32, TEST-NODE2 applied the new hash
+      (17:38:26) and stayed at Debug; `logs level reset --all` (17:38:42) → TEST-NODE2 back to "Information
+      (agent.json)" 17:38:56. Every change reached both hosts within one ~30 s cycle. `logs level` straight after a
+      change showed "not applied yet" for the host that hadn't caught up, then cleared within moments. Follow-up found: see §8e
 - [ ] Plan 04 (log levels), still to do: two hosts follow `logs level debug`; per-host on the other host; no key in any log
       at Verbose through a full lifecycle; "not applied yet" right after a change
 - [x] **Plan 05 single host** — PASS on 0.1.1-upgradetest (2026-12-04): `support snapshot` → `_support\<HOST>_<time>`
@@ -312,6 +319,15 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       permissions left untouched; a junction inside a snapshot → pack written with "… is a reparse point: not followed, not
       packed", 0 entries from it. (BUILTIN\Users is listed rightly: besides RX, a folder under `C:\` inherits the drive root's `Users:(CI)(AD)` and
       `(CI)(IO)(WD)`, create-folders and create-files)
+- [x] **Plan 05, two hosts** — PASS on rc.6 (2026-12-13): `support snapshot` on both hosts (both written to the
+      share, 26 collectors ok each), `support pack --latest` on TEST-NODE2 → one 65 KiB zip with both snapshots,
+      `cross-host.txt` (0 disagreements; no volumes yet), `held-by-host.txt`, `pack.txt` ("Pool keys searched for while
+      packing: 1; occurrences scrubbed: 0"; 0 warnings). Both summaries: same storage ID 69c7e232-…, CSV
+      `C:\ClusterStorage\Volume1`, the other host live. TEST-NODE2's summary lists "cluster settings out of sync: TEST-NODE1
+      applied 41142f…": the snapshot ran 4 s after `logs level reset --all`, before TEST-NODE1's next apply (true at
+      that moment; see §8e). Independent key search of the unpacked pack (95 files, both `logs.zip` unpacked):
+      the `_default` pool key with dashes, without dashes, its 8- and 12-character groups and both base64 encodings of
+      its bytes appear in **0** files (logs at Information/Debug/Verbose, no volumes yet)
 - [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
@@ -431,10 +447,11 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [x] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
 ## 8b. Physical failover cluster with an iSCSI-backed CSV (waiting for hardware)
-- [ ] **Every host points at the same storage** (first, before any fault test): on each host run
-      `HyperVolume.Agent.exe storage show` (no elevation needed; also from the console). The `VHDX root` path and the
-      `Storage ID` must be identical on every host. A different ID means that host's root is a different folder or a
-      copy; the agent never shares volumes across different storage IDs, so fix it before going on
+- [x] **Every host points at the same storage** — PASS on rc.6 (2026-12-13, owner): both cluster hosts show the same
+      `VHDX root` and `Storage ID`. Check (first, before any fault test): on each host run `HyperVolume.Agent.exe
+      storage show` (no elevation needed; also from the console). The `VHDX root` path and the `Storage ID` must be
+      identical on every host. A different ID means that host's root is a different folder or a copy; the agent never
+      shares volumes across different storage IDs, so fix it before going on
 
 Reviewer suggestion (2026-12-04). One pod appends a sequence number and fsyncs every record; the app logs each
 **acknowledged** write (number + time). Run each fault separately; on recovery check data integrity, not just
@@ -517,30 +534,51 @@ Found:
 ## 8d. Agent console and Start menu shortcut (to run in the next real-cluster session)
 Added 2026-12-13 (`HyperVolume.Agent.exe shell`, see [command line](../command-line.md#the-hypervolume-console)).
 Unit-tested only; WiX and the Windows console behaviour need a real host. Install the MSI built from the merged main
-(`./build.ps1`), as an upgrade over the installed agent:
+(`./build.ps1`), as an upgrade over the installed agent. Released in v0.1.0-rc.6 and run on the two-host failover cluster:
 - [ ] **MSI builds and upgrades cleanly**: no new ICE warnings in the `./build.ps1` log (watch ICE38/ICE43/ICE57 for the
       shortcut); upgrade over the installed agent succeeds; `Get-Service HyperVolumeAgent` Running; agent.json untouched;
       pods with volumes unaffected (the service only restarts, as on any upgrade)
-- [ ] **Shortcut exists**: Start menu → "HyperVolume Agent Console", for every user (log on as a second admin and check);
-      it carries the HyperVolume icon
-- [ ] **Shortcut asks for admin**: opening it shows a UAC prompt; accepted → one elevated window titled by the exe,
-      banner `HyperVolume Agent <version> console`, no "isn't elevated" warning, `hypervolume>` prompt
-- [ ] **UAC declined**: opens unelevated with the "isn't elevated" warning; `pool list` works or refuses exactly as in
-      an unelevated PowerShell; `elevate` → UAC → new elevated window, the old one closes
-- [ ] **Commands work**: `pool list`, `auth list`, `volume show <a real volume>`, `storage show`, `logs list` give the
-      same output as in PowerShell; `logs` pager opens and `q` returns to the prompt; `logs tail` + Ctrl+C returns to
-      the prompt; a change (`pool set <pool> --description "console test"`, then set it back) shows in the audit log
-- [ ] **Console words**: `help` (summary + "In this console"), `help pool`, `help pool add`, `shell --help`, `cls`,
-      `exit`; an unknown word → "Unknown command" + "Type help"; `run` refused; a pasted
-      `.\HyperVolume.Agent.exe pool list` and `& "C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe" pool list` work
-- [ ] **Ctrl+C at the prompt** clears the line and keeps the console (try it ten times quickly); Ctrl+Z then Enter closes it
-- [ ] **Explorer double-click** of `C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe` opens the console (unelevated,
-      with the warning); in an existing PowerShell, `.\HyperVolume.Agent.exe` with no arguments still prints the help
-      and exits 0
-- [ ] **Nothing else changed**: a scheduled task or `Start-Process -NoNewWindow -RedirectStandardOutput x.txt` of the exe
-      with no arguments writes the help and exits (never waits at a prompt); `run` from an elevated prompt still
-      refuses while the service holds the instance lock
+      Build half done (2026-12-13): the v0.1.0-rc.6 release build log (`build.ps1` on windows-2025) has no ICE or WiX
+      warnings. The upgrade half is still open: rc.6 went onto the cluster hosts before this was recorded
+- [x] **Shortcut exists** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): Start menu → "HyperVolume Agent
+      Console", for every user (log on as a second admin and check); it carries the HyperVolume icon
+- [x] **Shortcut asks for admin** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): opening it shows a UAC prompt;
+      accepted → one elevated window titled by the exe, banner `HyperVolume Agent <version> console`, no "isn't
+      elevated" warning, `hypervolume>` prompt
+- [x] **UAC declined** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): opens unelevated with the "isn't
+      elevated" warning; `pool list` works or refuses exactly as in an unelevated PowerShell; `elevate` → UAC → new
+      elevated window, the old one closes
+- [x] **Commands work** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): `pool list`, `auth list`, `volume show
+      <a real volume>`, `storage show`, `logs list` give the same output as in PowerShell; `logs` pager opens and `q`
+      returns to the prompt; `logs tail` + Ctrl+C returns to the prompt; a change (`pool set <pool> --description
+      "console test"`, then set it back) shows in the audit log. No volumes exist on the cluster yet: `volume show <a
+      real volume>` gets re-checked once k3s has one
+- [x] **Console words** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): `help` (summary + "In this console"),
+      `help pool`, `help pool add`, `shell --help`, `cls`, `exit`; an unknown word → "Unknown command" + "Type help";
+      `run` refused; a pasted `.\HyperVolume.Agent.exe pool list` and `& "C:\Program
+      Files\HyperVolume\Agent\HyperVolume.Agent.exe" pool list` work
+- [x] **Ctrl+C at the prompt** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): it clears the line and keeps the
+      console (try it ten times quickly); Ctrl+Z then Enter closes it
+- [x] **Explorer double-click** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): a double-click of `C:\Program
+      Files\HyperVolume\Agent\HyperVolume.Agent.exe` opens the console (unelevated, with the warning); in an existing
+      PowerShell, `.\HyperVolume.Agent.exe` with no arguments still prints the help and exits 0
+- [x] **Nothing else changed** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): a scheduled task or
+      `Start-Process -NoNewWindow -RedirectStandardOutput x.txt` of the exe with no arguments writes the help and exits
+      (never waits at a prompt); `run` from an elevated prompt still refuses while the service holds the instance lock
 - [ ] **Uninstall** removes the shortcut (and only the files it always removed)
+
+## 8e. Follow-ups found on the failover cluster (rc.6, 2026-12-13)
+- [ ] **"Cluster settings out of sync" Warning on every cluster.json change**: hosts apply cluster.json on their own
+      ~30 s cycles, so the host that applies a change first logs the Warning straight away, naming a host that simply
+      hasn't reached its next cycle (TEST-NODE2 17:36:56 after `logs level debug`; again 17:38:26 after the per-host
+      change). A support snapshot taken in that window lists it under PROBLEMS, and guests' handshakes carried
+      `configOutOfSync` (a possible `AgentWarning` Node event). **Fixed on `rc6-followups`**: a different hash counts only
+      once it is older than `HostStatusService.SettleTime` (two `Agent:ClusterConfigPollSeconds`, at least 60 s), measured
+      from the newer of the two hosts' `appliedAtUtc`; one rule (`HostStatusService.IsOutOfSync`) for the agent's Warning,
+      the handshake and support snapshots; a snapshot shows a younger difference as "different (a change still
+      applying) config hash", not under PROBLEMS. Unit-tested; to verify on the cluster with the next build: `logs level
+      debug` → no Warning on either host and no PROBLEM in a snapshot taken within seconds; a host kept on old settings
+      (agent stopped < 15 min while the other applies a change) is still reported after ~60 s
 
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
