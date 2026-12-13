@@ -777,7 +777,8 @@ public sealed class ListenerConnectionTrackingTests : IDisposable
 
         var loop = listener.AcceptLoopAsync(Accept, stop.Token);
 
-        Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(TimeSpan.FromSeconds(1))));
+        // "At once" = well inside the 30 s rebind the bug caused; 1 s timed out on a loaded CI runner (2026-12-13).
+        Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(TimeSpan.FromSeconds(10))));
         Assert.False(loop.IsCompleted);
         Assert.Single(_f.ListenerLog.Entries, e => e.Message.Contains("the listener carries on", StringComparison.Ordinal)); // throttled
         await stop.CancelAsync();

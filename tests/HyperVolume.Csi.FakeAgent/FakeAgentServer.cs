@@ -250,7 +250,7 @@ public sealed class FakeAgentServer : IAsyncDisposable
 
             session = new Session(this, id, vmId, client, now);
             _sessions.Add(session);
-            var neverAuthorised = _sessions.Count(s => s.VmId == vmId && s != victim && s.LastAuthorisedAt is null);
+            var neverAuthorised = _sessions.Count(s => s.VmId == vmId && s != victim && !s.Closing && s.LastAuthorisedAt is null);
             _maxNeverAuthorised[vmId] = Math.Max(_maxNeverAuthorised.GetValueOrDefault(vmId), neverAuthorised);
         }
 
@@ -294,6 +294,13 @@ public sealed class FakeAgentServer : IAsyncDisposable
         public long? LastAuthorisedAt { get; private set; }
 
         public bool InFlight { get; private set; }
+
+        /// <summary>
+        /// Set (under the server's lock) before the reply that ends the connection is sent: the client may see that reply,
+        /// drop the connection and open the next one before this session's own clean-up runs, so it no longer counts
+        /// towards <see cref="MaxNeverAuthorisedAtOnce"/>.
+        /// </summary>
+        public bool Closing { get; private set; }
 
         public Task? Loop { get; set; }
 
@@ -461,11 +468,20 @@ public sealed class FakeAgentServer : IAsyncDisposable
                     }
 
                     server.Record(Id, VmId, type, presentedKey, ReplyName(response), authorised);
+                    var lastFailure = (response.Value is UnauthorizedResponse
+                                       || (LastAuthorisedAt is null && response.Value is ErrorResponse { Code: ErrorCode.PoolKeyUnavailable or ErrorCode.VhdRootUnavailable }))
+                                      && ++failures >= limits.MaxFailedRequests;
+                    if (lastFailure)
+                    {
+                        lock (server._gate)
+                        {
+                            Closing = true;
+                        }
+                    }
+
                     await SendAsync(response, stop.Token).ConfigureAwait(false);
 
-                    if ((response.Value is UnauthorizedResponse
-                         || (LastAuthorisedAt is null && response.Value is ErrorResponse { Code: ErrorCode.PoolKeyUnavailable or ErrorCode.VhdRootUnavailable }))
-                        && ++failures >= limits.MaxFailedRequests)
+                    if (lastFailure)
                     {
                         reason = FakeCloseReason.TooManyFailures;
                         return;
