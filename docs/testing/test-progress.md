@@ -465,7 +465,12 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [x] **Quick migration of a Saved VM** — PASS on 371446c, 2026-12-13: with k3s-w2 saved and pinned by TEST-NODE2,
       `Move-ClusterVirtualMachineRole -Name k3s-w2 -Node TEST-NODE1 -MigrationType Quick` (group Offline on
       test-node1) → TEST-NODE1 re-pinned with its own host name at its first renewal (20:25:15; `pinnedUtc` 20:22:25 and
-      generation 1 kept); 60 s later still TEST-NODE1, TEST-NODE2 never took it back; resumed on TEST-NODE1 (see above)
+      generation 1 kept); 60 s later still TEST-NODE1, TEST-NODE2 never took it back; resumed on TEST-NODE1 (see above).
+      Logs: TEST-NODE2 20:22:25.059 [INF] "is saved: pinned the lease …"; TEST-NODE1 20:26:55.540 [INF] "back to the
+      normal TTL (was pinned since 20:22:25 …, vmSaved)". Two log gaps (§8e): TEST-NODE2 logged a **Warning** at
+      20:25:14.905 "pinned by this host for VM k3s-w2, which is no longer on this host … release it with … release-lease"
+      0.1 s before TEST-NODE1 took the lease over (a normal quick migration looks like a problem), and TEST-NODE1 logged
+      nothing when it took the pinned lease over from TEST-NODE2
 - [ ] Host shutdown in a failover cluster (drain on shutdown live-migrates instead of saving): if the source pinned
       first (`hostShutdownSave`), the destination unpins within one reconcile cycle ("back to the normal TTL"), takes
       the host name, and no volume stays pinned; if the destination renewed first, the source's pin is skipped
@@ -640,6 +645,13 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       applying) config hash, same storage ID"; TEST-NODE2's agent log (`--since 15m`) has no out-of-sync line either:
       **PASS**. Still to verify (with the host-loss tests): a host kept on old settings
       (agent stopped < 15 min while the other applies a change) is still reported after ~60 s
+
+- [ ] **A quick migration of a Saved VM logs a false Warning on the source, and nothing on the destination**
+      (2026-12-13 20:25, see §8 quick migration): the source's "pinned by this host for VM …, which is no longer on this
+      host" Warning (with the `release-lease` advice) fires on its first cycle after the VM leaves, before the
+      destination's agent has had a chance to take the lease over; the destination's takeover of a pinned lease from
+      another host is silent. Proposed: warn only once the lease still names this host a grace period after the VM
+      left; log Information on the destination ("took over the pinned lease from host X: the saved VM moved here")
 
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
