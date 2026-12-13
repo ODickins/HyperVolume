@@ -68,12 +68,24 @@ public sealed class InteractiveShell(ShellContext context)
 
     private readonly ShellContext _context = context ?? throw new ArgumentNullException(nameof(context));
 
+    /// <summary>
+    /// True when the screen is already spaced: after the banner (it ends with a blank line) and after <c>cls</c>.
+    /// Otherwise a blank line goes above the prompt, so each command and its output stand apart.
+    /// </summary>
+    private bool _spaced = true;
+
     /// <summary>Runs until <c>exit</c>, end of input, or a successful <c>elevate</c>. Always exit code 0.</summary>
     public async Task<int> RunAsync()
     {
         WriteBanner();
         while (true)
         {
+            if (!_spaced)
+            {
+                _context.Out.WriteLine();
+            }
+
+            _spaced = false;
             _context.Out.Spans(CliSpan.Command(Prompt), CliSpan.Plain("> "));
             _context.Out.Flush();
             var read = _context.Input.Read();
@@ -153,6 +165,7 @@ public sealed class InteractiveShell(ShellContext context)
         if (arguments.Length == 1 && IsOneOf(first, ClearWords))
         {
             _context.Input.Clear();
+            _spaced = true;
             return LineOutcome.Continue;
         }
 

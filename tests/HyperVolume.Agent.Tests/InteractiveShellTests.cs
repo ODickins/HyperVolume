@@ -110,6 +110,19 @@ public sealed class InteractiveShellTests
         Assert.Contains("hypervolume> ", h.Out.ToString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_Blank_Line_Goes_Above_Every_Prompt_But_The_First_And_The_One_After_Cls()
+    {
+        var h = new Harness(true, ShellElevation.Started, "pool list", "pool list", "cls", "pool list", "exit");
+
+        await h.Shell.RunAsync();
+
+        // The typed line's Enter ends the prompt's line on a real console; the shell adds the blank line after it.
+        // Here nothing is echoed and the commands print nothing, so each blank line shows as one line end.
+        const string P = "hypervolume> ";
+        Assert.EndsWith($"\n\n{P}\n{P}\n{P}{P}\n{P}", h.Out.ToString().ReplaceLineEndings("\n"), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("HyperVolume.Agent.exe pool list")]
     [InlineData(@".\HyperVolume.Agent.exe pool list")]
