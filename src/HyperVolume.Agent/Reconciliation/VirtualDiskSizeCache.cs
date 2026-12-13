@@ -18,8 +18,8 @@ namespace HyperVolume.Agent.Reconciliation;
 /// (<see cref="VhdxMetadata"/>): on a failover cluster Hyper-V on one host can't open a VHDX at all while a VM on another
 /// host has it ("being used by another process", found 2026-12-13), which left that host's pool usage incomplete (and
 /// quota pools' creates and resizes <c>notReady</c>) for as long as any volume was attached elsewhere. The file read
-/// trusts only a consistent file (no pending log, checksums valid), so it is exact; when it can't tell, Hyper-V's
-/// error stands as before.
+/// trusts only a consistent file (checksums valid, the metadata log replayed), so it is exact; when it can't tell,
+/// Hyper-V's error stands as before, with the file's problem added to its message.
 /// </para>
 /// </summary>
 public sealed class VirtualDiskSizeCache(IHyperVHost hyperV, TimeProvider? timeProvider = null, Func<string, VhdxSizeRead>? fileReader = null)
@@ -40,9 +40,18 @@ public sealed class VirtualDiskSizeCache(IHyperVHost hyperV, TimeProvider? timeP
         }
 
         var result = await hyperV.GetVirtualDiskSizeAsync(path, cancellationToken).ConfigureAwait(false);
-        if (result.Value is HyperVError { TimedOut: false } && _fileReader(path).VirtualSizeBytes is { } fromFile)
+        string? fileProblem = null;
+        if (result.Value is HyperVError { TimedOut: false })
         {
-            result = new VirtualDiskSize(fromFile);
+            var fromFile = _fileReader(path);
+            if (fromFile.VirtualSizeBytes is { } bytes)
+            {
+                result = new VirtualDiskSize(bytes);
+            }
+            else
+            {
+                fileProblem = fromFile.Problem;
+            }
         }
 
         if (result.Value is HyperVError { TimedOut: false }
@@ -57,9 +66,13 @@ public sealed class VirtualDiskSizeCache(IHyperVHost hyperV, TimeProvider? timeP
             _sizes[path] = (lastWriteUtc, size.VirtualSizeBytes);
             _failedVersions.TryRemove(path, out _);
         }
-        else if (result.Value is HyperVError { TimedOut: false })
+        else if (result.Value is HyperVError { TimedOut: false } error)
         {
             _failedVersions[path] = lastWriteUtc;
+            if (fileProblem is not null)
+            {
+                result = error with { Message = VhdxMetadata.WithFileProblem(error.Message, fileProblem) };
+            }
         }
 
         return result;

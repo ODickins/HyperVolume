@@ -600,8 +600,12 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       Single-host testing couldn't see it (the owning host can read the size). A shared read of the file works from
       both hosts while the VM has it (`[IO.File]::Open(…, 'Read', 'ReadWrite')` → `vhdxfile`). **Fixed on
       `rc6-followups`**: `VirtualDiskSizeCache` (and `volume show`) read the size from the VHDX's own metadata when
-      Hyper-V fails (`VhdxMetadata`, trusted only with checksums valid and no log to replay). To verify on the cluster
-      with the next build: with the volume on the other host, no "Cannot read the virtual size" Warning on either host;
+      Hyper-V fails (`VhdxMetadata`, trusted only with checksums valid). First build (bcd07eb) **FAILED** on the cluster
+      (2026-12-13 20:00): it refused any file with a log to replay, and while k3s-w2 had the disk open both headers
+      carried LogGuid `db50d50c-…` (sequence 18 and 19, log 1 MiB at 1 MiB), so `volume show` on TEST-NODE1 still printed
+      the raw job error and the Warning came back. Second build: the log's active sequence is replayed in memory
+      (`VhdxLog`) before the metadata is read, and a failed file read adds its reason to the message. To verify on the
+      cluster with the next build: with the volume on the other host, no "Cannot read the virtual size" Warning on either host;
       `volume show` on the other host prints the size "read from the file"; a pool with a quota (`pool set k3s --quota 50`)
       creates and grows a PVC from a VM on each host while a volume is attached on the other; online grow on one host,
       then `volume show` on the other shows the new size
@@ -613,8 +617,9 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       once it is older than `HostStatusService.SettleTime` (two `Agent:ClusterConfigPollSeconds`, at least 60 s), measured
       from the newer of the two hosts' `appliedAtUtc`; one rule (`HostStatusService.IsOutOfSync`) for the agent's Warning,
       the handshake and support snapshots; a snapshot shows a younger difference as "different (a change still
-      applying) config hash", not under PROBLEMS. Unit-tested; to verify on the cluster with the next build: `logs level
-      debug` → no Warning on either host and no PROBLEM in a snapshot taken within seconds; a host kept on old settings
+      applying) config hash", not under PROBLEMS. Unit-tested. On the cluster with bcd07eb (2026-12-13 19:59): `logs level
+      debug --for 5m` on TEST-NODE1 then `support snapshot` within seconds → no out-of-sync Warning on TEST-NODE1
+      (TEST-NODE2 not checked yet). Still to verify: no Warning on TEST-NODE2 and no PROBLEM in that snapshot; a host kept on old settings
       (agent stopped < 15 min while the other applies a change) is still reported after ~60 s
 
 ## 9. Not yet tested (M2 and later stages)

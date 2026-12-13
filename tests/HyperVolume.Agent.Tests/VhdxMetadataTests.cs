@@ -29,10 +29,10 @@ public sealed class VhdxMetadataTests
     [Fact]
     public void TheHeaderWithTheHigherSequenceNumber_Decides()
     {
-        // Header 2 is newer and has a log to replay: that one counts, so the size isn't trusted.
+        // Header 2 is newer and names a log that isn't there: that one counts, so the size isn't trusted.
         var builder = new VhdxBuilder { Header1Sequence = 7, Header2Sequence = 8, Header2LogGuid = Guid.NewGuid() };
 
-        Assert.Contains("log to replay", Read(builder).Problem, StringComparison.Ordinal);
+        Assert.Equal("the VHDX log has no valid sequence to replay", Read(builder).Problem);
 
         builder.Header1Sequence = 9;
         Assert.Equal(builder.VirtualSize, Read(builder).VirtualSizeBytes);
@@ -56,12 +56,98 @@ public sealed class VhdxMetadataTests
     }
 
     [Fact]
-    public void APendingLog_IsAProblem_NeverAGuess()
+    public void ALogGuidWithNoValidLog_IsAProblem_NeverAGuess()
     {
-        var read = Read(new VhdxBuilder { Header1LogGuid = Guid.NewGuid(), Header2LogGuid = Guid.NewGuid() });
+        var read = Read(new VhdxBuilder().WithLog());
 
         Assert.Null(read.VirtualSizeBytes);
-        Assert.Contains("log to replay", read.Problem, StringComparison.Ordinal);
+        Assert.Equal("the VHDX log has no valid sequence to replay", read.Problem);
+    }
+
+    [Fact]
+    public void AnInUseDisk_WithAnActiveLogThatHasNothingForTheMetadata_GivesItsSize()
+    {
+        // What Hyper-V leaves while a VM has the disk open (test cluster, 2026-12-13): a log GUID in both headers and
+        // a log whose active sequence holds no metadata change.
+        var builder = new VhdxBuilder().WithLog(new LogEntry(0, 41, 0, []));
+
+        var read = Read(builder);
+
+        Assert.Null(read.Problem);
+        Assert.Equal(FiveGiB, read.VirtualSizeBytes);
+    }
+
+    [Fact]
+    public void AResizeStillInTheLog_GivesTheNewSize()
+    {
+        var builder = new VhdxBuilder().WithLog(new LogEntry(0, 41, 0, [LogWrite.Data(VhdxBuilder.SizeItemFileOffset, VhdxBuilder.SizeSector(7L << 30))]));
+
+        Assert.Equal(7L << 30, Read(builder).VirtualSizeBytes);
+    }
+
+    [Fact]
+    public void TheActiveSequence_IsReplayedFromItsTailToItsHead()
+    {
+        // Two entries in one sequence: the tail's size, then the head's; the head's wins.
+        var builder = new VhdxBuilder().WithLog(
+            new LogEntry(0, 3, 0, [LogWrite.Data(VhdxBuilder.SizeItemFileOffset, VhdxBuilder.SizeSector(6L << 30))]),
+            new LogEntry(8 * 1024, 4, 0, [LogWrite.Data(VhdxBuilder.SizeItemFileOffset, VhdxBuilder.SizeSector(8L << 30))]));
+
+        Assert.Equal(8L << 30, Read(builder).VirtualSizeBytes);
+    }
+
+    [Fact]
+    public void TheSequenceWithTheHighestNumber_IsTheActiveOne()
+    {
+        var older = new LogEntry(64 * 1024, 5, 64 * 1024, [LogWrite.Data(VhdxBuilder.SizeItemFileOffset, VhdxBuilder.SizeSector(7L << 30))]);
+        var newer = new LogEntry(0, 10, 0, [LogWrite.Data(VhdxBuilder.SizeItemFileOffset, VhdxBuilder.SizeSector(9L << 30))]);
+
+        Assert.Equal(9L << 30, Read(new VhdxBuilder().WithLog(older, newer)).VirtualSizeBytes);
+
+        // A corrupt entry isn't valid, so the older sequence is the active one.
+        Assert.Equal(7L << 30, Read(new VhdxBuilder().WithLog(older, newer with { Corrupt = true })).VirtualSizeBytes);
+    }
+
+    [Fact]
+    public void AHeadWhoseTailIsntInItsSequence_IsNotValid()
+    {
+        var builder = new VhdxBuilder().WithLog(new LogEntry(0, 41, 64 * 1024, [LogWrite.Data(VhdxBuilder.SizeItemFileOffset, VhdxBuilder.SizeSector(7L << 30))]));
+
+        Assert.Equal("the VHDX log has no valid sequence to replay", Read(builder).Problem);
+    }
+
+    [Fact]
+    public void AnEntryFromAnotherLog_IsIgnored()
+    {
+        var builder = new VhdxBuilder().WithLog(new LogEntry(0, 41, 0, [], LogGuid: Guid.NewGuid()));
+
+        Assert.Equal("the VHDX log has no valid sequence to replay", Read(builder).Problem);
+    }
+
+    [Fact]
+    public void AnEntryThatWrapsAroundTheEndOfTheLog_IsReplayed()
+    {
+        // Two sectors (header + descriptor, then data) starting in the log's last sector.
+        var builder = new VhdxBuilder().WithLog(new LogEntry(VhdxBuilder.LogLength - (4 * 1024), 41, VhdxBuilder.LogLength - (4 * 1024),
+            [LogWrite.Data(VhdxBuilder.SizeItemFileOffset, VhdxBuilder.SizeSector(11L << 30))]));
+
+        Assert.Equal(11L << 30, Read(builder).VirtualSizeBytes);
+    }
+
+    [Fact]
+    public void AZeroDescriptor_IsReplayedToo()
+    {
+        var builder = new VhdxBuilder().WithLog(new LogEntry(0, 41, 0, [LogWrite.Zero(VhdxBuilder.MetadataOffset, 64 * 1024)]));
+
+        Assert.Equal("the VHDX metadata table is missing", Read(builder).Problem);
+    }
+
+    [Fact]
+    public void AnUnknownLogVersion_IsAProblem()
+    {
+        var builder = new VhdxBuilder { LogVersion = 1 }.WithLog(new LogEntry(0, 41, 0, []));
+
+        Assert.Equal("the VHDX log has an unknown version 1", Read(builder).Problem);
     }
 
     [Fact]
@@ -136,12 +222,31 @@ public sealed class VhdxMetadataTests
 
     private static VhdxSizeRead Read(VhdxBuilder builder) => VhdxMetadata.ReadVirtualSize(new MemoryStream(builder.Build()));
 
-    /// <summary>A minimal VHDX: file identifier, two headers, two region tables (BAT + metadata), a metadata table.</summary>
+    /// <summary>One write in a log entry: a 4 KiB sector of data, or a range of zeros.</summary>
+    private sealed record LogWrite(long FileOffset, byte[]? Sector, long ZeroLength)
+    {
+        public static LogWrite Data(long fileOffset, byte[] sector) => new(fileOffset, sector, 0);
+
+        public static LogWrite Zero(long fileOffset, long length) => new(fileOffset, null, length);
+    }
+
+    /// <summary>A log entry at <paramref name="Position"/> bytes into the log; <paramref name="LogGuid"/> null = the file's.</summary>
+    private sealed record LogEntry(long Position, ulong Sequence, long Tail, IReadOnlyList<LogWrite> Writes, bool Corrupt = false, Guid? LogGuid = null);
+
+    /// <summary>A minimal VHDX: file identifier, two headers, two region tables (BAT + metadata), a metadata table, a log.</summary>
     private sealed class VhdxBuilder
     {
         private const int KiB = 1024;
-        private const int MetadataOffset = 1024 * KiB;
+        public const int MetadataOffset = 1024 * KiB;
         private const int MetadataLength = 1024 * KiB;
+        public const long SizeItemFileOffset = MetadataOffset + (64 * KiB);
+        private const int LogOffset = 3 * 1024 * KiB;
+        public const int LogLength = 1024 * KiB;
+        private const int Sector = 4 * KiB;
+
+        private readonly List<LogEntry> _logEntries = [];
+
+        public ushort LogVersion { get; set; }
 
         public long VirtualSize { get; set; } = FiveGiB;
 
@@ -165,9 +270,27 @@ public sealed class VhdxMetadataTests
 
         public bool WithSizeItem { get; set; } = true;
 
+        /// <summary>The 4 KiB sector holding the size item, as it would be with <paramref name="size"/>.</summary>
+        public static byte[] SizeSector(long size)
+        {
+            var sector = new byte[Sector];
+            BinaryPrimitives.WriteUInt64LittleEndian(sector, (ulong)size);
+            return sector;
+        }
+
+        /// <summary>Gives both headers one log GUID and writes <paramref name="entries"/> into the log.</summary>
+        public VhdxBuilder WithLog(params LogEntry[] entries)
+        {
+            var logGuid = Guid.NewGuid();
+            Header1LogGuid = logGuid;
+            Header2LogGuid = logGuid;
+            _logEntries.AddRange(entries);
+            return this;
+        }
+
         public byte[] Build()
         {
-            var file = new byte[MetadataOffset + MetadataLength];
+            var file = new byte[LogOffset + LogLength];
             "vhdxfile"u8.CopyTo(file);
             Header(file.AsSpan(64 * KiB, 4 * KiB), Header1Sequence, Header1LogGuid, CorruptHeader1);
             Header(file.AsSpan(128 * KiB, 4 * KiB), Header2Sequence, Header2LogGuid, CorruptHeader2);
@@ -190,17 +313,80 @@ public sealed class VhdxMetadataTests
                 BinaryPrimitives.WriteUInt64LittleEndian(metadata[(64 * KiB)..], (ulong)VirtualSize);
             }
 
+            var log = file.AsSpan(LogOffset, LogLength);
+            foreach (var entry in _logEntries)
+            {
+                var bytes = Entry(entry, Header1LogGuid, file.Length);
+                for (var i = 0; i < bytes.Length; i++)
+                {
+                    log[(int)((entry.Position + i) % LogLength)] = bytes[i];
+                }
+            }
+
             return file;
         }
 
-        private static void Header(Span<byte> header, ulong sequence, Guid logGuid, bool corrupt)
+        /// <summary>A log entry ([MS-VHDX] §2.3.1): header, descriptors, then one data sector per data descriptor.</summary>
+        private static byte[] Entry(LogEntry entry, Guid fileLogGuid, long fileLength)
+        {
+            var descriptorSectors = (64 + (32 * entry.Writes.Count) + Sector - 1) / Sector;
+            var dataSectors = entry.Writes.Count(w => w.Sector is not null);
+            var bytes = new byte[(descriptorSectors + dataSectors) * Sector];
+            var span = bytes.AsSpan();
+            "loge"u8.CopyTo(span);
+            BinaryPrimitives.WriteUInt32LittleEndian(span[8..], (uint)bytes.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(span[12..], (uint)entry.Tail);
+            BinaryPrimitives.WriteUInt64LittleEndian(span[16..], entry.Sequence);
+            BinaryPrimitives.WriteUInt32LittleEndian(span[24..], (uint)entry.Writes.Count);
+            (entry.LogGuid ?? fileLogGuid).TryWriteBytes(span[32..]);
+            BinaryPrimitives.WriteUInt64LittleEndian(span[48..], (ulong)fileLength);
+            BinaryPrimitives.WriteUInt64LittleEndian(span[56..], (ulong)fileLength);
+
+            var data = 0;
+            for (var i = 0; i < entry.Writes.Count; i++)
+            {
+                var write = entry.Writes[i];
+                var descriptor = span.Slice(64 + (32 * i), 32);
+                BinaryPrimitives.WriteUInt64LittleEndian(descriptor[16..], (ulong)write.FileOffset);
+                BinaryPrimitives.WriteUInt64LittleEndian(descriptor[24..], entry.Sequence);
+                if (write.Sector is null)
+                {
+                    "zero"u8.CopyTo(descriptor);
+                    BinaryPrimitives.WriteUInt64LittleEndian(descriptor[8..], (ulong)write.ZeroLength);
+                    continue;
+                }
+
+                "desc"u8.CopyTo(descriptor);
+                write.Sector.AsSpan(Sector - 4, 4).CopyTo(descriptor[4..]);
+                write.Sector.AsSpan(0, 8).CopyTo(descriptor[8..]);
+                var sector = span.Slice((descriptorSectors + data) * Sector, Sector);
+                "data"u8.CopyTo(sector);
+                BinaryPrimitives.WriteUInt32LittleEndian(sector[4..], (uint)(entry.Sequence >> 32));
+                write.Sector.AsSpan(8, Sector - 12).CopyTo(sector[8..]);
+                BinaryPrimitives.WriteUInt32LittleEndian(sector[(Sector - 4)..], (uint)entry.Sequence);
+                data++;
+            }
+
+            BinaryPrimitives.WriteUInt32LittleEndian(span[4..], VhdxMetadata.Crc32C(span, skipChecksumField: true));
+            if (entry.Corrupt)
+            {
+                span[3000] ^= 0xFF; // padding: only the checksum notices
+            }
+
+            return bytes;
+        }
+
+        private void Header(Span<byte> header, ulong sequence, Guid logGuid, bool corrupt)
         {
             "head"u8.CopyTo(header);
             BinaryPrimitives.WriteUInt64LittleEndian(header[8..], sequence);
             Guid.NewGuid().TryWriteBytes(header[16..]);
             Guid.NewGuid().TryWriteBytes(header[32..]);
             logGuid.TryWriteBytes(header[48..]);
+            BinaryPrimitives.WriteUInt16LittleEndian(header[64..], LogVersion);
             BinaryPrimitives.WriteUInt16LittleEndian(header[66..], 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[68..], LogLength);
+            BinaryPrimitives.WriteUInt64LittleEndian(header[72..], LogOffset);
             BinaryPrimitives.WriteUInt32LittleEndian(header[4..], VhdxMetadata.Crc32C(header, skipChecksumField: true));
             if (corrupt)
             {
@@ -265,7 +451,8 @@ public sealed class VirtualDiskSizeCacheFileFallbackTests
         var reads = 0;
         var cache = new VirtualDiskSizeCache(_hyperV, fileReader: _ => { reads++; return VhdxSizeRead.Failed("the VHDX has a log to replay"); });
 
-        Assert.IsType<HyperVError>((await cache.GetAsync(Path, DateTime.UnixEpoch, CancellationToken.None)).Value);
+        var error = Assert.IsType<HyperVError>((await cache.GetAsync(Path, DateTime.UnixEpoch, CancellationToken.None)).Value);
+        Assert.EndsWith("(reading the size from the file instead: the VHDX has a log to replay)", error.Message, StringComparison.Ordinal);
         Assert.Equal(2, _hyperV.SizeQueries);
         Assert.Equal(1, reads);
     }
