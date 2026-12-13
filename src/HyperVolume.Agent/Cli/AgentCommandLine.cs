@@ -21,7 +21,13 @@ public sealed record ShowHelp;
 /// <summary>Print <paramref name="Message"/> and the help summary to stderr and exit 2.</summary>
 public sealed record UsageError(string Message);
 
-public union AgentInvocation(RunAgent, RunCommand, ShowHelp, UsageError);
+/// <summary>
+/// Open the interactive console (<c>shell</c>): a <c>hypervolume&gt;</c> prompt that runs the admin commands.
+/// <paramref name="Elevate"/>: reopen it as administrator first (UAC), as the Start menu shortcut asks.
+/// </summary>
+public sealed record StartShell(bool Elevate);
+
+public union AgentInvocation(RunAgent, RunCommand, ShowHelp, UsageError, StartShell);
 
 /// <summary>
 /// The exe's top level: which command the arguments name. Nothing falls through to starting the agent: only
@@ -32,6 +38,12 @@ public static class AgentCommandLine
 {
     /// <summary>Starts the agent; the MSI registers the service with this argument.</summary>
     public const string RunVerb = "run";
+
+    /// <summary>Opens the interactive console; the Start menu shortcut runs it with <see cref="ElevateFlag"/>.</summary>
+    public const string ShellVerb = "shell";
+
+    /// <summary><c>shell</c>'s only option: reopen the console as administrator when it isn't already.</summary>
+    public const string ElevateFlag = "--elevate";
 
     public const int ExitSuccess = 0;
     public const int ExitUsage = 2;
@@ -73,6 +85,17 @@ public static class AgentCommandLine
                 1 => new RunAgent(),
                 2 when CommandLine.IsHelp(args[1]) => new ShowHelp(),
                 _ => new UsageError($"'{RunVerb}' takes no options (got '{args[1]}')."),
+            };
+        }
+
+        if (string.Equals(verb, ShellVerb, StringComparison.OrdinalIgnoreCase))
+        {
+            return args.Length switch
+            {
+                1 => new StartShell(Elevate: false),
+                2 when string.Equals(args[1], ElevateFlag, StringComparison.OrdinalIgnoreCase) => new StartShell(Elevate: true),
+                2 when CommandLine.IsHelp(args[1]) => new RunCommand(ShellVerb, [args[1]]),
+                _ => new UsageError($"'{ShellVerb}' takes only {ElevateFlag} (got '{string.Join(' ', args[1..])}')."),
             };
         }
 

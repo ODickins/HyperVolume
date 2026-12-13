@@ -489,6 +489,34 @@ Found:
 - [x] Runbook (stuck VMMS / `release-lease --force`): Hyper-V restarted a VM whose worker was killed as soon as VMMS
       answered; after a forced release, turn the old VM off or detach the disk once VMMS answers
 
+## 8d. Agent console and Start menu shortcut (to run in the next real-cluster session)
+Added 2026-12-13 (`HyperVolume.Agent.exe shell`, see [command line](../command-line.md#the-hypervolume-console)).
+Unit-tested only; WiX and the Windows console behaviour need a real host. Install the MSI built from the merged main
+(`./build.ps1`), as an upgrade over the installed agent:
+- [ ] **MSI builds and upgrades cleanly**: no new ICE warnings in the `./build.ps1` log (watch ICE38/ICE43/ICE57 for the
+      shortcut); upgrade over the installed agent succeeds; `Get-Service HyperVolumeAgent` Running; agent.json untouched;
+      pods with volumes unaffected (the service only restarts, as on any upgrade)
+- [ ] **Shortcut exists**: Start menu → "HyperVolume Agent Console", for every user (log on as a second admin and check);
+      it carries the HyperVolume icon
+- [ ] **Shortcut asks for admin**: opening it shows a UAC prompt; accepted → one elevated window titled by the exe,
+      banner `HyperVolume Agent <version> console`, no "isn't elevated" warning, `hypervolume>` prompt
+- [ ] **UAC declined**: opens unelevated with the "isn't elevated" warning; `pool list` works or refuses exactly as in
+      an unelevated PowerShell; `elevate` → UAC → new elevated window, the old one closes
+- [ ] **Commands work**: `pool list`, `auth list`, `volume show <a real volume>`, `storage show`, `logs list` give the
+      same output as in PowerShell; `logs` pager opens and `q` returns to the prompt; `logs tail` + Ctrl+C returns to
+      the prompt; a change (`pool set <pool> --description "console test"`, then set it back) shows in the audit log
+- [ ] **Console words**: `help` (summary + "In this console"), `help pool`, `help pool add`, `shell --help`, `cls`,
+      `exit`; an unknown word → "Unknown command" + "Type help"; `run` refused; a pasted
+      `.\HyperVolume.Agent.exe pool list` and `& "C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe" pool list` work
+- [ ] **Ctrl+C at the prompt** clears the line and keeps the console (try it ten times quickly); Ctrl+Z then Enter closes it
+- [ ] **Explorer double-click** of `C:\Program Files\HyperVolume\Agent\HyperVolume.Agent.exe` opens the console (unelevated,
+      with the warning); in an existing PowerShell, `.\HyperVolume.Agent.exe` with no arguments still prints the help
+      and exits 0
+- [ ] **Nothing else changed**: a scheduled task or `Start-Process -NoNewWindow -RedirectStandardOutput x.txt` of the exe
+      with no arguments writes the help and exits (never waits at a prompt); `run` from an elevated prompt still
+      refuses while the service holds the instance lock
+- [ ] **Uninstall** removes the shortcut (and only the files it always removed)
+
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
       StorageClass with `csi.storage.k8s.io/fstype: ext4`; mounted `ext4 (rw,relatime,errors=remount-ro)`; online 1 → 2 GiB in
