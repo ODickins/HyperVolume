@@ -68,18 +68,7 @@
 
     <ComponentGroup Id="AgentComponents" Directory="INSTALLFOLDER">
       <Component Id="AgentService">
-        <File Id="AgentExe" Source="$(AgentPublishDir)HyperVolume.Agent.exe" KeyPath="yes">
-          <!-- Start menu: the interactive console (a hypervolume> prompt for the admin commands). Its elevate option
-               asks for administrator (UAC) as it opens, since most commands need it; declined, it opens unelevated
-               and says so. Not advertised: it takes the exe's own icon and is removed with the component. -->
-          <Shortcut Id="AgentConsoleShortcut"
-                    Directory="ProgramMenuFolder"
-                    Name="HyperVolume Agent Console"
-                    Description="Manage the HyperVolume agent: pools, keys, volumes, logs."
-                    Arguments="shell --elevate"
-                    WorkingDirectory="INSTALLFOLDER"
-                    Advertise="no" />
-        </File>
+        <File Id="AgentExe" Source="$(AgentPublishDir)HyperVolume.Agent.exe" KeyPath="yes" />
 
         <ServiceInstall Id="AgentServiceInstall"
                         Name="HyperVolumeAgent"
@@ -113,6 +102,20 @@
         <RemoveRegistryKey Root="HKLM"
                            Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\HyperVolume Agent"
                            Action="removeOnUninstall" />
+      </Component>
+
+      <!-- Start menu: the interactive console (a hypervolume> prompt for the admin commands). Its elevate option asks
+           for administrator (UAC) as it opens, since most commands need it; declined, it opens unelevated and says so.
+           Not advertised, so it takes the exe's own icon. Its own component: a non-advertised shortcut needs a registry
+           KeyPath (ICE43/ICE57 refuse the exe as KeyPath); HKMU is HKLM in this per-machine package. -->
+      <Component Id="AgentConsoleShortcut" Directory="ProgramMenuFolder">
+        <Shortcut Id="AgentConsoleShortcut"
+                  Name="HyperVolume Agent Console"
+                  Description="Manage the HyperVolume agent: pools, keys, volumes, logs."
+                  Target="[#AgentExe]"
+                  Arguments="shell --elevate"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKMU" Key="SOFTWARE\HyperVolume\Agent" Name="ConsoleShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
       <!-- Hyper-V socket service registration for vsock port 54810. -->
