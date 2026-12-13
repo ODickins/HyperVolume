@@ -106,7 +106,8 @@ public sealed class AgentHarness : IAsyncDisposable
         }
     }
 
-    public static async Task Eventually(Func<bool> condition, string what, int timeoutMs = 10_000)
+    /// <remarks>The default cap is generous for a busy CI runner; the wait ends as soon as the condition holds.</remarks>
+    public static async Task Eventually(Func<bool> condition, string what, int timeoutMs = 30_000)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
         while (!condition())
@@ -121,7 +122,7 @@ public sealed class AgentHarness : IAsyncDisposable
     }
 
     /// <summary>Waits for <paramref name="task"/>, failing the test instead of hanging.</summary>
-    public static async Task<T> Within<T>(Task<T> task, int timeoutMs = 10_000) => await task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs));
+    public static async Task<T> Within<T>(Task<T> task, int timeoutMs = 30_000) => await task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs));
 
     public async ValueTask DisposeAsync()
     {

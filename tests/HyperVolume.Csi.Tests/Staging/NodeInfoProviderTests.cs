@@ -52,7 +52,7 @@ public sealed class NodeInfoProviderTests
         Assert.False(pending.IsCompleted);
 
         Record(Handshake(max: 10));
-        Assert.Equal(9, Assert.IsType<NodeInfo>((await pending.WaitAsync(TimeSpan.FromSeconds(5))).Value).MaxVolumesPerNode);
+        Assert.Equal(9, Assert.IsType<NodeInfo>((await pending.WaitAsync(TimeSpan.FromSeconds(30))).Value).MaxVolumesPerNode);
     }
 
     [LinuxFact]

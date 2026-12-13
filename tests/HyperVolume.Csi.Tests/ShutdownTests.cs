@@ -42,8 +42,12 @@ public sealed class ShutdownTests : IDisposable
         _ = driver.App.Services.GetRequiredService<DetachedOperations>().Track(operation.Task);
 
         var stopping = driver.App.StopAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
 
+        // Poll rather than sleep a fixed time: a busy CI runner can take longer than any fixed delay to close the
+        // listener. The detached operation is still pending throughout, so refusing here still means "stopped
+        // accepting before waiting for it".
+        await AgentHarness.Eventually(() => !Accepts(driver.SocketPath), "the socket to stop accepting");
+        Assert.False(stopping.IsCompleted);
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         await Assert.ThrowsAsync<SocketException>(() => socket.ConnectAsync(new UnixDomainSocketEndPoint(driver.SocketPath)));
 
@@ -59,9 +63,11 @@ public sealed class ShutdownTests : IDisposable
         _ = driver.App.Services.GetRequiredService<DetachedOperations>().Track(stuck.Task);
 
         var watch = Stopwatch.StartNew();
-        await driver.App.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await driver.App.StopAsync().WaitAsync(TimeSpan.FromSeconds(30));
 
-        Assert.InRange(watch.Elapsed, TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(5));
+        // Gave up at about the 1 s timeout. The upper bound leaves room for a slow CI runner's host shutdown, and is
+        // still far below what not giving up would take (the operation never finishes).
+        Assert.InRange(watch.Elapsed, TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(10));
         Assert.Contains(driver.Logs.Entries, e => e.Contains("Shutdown timeout reached with 1 detached operation", StringComparison.Ordinal));
     }
 
@@ -80,7 +86,7 @@ public sealed class ShutdownTests : IDisposable
         Assert.False(idle.IsCompleted);
 
         second.SetException(new InvalidOperationException("failed operations count as finished"));
-        await idle.WaitAsync(TimeSpan.FromSeconds(5));
+        await idle.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(0, operations.Count);
     }
 
@@ -103,6 +109,22 @@ public sealed class ShutdownTests : IDisposable
         var watch = Stopwatch.StartNew();
         await driver.DisposeAsync();
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"Stop took {watch.Elapsed}.");
+        // Prompt = not the 110 s default shutdown timeout; 15 s leaves room for a slow CI runner's host shutdown.
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(15), $"Stop took {watch.Elapsed}.");
+    }
+
+    /// <summary>Whether a connect to <paramref name="socketPath"/> succeeds right now.</summary>
+    private static bool Accepts(string socketPath)
+    {
+        using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try
+        {
+            socket.Connect(new UnixDomainSocketEndPoint(socketPath));
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
     }
 }

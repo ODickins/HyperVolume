@@ -94,7 +94,8 @@ public sealed class VolumeLocksTests : IDisposable
         }
 
         // The killed sleep (which holds the inherited fd) may outlive flock(1) for a moment: wait for it, as the next pod would.
-        using var held = Assert.IsType<VolumeLock>((await Locks(TimeSpan.FromSeconds(5)).AcquireAsync(VolumeId, CancellationToken.None)).Value);
+        // Generous for a busy CI runner: the wait ends as soon as the lock is free.
+        using var held = Assert.IsType<VolumeLock>((await Locks(TimeSpan.FromSeconds(30)).AcquireAsync(VolumeId, CancellationToken.None)).Value);
     }
 
     [LinuxFact]

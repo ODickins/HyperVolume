@@ -143,6 +143,9 @@ public sealed class FakeAgentTests : IAsyncLifetime
         Assert.IsType<HandshakeResponse>(await admitted.SendAsync(Handshake));
 
         Assert.Equal(FakeCloseReason.Refused, _server.Connections[4].Reason);
+        // The eviction closes the victim's socket at once, but its record is updated when its session loop ends, on the
+        // thread pool: on a busy runner that can trail the admitted connection's reply (seen in a stress run).
+        await Eventually(() => _server.Connections[0].Reason != FakeCloseReason.Open, "the evicted session to end");
         Assert.Equal(FakeCloseReason.Evicted, _server.Connections[0].Reason);
         Assert.Equal(4, _server.MaxNeverAuthorisedAtOnce(VmA));
         foreach (var connection in silent)
@@ -172,7 +175,7 @@ public sealed class FakeAgentTests : IAsyncLifetime
 
     private static async Task Eventually(Func<bool> condition, string what)
     {
-        var deadline = Environment.TickCount64 + 10_000;
+        var deadline = Environment.TickCount64 + 30_000; // generous for a busy CI runner: ends once the condition holds
         while (!condition())
         {
             Assert.True(Environment.TickCount64 < deadline, $"Timed out waiting for {what}.");

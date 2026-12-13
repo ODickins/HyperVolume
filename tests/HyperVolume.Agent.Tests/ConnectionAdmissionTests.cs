@@ -390,7 +390,8 @@ public sealed class ConnectionEvictionTests : IDisposable
 
     public void Dispose() => _f.Dispose();
 
-    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
+    /// <summary>Cap on waits for real sockets and threads; generous for a busy 2-core CI runner (each ends as soon as its condition holds).</summary>
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
 
     [Fact]
     public async Task KeylessPodHoldingEverySlotItCanOnItsVm_CantLockOutTheNodesCsiPod()

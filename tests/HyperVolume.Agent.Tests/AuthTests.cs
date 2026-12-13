@@ -1475,7 +1475,7 @@ public sealed class RequestAuthorisationTests : IDisposable
         // Count the captured entries first: ListLogger records an entry and then forwards it, and background work (the key
         // store reloads on the thread pool) may still be logging, so the sink can trail the capture by a moment.
         var captured = fixture.AllLogMessages.Count();
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30); // generous for a busy CI runner: ends once the sink has caught up
         while (sink.Events.Count < captured && DateTime.UtcNow < deadline)
         {
             await Task.Delay(10);

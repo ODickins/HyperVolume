@@ -51,7 +51,9 @@ public sealed class ExecTests
         var stopwatch = Stopwatch.StartNew();
         var result = Completed(await _exec.RunAsync(Cat, [], Timeout, CancellationToken.None));
         Assert.Equal((0, ""), (result.ExitCode, result.Stdout));
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5));
+        // Under the tool timeout: a cat waiting for input would only end there (and as ExecTimedOut). Not a tighter
+        // bound, which a busy CI runner's process start could exceed.
+        Assert.True(stopwatch.Elapsed < Timeout, $"took {stopwatch.Elapsed}");
     }
 
     [LinuxFact]

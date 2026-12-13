@@ -40,7 +40,7 @@ public sealed class PoolQuotaLockTests : IDisposable
     {
         var first = Assert.IsType<PoolQuotaLockHeld>((await Lock().AcquireAsync(_pool.Path, CancellationToken.None)).Value);
 
-        var waiting = Lock(timeoutMs: 5000).AcquireAsync(_pool.Path, CancellationToken.None);
+        var waiting = Lock(timeoutMs: 30_000).AcquireAsync(_pool.Path, CancellationToken.None); // ends once released; generous for a busy runner
         await Task.Delay(100);
         first.Handle.Dispose();
 
