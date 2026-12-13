@@ -200,7 +200,11 @@ stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 
 - [x] **Across two hosts on the CSV, Running VM** — PASS on rc.6 (2026-12-13): the `writer` volume attached to k3s-w2
       (Running, TEST-NODE2); `Add-VMHardDiskDrive -VMName k3s-w1 -ControllerType SCSI -Path <its .vhdx>` on TEST-NODE1
       → "Failed to open attachment … The process cannot access the file because it is being used by another process."
-- [ ] Across two hosts on the CSV: with a checkpoint on host A's VM, and with host A's VM Saved
+- [x] **Across two hosts on the CSV, Saved VM** — 2026-12-13: with k3s-w2 Saved on TEST-NODE2, `Add-VMHardDiskDrive
+      -VMName k3s-w1 -ControllerType SCSI -Path <writer .vhdx>` on TEST-NODE1 **succeeded** (attached at SCSI 0:2, removed
+      again at once): Hyper-V holds no lock on a saved VM's disk across hosts either, so the pinned lease is the only
+      guard (it refused the CSI path, see §8)
+- [ ] Across two hosts on the CSV: with a checkpoint on host A's VM
 
 ## 4. Release v0.1.0-rc.1 (2026-12-03/04)
 - [x] Release workflow green; image, chart (OCI) and `SHA256SUMS` signatures verified with cosign against the
@@ -365,7 +369,13 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       resume** (lines 1–49 before the save; a 327 s gap between 49 and 50), then its evicted pod was unstaged and the
       lease released; the replacement resumed from 54, no gaps/duplicates (Running after kubelet's ~2 min retry
       back-off). Without the pin those post-resume writes would have hit a filesystem already mounted elsewhere
-- [ ] Same with a second host: the other host's attach refused by the pinned lease ("while that VM is saved")
+- [x] **Same with a second host** — PASS on 371446c (rc6-followups), failover cluster, 2026-12-13: `Save-VM k3s-w2` on
+      TEST-NODE2 20:22:12 → lease pinned 20:22:25 (`vmSaved`, generation 1; `volume show` on both hosts "held while the VM
+      is saved: expires never"); writer moved to k3s-w1 (nodeSelector patch, old pod force-deleted) → kubelet
+      `FailedMount` x8 over 90 s: "agent: volumeInUse: Volume k3s/pvc-92335d71-… is leased to VM k3s-w2 on host
+      TEST-NODE2 while that VM is saved (no expiry; …)"; `Start-ClusterGroup k3s-w2` 20:26:44 → lease "live" (normal TTL)
+      within 30 s; the resumed VM's pod wrote lines up to 7721, then the replacement on k3s-w1 continued from 7722 at
+      20:27:32 (48 s after the resume); 7901 lines, no gaps or duplicates; the only pause is save → resume
 - [x] **Stuck VMMS** — PASS on rc.2, 2026-12-04 (`NtSuspendProcess(vmms)` 17:01:03–17:05:10): Warning at 17:01:33.9
       (the 30 s timeout), `hyperVUnavailable` `AgentWarning` Node event at 17:02:15, `_hosts` `hyperVUnavailableSinceUtc`
       17:01:33.93; lease renewed during the outage (17:04:44, expiry +120 s); a later listing call hung past 35 s and
@@ -452,7 +462,10 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       not pinned, generation 1; the Save stop-action Warnings stopped. Seen once, 1 minute after the re-attach
       (22:12:43): "Cannot read the virtual size of volume … GetVirtualHardDiskSettingData … returned 32768" for both of
       New Virtual Machine's volumes (see Follow-ups)
-- [ ] Quick migration of a Saved VM: the destination re-pins with its own host name; the source never takes it back
+- [x] **Quick migration of a Saved VM** — PASS on 371446c, 2026-12-13: with k3s-w2 saved and pinned by TEST-NODE2,
+      `Move-ClusterVirtualMachineRole -Name k3s-w2 -Node TEST-NODE1 -MigrationType Quick` (group Offline on
+      test-node1) → TEST-NODE1 re-pinned with its own host name at its first renewal (20:25:15; `pinnedUtc` 20:22:25 and
+      generation 1 kept); 60 s later still TEST-NODE1, TEST-NODE2 never took it back; resumed on TEST-NODE1 (see above)
 - [ ] Host shutdown in a failover cluster (drain on shutdown live-migrates instead of saving): if the source pinned
       first (`hostShutdownSave`), the destination unpins within one reconcile cycle ("back to the normal TTL"), takes
       the host name, and no volume stays pinned; if the destination renewed first, the source's pin is skipped
