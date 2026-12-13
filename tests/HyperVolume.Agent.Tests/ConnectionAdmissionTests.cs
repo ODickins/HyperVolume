@@ -450,6 +450,11 @@ public sealed class ConnectionEvictionTests : IDisposable
 
         Flood(3 * AgentOptions.DefaultMaxConnectionsPerVm);
         Assert.True(SpinWait.SpinUntil(() => admission.InGraceFor(vm) == 0, Wait)); // the flood's sessions have run (R5-002 grace)
+
+        // And the keyless ones have finished their requests (each closes after 3 failed ones). A connection with a request
+        // in flight is never evicted (R5-001), so a CSI connecting while all 4 unauthorised slots are mid-request is
+        // refused (a real CSI pod reconnects; this fake client doesn't). Under load that window was hit (CI, 2026-12-06).
+        Assert.True(SpinWait.SpinUntil(() => flood.Where((_, i) => i % 2 == 0).All(c => c.Closed.IsCompleted), Wait));
         var csi = new FakeClient(vm, AuthTestFixture.WithKey("handshake", key) + "\n");
         listener.Accept(csi, stop.Token);
         Assert.Equal("handshake", FakeClient.TypeOf(await csi.FirstLine.WaitAsync(Wait)));
