@@ -656,6 +656,11 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       lease on volume … from host X and kept it pinned". Unit-tested; to verify on the cluster: repeat the quick
       migration of a saved VM → no Warning on the source, the Information line on the destination
 
+- [ ] **`volume list [--pool]`** (rc7-followups, unit- and golden-tested): on the cluster, from each host: every pool
+      listed, default first; the writer's volume with its size (read from the file on the host that doesn't have it),
+      lease "k3s-w… on TEST-NODE…", and the VM in the "ON <HOST>" column only on the host whose VM has it; a saved VM's
+      volume shows ", pinned (VM saved)"; `--pool k3s` lists only that pool
+
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
       StorageClass with `csi.storage.k8s.io/fstype: ext4`; mounted `ext4 (rw,relatime,errors=remount-ro)`; online 1 → 2 GiB in

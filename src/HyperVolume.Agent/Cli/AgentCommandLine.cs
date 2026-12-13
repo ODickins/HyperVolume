@@ -153,6 +153,7 @@ public static class AgentCommandLine
         writer.WriteLine();
 
         writer.WriteLine(CliStyle.Heading, "Volumes");
+        Entry(writer, $"{VolumeCommand.Name} {VolumeCommand.ListVerb}", "List the volumes in a pool (or every pool) with their sizes, leases and this host's VMs (read-only).");
         Entry(writer, $"{VolumeCommand.Name} {VolumeCommand.Show}", "Show a volume's size, lease, attachments and how to free it (read-only).");
         Entry(writer, $"{VolumeCommand.Name} {VolumeCommand.ReleaseLease}", $"Release a volume's lease by hand when its VM or host is gone (needs {VolumeCommand.ConfirmFlag}).");
         writer.WriteLine();

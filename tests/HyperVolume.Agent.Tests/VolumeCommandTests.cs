@@ -69,7 +69,8 @@ public sealed class VolumeCommandTests : IDisposable
 
     [Theory]
     [InlineData]
-    [InlineData("list")]
+    [InlineData("list", "--name", "pvc-a")]
+    [InlineData("list", "--pool")]
     [InlineData("show")]
     [InlineData("show", "--pool", "a")]
     [InlineData("show", "--name")]
@@ -82,6 +83,67 @@ public sealed class VolumeCommandTests : IDisposable
         Assert.Equal(VolumeCommand.ExitUsage, run.ExitCode);
         Assert.Contains("Usage:", run.Error, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task List_WithPool_ShowsOnlyThatPool_AndAPinnedLeaseAsSuch()
+    {
+        NewVolume("pvc-a");
+        NewVolume("data-0", "k3s");
+        var lease = VolumeFiles.LeasePath(Root, new VolumeKey("k3s", "data-0"));
+        File.WriteAllText(lease, JsonSerializer.Serialize(new
+        {
+            pool = "k3s",
+            volumeId = "data-0",
+            ownerVmId = Guid.NewGuid(),
+            ownerVmName = "k3s-w2",
+            hostName = "hv02",
+            acquiredUtc = Now.AddMinutes(-10),
+            renewedUtc = Now.AddMinutes(-1),
+            expiresUtc = Lease.PinnedExpiry,
+            pinnedUtc = Now.AddMinutes(-1),
+            pinnedReason = PinReasons.VmSaved,
+            generation = 1,
+            agentVersion = "0.1.0",
+        }));
+
+        var run = await Volume("list", "--pool", "k3s");
+
+        Assert.Equal(VolumeCommand.ExitSuccess, run.ExitCode);
+        Assert.DoesNotContain("pvc-a", run.Output, StringComparison.Ordinal);
+        Assert.Contains("k3s-w2 on hv02, pinned (VM saved)", run.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task List_APoolWithNoFolder_SaysSo()
+    {
+        var run = await Volume("list", "--pool", "web");
+
+        Assert.Equal(VolumeCommand.ExitSuccess, run.ExitCode);
+        Assert.Contains("web  no folder yet (no volumes)", run.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task List_WhenHyperVCantListTheVms_ShowsQuestionMarks_AndFails()
+    {
+        NewVolume("pvc-a");
+        _hyperV.QueryError = "WMI not answering (test)";
+
+        var run = await Volume("list");
+
+        Assert.Equal(VolumeCommand.ExitFailure, run.ExitCode);
+        Assert.Contains("Can't list the VMs on this host (WMI not answering (test))", run.Output, StringComparison.Ordinal);
+        Assert.Contains("pvc-a", run.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task List_NotElevated_Fails() =>
+        Assert.Equal(VolumeCommand.ExitFailure, (await Volume(false, "list")).ExitCode);
+
+    [Theory]
+    [InlineData("_default")]
+    [InlineData("default")]
+    public async Task List_DefaultPoolSpellings_AreRefused(string pool) =>
+        Assert.Equal(VolumeCommand.ExitUsage, (await Volume("list", "--pool", pool)).ExitCode);
 
     [Theory]
     [InlineData("PVC-A")]
