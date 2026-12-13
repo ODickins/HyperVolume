@@ -431,6 +431,11 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [x] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
 ## 8b. Physical failover cluster with an iSCSI-backed CSV (waiting for hardware)
+- [ ] **Every host points at the same storage** (first, before any fault test): on each host run
+      `HyperVolume.Agent.exe storage show` (no elevation needed; also from the console). The `VHDX root` path and the
+      `Storage ID` must be identical on every host. A different ID means that host's root is a different folder or a
+      copy; the agent never shares volumes across different storage IDs, so fix it before going on
+
 Reviewer suggestion (2026-12-04). One pod appends a sequence number and fsyncs every record; the app logs each
 **acknowledged** write (number + time). Run each fault separately; on recovery check data integrity, not just
 Kubernetes events:
