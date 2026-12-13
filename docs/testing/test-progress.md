@@ -73,7 +73,13 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
       (line 282 at 19:20:09); after reconnect kubelet on w2 stopped it (~19:20:44), and the replacement was Running on w1
       19:21:34 (kubelet back-off) continuing from line 315; counter file: two writers only (1, 315), no gaps, repeats or
       interleaving
-- [ ] Live migration of a node VM between two hosts on the same CSV (needs a second host)
+- [x] **Live migration of a node VM between two hosts on the same CSV** — PASS on rc.6 (2026-12-13, failover cluster,
+      k3s v1.37.3+k3s1): `writer` (xfs, 2 GiB, appends a numbered line + `sync` every second) on k3s-w2;
+      `Move-ClusterVirtualMachineRole -Name k3s-w2 -Node TEST-NODE1 -MigrationType Live` → VM Running on TEST-NODE1, the
+      pod kept running (no restart), no gap in the numbering and no pause over 2 s; the lease moved with the VM:
+      "VM k3s-w2 … on host TEST-NODE1, live … renewed 18:17:42Z, generation 1" (same VM, same generation). TEST-NODE2
+      logged the guest's vsock connection aborting at the switch-over (`ConnectionSession` Warning, 18:17:35). Found:
+      §8e size unreadable from the other host
 
 ## 1b. MicroK8s (Ubuntu snap; kubelet root `/var/snap/microk8s/common/var/lib/kubelet`)
 MicroK8s keeps kubelet's `pods/`, `plugins/` and `plugins_registry/` under the snap's directory, so every kubelet host
@@ -94,6 +100,18 @@ path moves (chart preset `values.microk8s.yaml`; `test/chart/check-chart.sh` che
       re-stage work (kubelet reconstruction under the snap's kubelet dir)
 - [ ] Node VM reboot with a mounted volume: the pod comes back with its data
 - [ ] Orphan check names the volume by kubelet's `volumesInUse` (`kubernetes.io/csi/csi.hypervolume.io^…`) as on kubeadm
+
+## 1c. Two-host failover cluster, k3s (rc.6, 2026-12-13)
+Hyper-V hosts TEST-NODE1/TEST-NODE2 (Windows Server 2025, cluster `test-cluster1`, CSV `C:\ClusterStorage\Volume1`, agent
+0.1.0-rc.6 MSI on both); k3s v1.37.3+k3s1 on Ubuntu 26.04.1 (kernel 7.0.0-48, `hv_sock` in the base modules): k3s-cp1
+(server, tainted `CriticalAddonsOnly=true:NoExecute`), k3s-w1 (TEST-NODE1), k3s-w2 (TEST-NODE2), clustered VM roles,
+stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 0.1.0-rc.6 with defaults.
+- [x] **Install and lifecycle** — PASS: every node pod 4/4 Ready within 60 s (k3s-cp1 too: the node DaemonSet tolerates
+      every taint), resizer 2/2; xfs PVC bound and the writer Running on k3s-w1 6 s after apply (created 18:11:53,
+      attached SCSI 0:2 18:11:54); online grow 1 → 2 GiB (resized 18:13:26, `df` 1.9G, writer uninterrupted)
+- [x] **Move between nodes on different hosts** — PASS: nodeSelector k3s-w1 → k3s-w2 (TEST-NODE1 → TEST-NODE2):
+      detached + lease released on TEST-NODE1 18:14:54.7, attached on TEST-NODE2 18:14:55.7; log lines 1…175 with no gap,
+      the only pause 6 s (old pod's last line 18:14:53, new pod's first 18:14:59)
 
 ## 2. Faults (M1 §5, M2 §5)
 - [x] kubelet restarted mid-stage: pod Running, data intact, one staging and one pod mount
@@ -179,7 +197,10 @@ path moves (chart preset `values.microk8s.yaml`; `test/chart/check-chart.sh` che
 - [x] Same host, Running VM with a checkpoint: its `.vhdx` can't be attached to another VM ("used by another process")
 - [x] Same host, **Saved** VM: its `.vhdx` **was** attached to another VM without error (no lock) — the hole plan 06's
       pinned leases close
-- [ ] Across two hosts on the CSV: Running VM on host A, attach on host B (with and without a checkpoint)
+- [x] **Across two hosts on the CSV, Running VM** — PASS on rc.6 (2026-12-13): the `writer` volume attached to k3s-w2
+      (Running, TEST-NODE2); `Add-VMHardDiskDrive -VMName k3s-w1 -ControllerType SCSI -Path <its .vhdx>` on TEST-NODE1
+      → "Failed to open attachment … The process cannot access the file because it is being used by another process."
+- [ ] Across two hosts on the CSV: with a checkpoint on host A's VM, and with host A's VM Saved
 
 ## 4. Release v0.1.0-rc.1 (2026-12-03/04)
 - [x] Release workflow green; image, chart (OCI) and `SHA256SUMS` signatures verified with cosign against the
@@ -568,6 +589,22 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
 - [ ] **Uninstall** removes the shortcut (and only the files it always removed)
 
 ## 8e. Follow-ups found on the failover cluster (rc.6, 2026-12-13)
+- [ ] **A volume's virtual size can't be read from the other host while a VM has it open** (important for pools with a
+      quota): `GetVirtualHardDiskSettingData` on the host whose VM doesn't have the disk fails "job ended in state 10,
+      error 32774 … The process cannot access the file because it is being used by another process". Seen on both
+      hosts every time the volume was attached on the other one (TEST-NODE2 18:11:57 while on k3s-w1, TEST-NODE1
+      18:15:03 after the move to k3s-w2, TEST-NODE2 18:17:37 after the live migration), each cleared ("can be read again")
+      when it came back. Effect: that host's pool usage is incomplete, so **in a pool with a quota, creates and resizes
+      from VMs on that host answer notReady for as long as any volume of the pool is attached on another host**, and
+      each host logs the Warning per volume. `volume show` on that host prints the raw job error as the virtual size.
+      Single-host testing couldn't see it (the owning host can read the size). A shared read of the file works from
+      both hosts while the VM has it (`[IO.File]::Open(…, 'Read', 'ReadWrite')` → `vhdxfile`). **Fixed on
+      `rc6-followups`**: `VirtualDiskSizeCache` (and `volume show`) read the size from the VHDX's own metadata when
+      Hyper-V fails (`VhdxMetadata`, trusted only with checksums valid and no log to replay). To verify on the cluster
+      with the next build: with the volume on the other host, no "Cannot read the virtual size" Warning on either host;
+      `volume show` on the other host prints the size "read from the file"; a pool with a quota (`pool set k3s --quota 50`)
+      creates and grows a PVC from a VM on each host while a volume is attached on the other; online grow on one host,
+      then `volume show` on the other shows the new size
 - [ ] **"Cluster settings out of sync" Warning on every cluster.json change**: hosts apply cluster.json on their own
       ~30 s cycles, so the host that applies a change first logs the Warning straight away, naming a host that simply
       hasn't reached its next cycle (TEST-NODE2 17:36:56 after `logs level debug`; again 17:38:26 after the per-host
