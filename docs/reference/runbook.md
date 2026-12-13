@@ -420,9 +420,11 @@ Debug on every host; `--host <name>` limits it to one host, `--source HyperVolum
 one component, `--for 4h` makes it last longer. It is stored in the shared `cluster.json` (`LogLevels`), so every agent
 applies it within `Agent:ClusterConfigPollSeconds` without a restart, and Debug/Verbose expire after an hour on their
 own. Watch with `& $agent logs tail --level dbg`; `& $agent logs level` shows what every host runs (and which hasn't
-applied it yet); `& $agent logs level reset` (or `reset --all`) ends it early. Each change alters `cluster.json`, so
-until every host has polled, guests' handshakes report `configOutOfSync` and nodes may get one `AgentWarning` event
-(throttled, one per 30 minutes); it clears by itself. A host's base level stays `configure --log-level`.
+applied it yet); `& $agent logs level reset` (or `reset --all`) ends it early. Each change alters `cluster.json`, and
+each host applies it on its next poll. A host counts as out of sync (the agent's "Cluster settings out of sync"
+Warning, `configOutOfSync` in guests' handshakes, a support snapshot's PROBLEMS) only when it has run a different
+`cluster.json` for longer than two polls (at least 60 s), so a change on its way raises nothing. A host's base level
+stays `configure --log-level`.
 
 **Volume health.** `NodeGetVolumeHealth` (CSI v1.14, alpha) reports per volume: `Inaccessible` `DeviceMissing` or
 `FilesystemIoError`, `Degraded` `FilesystemReadOnly`, `StorageIdChanged` or `InCheckpointChain` (from local facts and

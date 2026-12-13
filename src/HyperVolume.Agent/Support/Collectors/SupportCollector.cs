@@ -169,8 +169,20 @@ public sealed record InstallFact(string? MsiVersion, string? ExeVersion);
 
 /// <summary>A host from <c>_hosts</c>, compared with this one.</summary>
 /// <param name="HyperVUnavailableSince">That host's agent can't list its VMs since then (it holds its leases and changes nothing).</param>
+/// <param name="StillApplying">
+/// A different hash that is younger than <see cref="HostStatusService.SettleTime"/>: a change still on its way to one of
+/// the two hosts, so not a problem yet.
+/// </param>
 public sealed record OtherHost(
-    string Name, bool Live, string? Hash, bool SameHash, Guid? StorageId, bool SameStorageId, DateTimeOffset LastHeartbeatUtc, DateTimeOffset? HyperVUnavailableSince = null);
+    string Name,
+    bool Live,
+    string? Hash,
+    bool SameHash,
+    Guid? StorageId,
+    bool SameStorageId,
+    DateTimeOffset LastHeartbeatUtc,
+    DateTimeOffset? HyperVUnavailableSince = null,
+    bool StillApplying = false);
 
 public sealed record ConfigFact(
     string? SharedHash, bool? SharedValid, int SharedErrors, string Source, string? Note, string? MyAppliedHash,

@@ -43,7 +43,7 @@ public sealed class HostStatusTests : IDisposable
 
     private JsonObject Read(string path) => (JsonObject)JsonNode.Parse(File.ReadAllText(path))!;
 
-    private void OtherHost(string name, string? hash, DateTimeOffset heartbeat, Guid? storageId = null)
+    private void OtherHost(string name, string? hash, DateTimeOffset heartbeat, Guid? storageId = null, DateTimeOffset? appliedAt = null)
     {
         Directory.CreateDirectory(VolumeFiles.HostsFolderPath(Root));
         File.WriteAllText(HostStatusService.FileFor(Root, name), new JsonObject
@@ -51,7 +51,7 @@ public sealed class HostStatusTests : IDisposable
             ["hostName"] = name,
             ["agentVersion"] = "0.1.0",
             ["appliedConfigHash"] = hash,
-            ["appliedAtUtc"] = heartbeat.ToString("o"),
+            ["appliedAtUtc"] = (appliedAt ?? heartbeat).ToString("o"),
             ["lastHeartbeatUtc"] = heartbeat.ToString("o"),
             ["storageId"] = (storageId ?? _storageId).ToString(),
         }.ToJsonString());
@@ -137,7 +137,9 @@ public sealed class HostStatusTests : IDisposable
     [Fact]
     public async Task DifferentHashOnLiveHost_IsConfigOutOfSync_WithWarningAtMostEveryTenMinutes()
     {
-        OtherHost("HV-OTHER", "beef", _time.GetUtcNow());
+        var appliedLongAgo = _time.GetUtcNow() - TimeSpan.FromMinutes(10);
+        _config.Current = _config.Current with { AppliedAtUtc = appliedLongAgo };
+        OtherHost("HV-OTHER", "beef", _time.GetUtcNow(), appliedAt: appliedLongAgo);
 
         await Run();
         await Run();
@@ -147,10 +149,69 @@ public sealed class HostStatusTests : IDisposable
         Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("out of sync", StringComparison.Ordinal));
 
         _time.Advance(TimeSpan.FromMinutes(10));
-        OtherHost("HV-OTHER", "beef", _time.GetUtcNow());
+        OtherHost("HV-OTHER", "beef", _time.GetUtcNow(), appliedAt: appliedLongAgo);
         await Run();
         Assert.Equal(2, _log.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.Contains("out of sync", StringComparison.Ordinal)));
     }
+
+    [Fact]
+    public async Task AChangeThisHostJustApplied_IsNotOutOfSync_UntilTheOtherHostHasHadTwoPolls()
+    {
+        // The other host has run "old" for a while; this host has just applied "test" (a logs level change, say).
+        _config.Current = _config.Current with { AppliedAtUtc = _time.GetUtcNow() };
+        OtherHost("HV-OTHER", "old", _time.GetUtcNow(), appliedAt: _time.GetUtcNow() - TimeSpan.FromMinutes(30));
+
+        await Run();
+        Assert.Empty(_service.Current.OutOfSync);
+
+        _time.Advance(TimeSpan.FromSeconds(59));
+        await Run();
+        Assert.Empty(_service.Current.OutOfSync);
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("out of sync", StringComparison.Ordinal));
+
+        // Two 30 s polls later the other host still hasn't applied it: that is a real difference.
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await Run();
+        Assert.Equal([new HostConfigHash("HV-OTHER", "old")], _service.Current.OutOfSync);
+        Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("out of sync", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AChangeTheOtherHostJustApplied_IsNotOutOfSync_AndClearsWhenThisHostCatchesUp()
+    {
+        _config.Current = _config.Current with { AppliedAtUtc = _time.GetUtcNow() - TimeSpan.FromMinutes(30) };
+        OtherHost("HV-OTHER", "new", _time.GetUtcNow(), appliedAt: _time.GetUtcNow());
+
+        await Run();
+        Assert.Empty(_service.Current.OutOfSync);
+
+        _time.Advance(TimeSpan.FromSeconds(20));
+        _config.Current = _config.Current with { Hash = "new", AppliedAtUtc = _time.GetUtcNow() };
+        await Run();
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await Run();
+
+        Assert.Empty(_service.Current.OutOfSync);
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("out of sync", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ADifference_WithNoApplyTimes_CountsAtOnce()
+    {
+        var other = new HostStatus("HV-OTHER", "0.1.0", "beef", null, _time.GetUtcNow(), null);
+
+        Assert.True(HostStatusService.IsOutOfSync("test", null, other, _time.GetUtcNow(), TimeSpan.FromSeconds(60)));
+        Assert.False(HostStatusService.IsOutOfSync("BEEF", null, other, _time.GetUtcNow(), TimeSpan.FromSeconds(60)));
+    }
+
+    [Theory]
+    [InlineData(30, 60)]
+    [InlineData(10, 60)]
+    [InlineData(1, 60)]
+    [InlineData(45, 90)]
+    [InlineData(300, 600)]
+    public void SettleTime_IsTwoPolls_AndAtLeastAMinute(int pollSeconds, int expectedSeconds) =>
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), HostStatusService.SettleTime(pollSeconds));
 
     [Fact]
     public async Task SameHash_IsInSync()

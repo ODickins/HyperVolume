@@ -101,7 +101,7 @@ public static class SupportSummary
             text.Append(config.Hosts.Count == 0 ? "  Other hosts: none in _hosts\n" : "  Other hosts:\n");
             foreach (var h in config.Hosts)
             {
-                text.Append($"    {h.Name}: {(h.Live ? "live" : "stale")} (heartbeat {SupportText.Utc(h.LastHeartbeatUtc)}), {(h.SameHash ? "same" : "DIFFERENT")} config hash, {(h.SameStorageId ? "same" : "DIFFERENT")} storage ID\n");
+                text.Append($"    {h.Name}: {(h.Live ? "live" : "stale")} (heartbeat {SupportText.Utc(h.LastHeartbeatUtc)}), {(h.SameHash ? "same" : h.StillApplying ? "different (a change still applying)" : "DIFFERENT")} config hash, {(h.SameStorageId ? "same" : "DIFFERENT")} storage ID\n");
             }
         }
 
