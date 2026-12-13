@@ -17,11 +17,24 @@ using Microsoft.Extensions.Logging.Abstractions;
 var (noColour, arguments) = GlobalOptions.Strip(args);
 
 // Nothing falls through to starting the agent: only 'run' (or no arguments under the SCM) starts it. See AgentCommandLine.
-var invocation = AgentCommandLine.Parse(arguments, WindowsServiceHelpers.IsWindowsService());
+// Opened from Explorer (no arguments, a console of its own): the interactive console instead of help that would flash
+// and close. In a PowerShell or cmd prompt, no arguments still prints the help.
+var isWindowsService = WindowsServiceHelpers.IsWindowsService();
+var invocation = ShellLaunch.OpensOnLaunch(arguments.Length, isWindowsService, ShellConsole.ConsoleProcessCount(),
+        Console.IsInputRedirected, Console.IsOutputRedirected, Console.IsErrorRedirected)
+    ? new StartShell(Elevate: false)
+    : AgentCommandLine.Parse(arguments, isWindowsService);
 if (invocation is RunAgent)
 {
     // The service and 'run' log through Serilog (its console sink has its own colours; see LoggingSetup).
     return await AgentHost.RunAsync(noColour);
+}
+
+// The Start menu shortcut: reopen elevated (UAC) before showing anything; declined, this console carries on unelevated.
+if (invocation is StartShell { Elevate: true } && !IsElevated()
+    && ShellConsole.StartElevated(noColour, Console.Error) == ShellElevation.Started)
+{
+    return AgentCommandLine.ExitSuccess;
 }
 
 // Both streams always go through a CliWriter, colour or not: it escapes control characters in everything printed.
@@ -32,7 +45,7 @@ console.ResetOnCancel(Console.Out, Console.Error);
 try
 {
     // An unexpected exception goes through the escaping stderr too (a raw .NET crash report wouldn't be escaped).
-    return await CommandLine.RunGuardedAsync(() => RunCommandAsync(invocation, stdout, stderr, console), stderr);
+    return await CommandLine.RunGuardedAsync(() => RunCommandAsync(invocation, stdout, stderr, console, noColour), stderr);
 }
 finally
 {
@@ -41,12 +54,31 @@ finally
     console.Restore();
 }
 
-static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter stdout, TextWriter stderr, ConsoleColourSupport console)
+static bool IsElevated() => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+
+static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter stdout, TextWriter stderr, ConsoleColourSupport console, bool noColour)
 {
     switch (invocation)
     {
+        case StartShell:
+        {
+            // Each line runs through this same method, so a command behaves exactly as it does from PowerShell.
+            using var input = new ShellConsole();
+            return await new InteractiveShell(new ShellContext(
+                input,
+                stdout,
+                stderr,
+                command => RunCommandAsync(command, stdout, stderr, console, noColour),
+                IsElevated,
+                () => ShellConsole.StartElevated(noColour, stderr))).RunAsync();
+        }
+
         case ShowHelp:
             AgentCommandLine.WriteHelp(stdout);
+            return AgentCommandLine.ExitSuccess;
+
+        case RunCommand { Name: AgentCommandLine.ShellVerb }:
+            InteractiveShell.WriteUsage(stdout);
             return AgentCommandLine.ExitSuccess;
 
         case UsageError usage:

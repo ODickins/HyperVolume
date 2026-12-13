@@ -29,6 +29,28 @@ public sealed class AgentCommandLineTests
         Assert.IsType<RunAgent>(AgentCommandLine.Parse([verb], isWindowsService).Value);
 
     [Theory]
+    [InlineData("shell", false)]
+    [InlineData("SHELL", true)]
+    public void Shell_OpensTheConsole(string verb, bool isWindowsService) =>
+        Assert.Equal(new StartShell(Elevate: false), AgentCommandLine.Parse([verb], isWindowsService).Value);
+
+    [Theory]
+    [InlineData("--elevate")]
+    [InlineData("--ELEVATE")]
+    public void Shell_Elevate_AsksForAdministrator(string flag) =>
+        Assert.Equal(new StartShell(Elevate: true), AgentCommandLine.Parse(["shell", flag], isWindowsService: false).Value);
+
+    [Fact]
+    public void Shell_Help_IsTheShellsOwnUsage() =>
+        Assert.Equal(AgentCommandLine.ShellVerb, Assert.IsType<RunCommand>(AgentCommandLine.Parse(["shell", "--help"], isWindowsService: false).Value).Name);
+
+    [Theory]
+    [InlineData("x")]
+    [InlineData("--elevate", "x")]
+    public void Shell_WithAnythingElse_IsAUsageError(params string[] rest) =>
+        Assert.IsType<UsageError>(AgentCommandLine.Parse(["shell", .. rest], isWindowsService: false).Value);
+
+    [Theory]
     [InlineData("x", false)]
     [InlineData("x", true)]
     [InlineData("--port", false)]
