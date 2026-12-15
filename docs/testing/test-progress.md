@@ -708,6 +708,29 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       To verify: repeat a checkpoint, a live migration and a host loss on the slow CSV → none of the above lines at
       Warning or Error; `volume list` never "busy"
 
+## 8f. Microsoft Defender exclusion (`defender` command + MSI, unit- and golden-tested)
+- [ ] **Defender active** (default Windows Server): a fresh MSI install adds the exclusion: `defender show` reports
+      `active (Normal)`, `Excluded: yes`, `Added by HyperVolume: yes`; `Get-MpPreference | Select -Expand ExclusionPath`
+      lists the VHDX root; `%ProgramData%\HyperVolume\defender.json` names it; the audit log has the `add` line (user
+      `NT AUTHORITY\SYSTEM`)
+- [ ] **Uninstall removes only ours**: an unrelated exclusion added by hand survives the uninstall; the root's is gone
+- [ ] **Admin's exclusion first**: `Add-MpPreference -ExclusionPath <root>` (or a parent such as the CSV) before
+      installing → `defender show` says excluded and `Added by HyperVolume: no`, no `defender.json`; uninstall leaves the
+      exclusion in place
+- [ ] **Major upgrade** keeps the exclusion (the old product's removal doesn't run `defender remove`), and
+      `DEFENDEREXCLUSION=0` at install adds nothing
+- [ ] **Defender passive or absent** (`ForceDefenderPassiveMode`, or the Defender feature removed, or a third-party
+      product): the install succeeds; `defender show` says Defender isn't installed / isn't the active antivirus (naming
+      the mode) and exit 0
+- [ ] **Policy or tamper protection** blocks local exclusions: `defender add` exit 1 with the "managed by …" advice; the
+      install still succeeds
+- [ ] **Verify on the host:** the MI names (`root\Microsoft\Windows\Defender`, `MSFT_MpComputerStatus` properties
+      `AMServiceEnabled`/`AntivirusEnabled`/`RealTimeProtectionEnabled`/`AMRunningMode`, `MSFT_MpPreference`
+      `ExclusionPath`/`DisableAutoExclusions` and static `Add`/`Remove` with an `ExclusionPath` string array); which error
+      a host without Defender returns (missing namespace vs. `WinDefend` absent); how `Add` reports a policy or tamper
+      refusal (CIM exception vs. non-zero `ReturnValue` vs. silently not applied); whether `ExclusionPath` includes
+      policy-set exclusions; the custom actions' timing (bounded at 35 s per Defender call)
+
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
       StorageClass with `csi.storage.k8s.io/fstype: ext4`; mounted `ext4 (rw,relatime,errors=remount-ro)`; online 1 → 2 GiB in
