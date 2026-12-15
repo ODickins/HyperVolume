@@ -369,7 +369,7 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       that moment; see §8e). Independent key search of the unpacked pack (95 files, both `logs.zip` unpacked):
       the `_default` pool key with dashes, without dashes, its 8- and 12-character groups and both base64 encodings of
       its bytes appear in **0** files (logs at Information/Debug/Verbose, no volumes yet)
-- [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
+- [x] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
       Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`. **Two hosts done** on 7c295fc
@@ -389,8 +389,11 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       `support` folder carried an explicit `VDGL\oliver.dickins:(OI)(CI)(F)` entry (owner still Administrators), the
       mark File Explorer's "Continue" leaves when an admin opens an Administrators-only folder unelevated (the 12-13
       pack was fetched that way). Behaviour right (fail closed); the message now names that cause and gives the
-      `icacls … /remove:g "<account>"` fix. Still to do: repeat the cluster-service-stopped snapshot with a clean local
-      folder; the 14 × 50 MB log timing (not done: needs 700 MB of synthetic logs in the live log folder)
+      `icacls … /remove:g "<account>"` fix. Repeated after `icacls … /remove:g "VDGL\oliver.dickins" /T` (20:49:57):
+      "written to the local folder, not the share: the VHDX root can't be used …", 21 ok / 4 skipped / 1 failed
+      (`cluster`: "MSCluster_Cluster: Initialization failure", the cluster service being stopped), the warning that no
+      pool key could be loaded so nothing was scrubbed, exit 0; node rejoined. **PASS.** Not done: the 14 × 50 MB log
+      timing (needs 700 MB of synthetic logs in the live log folder)
 - [x] Icon in Add/Remove Programs (rc.2)
 - [x] Icon on the agent exe in Explorer (rc.3, owner 2026-12-05)
 
