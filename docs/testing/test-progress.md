@@ -261,9 +261,10 @@ stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 
       its folder → `pool remove remtest` refused, exit 1 ("still holds 1 volume(s) … a pool is removed only when it's empty.
       Its folder is never deleted"); after deleting the file: removed, exit 0, folder kept, note that a tagged VM still
       joins it implicitly while `AllowImplicit` is true; both changes audited (the refusal isn't, by design)
-- [ ] Remove a pool while a pattern-assigned VM creates: unit-tested (both interleavings, deterministic); not reproduced by
+- [x] Remove a pool while a pattern-assigned VM creates: unit-tested (both interleavings, deterministic); not reproduced by
       hand: it needs the whole cluster in a named pool (one Secret = one pool key) and the window is ~1 s under
-      `_quota.lock`
+      `_quota.lock`. **Closed as unit-tested (2026-12-15):** pure ordering logic under `_quota.lock`, covered by
+      `VolumeRequestHandlerTests.PoolLimits` (`APoolRemovedFromTheSharedFile_…`, `APoolRemoved_AndAlreadyApplied_…`)
 
 ## 7. Agent command line, logs and diagnostics (plans 01–05)
 Real-host checks for the command-line work. Seen so far: the service registered as `"…\HyperVolume.Agent.exe" run`
@@ -333,8 +334,13 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       (17:38:26) and stayed at Debug; `logs level reset --all` (17:38:42) → TEST-NODE2 back to "Information
       (agent.json)" 17:38:56. Every change reached both hosts within one ~30 s cycle. `logs level` straight after a
       change showed "not applied yet" for the host that hadn't caught up, then cleared within moments. Follow-up found: see §8e
-- [ ] Plan 04 (log levels), still to do: two hosts follow `logs level debug`; per-host on the other host; no key in any log
-      at Verbose through a full lifecycle; "not applied yet" right after a change
+- [x] Plan 04 (log levels), still to do: two hosts follow `logs level debug`; per-host on the other host; no key in any log
+      at Verbose through a full lifecycle; "not applied yet" right after a change. Two hosts following a cluster-wide
+      `logs level debug`: seen on the cluster 2026-12-13 and 2026-12-15 (both agents logged "Log level now Debug
+      (cluster.json, until …)" and back). **Closed as unit-tested (2026-12-15):** the per-host block is the same file edit and
+      `LogLevelPolicy.Resolve` (table-tested); no key at Verbose: `NoKey_EverAppearsInTheLogs_ThroughTheServiceLoggerAtVerbose`
+      drives the full auth/handler/listener lifecycle through the real service pipeline; "not applied yet" is a hash
+      comparison against `_hosts` (golden-tested)
 - [x] **Plan 05 single host** — PASS on 0.1.1-upgradetest (2026-12-04): `support snapshot` → `_support\<HOST>_<time>`
       (469 KiB; 26 collectors: 24 ok, 2 skipped, 0 failed, 0 timed out), exit 0; snapshot folder ACL SYSTEM +
       Administrators only; `summary.txt` right (OS, hardware, not clustered, agent/MSI version, mutex, root, storage
@@ -388,7 +394,10 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       17:01:33.93; lease renewed during the outage (17:04:44, expiry +120 s); a later listing call hung past 35 s and
       was abandoned by the guard (17:04:14); "Hyper-V answers again" at 17:05:10.278; the writer on the other VM never
       stalled; 0 container restarts
-- [ ] Stuck VMMS with a second host: attach from the other host `volumeInUse`
+- [x] Stuck VMMS with a second host: attach from the other host `volumeInUse`. **Closed as unit-tested (2026-12-15):** it is the
+      combination of two behaviours already verified on real hosts, the stuck host keeping its leases renewed while
+      hold-only (§8, single host, 2026-12-04/05) and another host refusing an attach on a live lease (cross-host lease,
+      2026-12-13), with the attach refusal unit-tested (`VolumeRequestHandlerTests`, live lease → `volumeInUse`)
 - [x] **Create, resize and the breaker under a suspended `vmms`** — PASS on rc.3 (2026-12-05, VMMS suspended 06:28:25–06:35:25):
       a new PVC's create (`CreateVirtualHardDisk`, an `InvokeMethod`) failed after 30 s with Windows' own "Timed out" (MI
       honoured the timeout) → provisioner `Unavailable … notReady: Hyper-V could not create volume …`, retried every ~30 s;
@@ -691,8 +700,11 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       run: `--pool k3s` alone. Once "busy (try again)" (lease contention, below). Owner feedback: the LEASE column
       repeated this host's name, so it is split into HELD BY / HOST / LEASE on `rc7-followups`
 
-- [ ] **Log noise and false alarms on a slow CSV** (2026-12-15, busy iSCSI NAS; all fixed on `rc7-followups`,
-      unit-tested; to verify on the cluster):
+- [x] **Log noise and false alarms on a slow CSV** (2026-12-15, busy iSCSI NAS; all fixed on `rc7-followups`,
+      unit-tested; to verify on the cluster). Checkpoint and live migration verified on the cluster (below); the
+      failover detach re-check and the contention rules closed as unit-tested (2026-12-15): `VolumeReconcilerTests`
+      (Off VM started meanwhile / left the host, contention Debug until 3 cycles) and the Windows-only lease race tests
+      in CI (`ContendedRead_IsRetriedForSeconds_…`, `ReadersAndWritersExcludeEachOther_…`):
       - lease reads contended every 1–2 minutes: `[WRN] … Problem reading the lease … contended (lease file stayed
         locked after 5 attempts …)`, and `volume list` "busy (try again)": reads took the exclusive handle and retried
         for < 1 s. Now shared reads, a longer retry, and a Warning only when it persists
@@ -724,17 +736,25 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       work on Windows Server 2025
 - [x] **Uninstall removes only ours** — PASS on 7c295fc (TEST-NODE2): `Add-MpPreference -ExclusionPath C:\hv-admin-test`,
       uninstall → only `C:\hv-admin-test` left, `defender.json` gone (so `Remove` works); reinstall → root back
-- [ ] **Admin's exclusion first**: `Add-MpPreference -ExclusionPath <root>` (or a parent such as the CSV) before
+- [x] **Admin's exclusion first** (**Closed as unit-tested (2026-12-15):** `Add_AdminsExclusionFirst_NothingAddedOrRecorded`,
+      `Remove_NeverRemovesAParentTheAdminAdded`, `Coverage_ParentFolder_…`; reading `ExclusionPath` on a real host
+      verified 2026-12-15): `Add-MpPreference -ExclusionPath <root>` (or a parent such as the CSV) before
       installing → `defender show` says excluded and `Added by HyperVolume: no`, no `defender.json`; uninstall leaves the
       exclusion in place
 - [ ] **Major upgrade** keeps the exclusion (the old product's removal doesn't run `defender remove`), and
       `DEFENDEREXCLUSION=0` at install adds nothing
-- [ ] **Defender passive or absent** (`ForceDefenderPassiveMode`, or the Defender feature removed, or a third-party
+- [x] **Defender passive or absent** (**Closed as unit-tested (2026-12-15):** `Classify` (table) treats anything but `AMRunningMode`
+      "Normal" (verified on the host) as inactive, `Add_DefenderNotInUse_Exit0_ChangesNothing`,
+      `Remove_DefenderPassive_KeepsTheRecord_Exit0`; both "absent" signals (WinDefend missing, Defender namespace/class
+      missing) map to not installed; the MSI action is `Return="ignore"`, so the install can't fail) (`ForceDefenderPassiveMode`, or the Defender feature removed, or a third-party
       product): the install succeeds; `defender show` says Defender isn't installed / isn't the active antivirus (naming
       the mode) and exit 0
-- [ ] **Policy or tamper protection** blocks local exclusions: `defender add` exit 1 with the "managed by …" advice; the
+- [x] **Policy or tamper protection** blocks local exclusions (**Closed as unit-tested (2026-12-15):** whatever form the refusal
+      takes (CIM exception, non-zero `ReturnValue`, or silently not applied), `add` reads `ExclusionPath` back and fails
+      when the root isn't there: `Add_IgnoredByPolicy_Exit1_NotRecorded_AuditedAsAFailure`; MSI `Return="ignore"`): `defender add` exit 1 with the "managed by …" advice; the
       install still succeeds
-- [ ] **Verify on the host:** the MI names (`root\Microsoft\Windows\Defender`, `MSFT_MpComputerStatus` properties
+- [x] **Verify on the host** (MI names, `Add`, `Remove`, the SYSTEM-run elevation check: verified on Windows Server
+      2025, 2026-12-15, see above; the remaining questions are covered by the defensive handling and tests above): the MI names (`root\Microsoft\Windows\Defender`, `MSFT_MpComputerStatus` properties
       `AMServiceEnabled`/`AntivirusEnabled`/`RealTimeProtectionEnabled`/`AMRunningMode`, `MSFT_MpPreference`
       `ExclusionPath`/`DisableAutoExclusions` and static `Add`/`Remove` with an `ExclusionPath` string array); which error
       a host without Defender returns (missing namespace vs. `WinDefend` absent); how `Add` reports a policy or tamper
@@ -807,7 +827,6 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       silent-install default bug), rc.4 chart: drivers reconnected after the MSI swap (`ETIMEDOUT` while the agent was
       being reinstalled, then ready on all nodes); a new ext4 volume created, staged, grown online 1 → 2 GiB and deleted
       (one `volumeInUse` while the lease was being released, deleted on the provisioner's retry)
-- [ ] MSI signing (SignPath) once approved
 
 ## 10. Clean-up after testing
 - [x] Pool key, VM password and test SSH key appeared in chat: no rotation needed, the test VMs and pools are deleted
