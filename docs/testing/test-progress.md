@@ -546,6 +546,14 @@ Kubernetes events:
       (the node plugin not registered yet), then staged; 18:21:39 first new write 158279. Volume: 158301 lines, no gap or
       repeat. TEST-NODE2 back 18:22:26 (CSV 18:22:42) took no action on the volume. ~4 of the ~5 minutes were the
       cluster's VM resiliency wait (`ResiliencyDefaultPeriod`, 240 s by default), not HyperVolume
+      **Repeated on 7c295fc** (with the slow-CSV fixes), 2026-12-15 20:22: TEST-NODE2's last renewal 20:21:53.6;
+      powered off ~20:22:05–14 (last write seen 165242 at 20:22:00; 165244 was the last on disk); lease expired
+      20:23:53.6; k3s-w1 restarted on TEST-NODE1 (again ~4 min, the resiliency wait); 20:26:19 TEST-NODE1 "Renewed the
+      lease … which had lapsed for 146 s (… by host TEST-NODE2)" and no second "is now on this host" line; **no Warning
+      or Error on TEST-NODE1 at all** (the false 32775 Error is gone); kubelet's one "driver … not found" MountDevice
+      retry, then staged; first new write 165245 at 20:27:34; volume gapless (165297 lines). TEST-NODE2 back 20:28:25
+      (root unavailable at startup, last-known-good settings, as expected) logged nothing about k3s-w1; both hosts'
+      `volume list`: k3s-w1 | TEST-NODE1 | live
 - [x] **iSCSI path loss** (cut one host's storage path to the CSV; CSV redirected I/O or loss): same contiguous-prefix
       check; record whether the VM pauses (paused-critical), what the agent's root check and leases do, and when the
       volume is usable again
