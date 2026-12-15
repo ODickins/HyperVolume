@@ -886,7 +886,18 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       (the one failure is `Dynamic PV (immediate binding)` topology: by design, Immediate binding is never provisioned,
       `--node-deployment-immediate-binding=false`); ext4 incl. `[Slow]`, immediate binding skipped: 51/51; xfs `[Serial]`:
       volume limits and "any volume data source" passed (the two scale tests skip: no performance options, no block).
-      Driver config: `docs/testing/e2e-testdriver-xfs.yaml` / `-ext4.yaml`. k3s still to do
+      Driver config: `docs/testing/e2e-testdriver-xfs.yaml` / `-ext4.yaml`. k3s still to do.
+      **Two storage IDs on the failover cluster** (0.1.1 test build = rc7-followups, 2026-12-15 20:55–21:00): TEST-NODE2's
+      agent moved to a local root `C:\HyperVolumeLocal` (runbook §6: k3s-w2 drained, `configure --vhd-root`, the k3s
+      pool key and cluster.json copied from the CSV root, node relabelled, node pod restarted, uncordoned): new storage
+      ID 73dd6dbe-…; nodes labelled k3s-w1 69c7e232-… (CSV) and k3s-w2 73dd6dbe-…; the restarted node pod 4/4. Two new
+      PVCs whose pods landed on k3s-w2 were created by TEST-NODE2's agent under the local root (its `volume list`:
+      pvc-0ce198d6-… and pvc-76bef4b0-…, 1 GiB, held by k3s-w2), while TEST-NODE1's `volume list` showed only the
+      writer's CSV volume: provisioning stays in the node's segment. **Not captured** (cluster deleted before the
+      output was pasted): the PVs' handles and node affinity, and the cross-segment pod (`writer` PVC with a k3s-w2
+      nodeSelector) staying Pending with "volume node affinity conflict"; repeat with two hosts with separate roots.
+      Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
+      key) and got `InvalidKey`; copy cluster.json before starting the agent next time
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
 - [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):
