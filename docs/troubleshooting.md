@@ -185,18 +185,32 @@ On the Hyper-V host the volume was created or attached on, see what the agent di
 cd "C:\Program Files\HyperVolume\Agent"
 .\HyperVolume.Agent.exe logs --since 1h --grep <volume name>
 .\HyperVolume.Agent.exe logs --since 1h --level wrn
+.\HyperVolume.Agent.exe volume list --pool <pool>
 .\HyperVolume.Agent.exe volume show --pool <pool> --name <volume name>
 ```
 
-`volume show` gives the volume's lease, which VM has it attached and a one-line verdict, with a suggested fix if it's stuck. Leave out `--pool` for the default pool.
+`volume list` shows every volume in the pool with its size, which VM holds its lease and on which host, the lease's state (`live`, `pinned (VM saved)`, `expired` and so on) and which VM on this host has it attached. Leave out `--pool` to list every pool. `volume show` gives one volume's lease, which VM has it attached and a one-line verdict, with a suggested fix if it's stuck. Leave out `--pool` for the default pool. See [Command line](command-line.md#volumes) for both.
+
+Some things the agent logs are normal on a busy cluster and aren't warnings: a VM closing its connection (when it's saved, migrated, paused or restarted) and a lease moving to a new host after a live migration or failover are logged at Information. A lease file that another agent is writing at that moment is retried for a few seconds, and only logged as a Warning if the same volume's lease stays busy for three reconcile cycles in a row.
 
 If you still can't find the cause, run `support snapshot` on every host and `support pack` on one (see [Command line](command-line.md#support)), and include the zip when you report the problem.
 
 > [!NOTE]
 > A snapshot masks secrets and removes pool keys, but it still contains information about your hosts and VMs: names, settings, the storage layout and logs. Look through it first, and decide for yourself whether to share it. You can always report the problem without it.
 
+## Defender won't take the exclusion
+
+The installer adds a Microsoft Defender Antivirus exclusion for the VHDX folder, but never fails the installation if Defender refuses it. Check on each host, from an elevated prompt:
+
+```powershell
+cd "C:\Program Files\HyperVolume\Agent"
+.\HyperVolume.Agent.exe defender show
+```
+
+If `Excluded:` says `no`, run `.\HyperVolume.Agent.exe defender add`. If that fails, Defender's settings are probably managed centrally (Group Policy, Intune, Configuration Manager or Microsoft Defender for Endpoint, where local exclusions may be ignored), or tamper protection blocks the change. Add the exclusion for the VHDX folder there. If Defender isn't the active antivirus, `defender show` says so: exclude the folder in the antivirus product you use.
+
 ## A volume stays held after a host reboot or a saved VM
 
-If a node VM was **saved** (by `Save-VM`, or by a host shutdown with the VM's automatic stop action left at Hyper-V's default, Save), HyperVolume keeps its volumes for it with no time limit: the VM's memory still has them mounted, and it would write to them as soon as it's resumed. `volume show` says `held while <vm> is saved`. To free them, either resume the VM, or discard its saved state or turn it off (`Remove-VMSavedState -VMName <vm>`, or `Stop-VM -Name <vm> -TurnOff`), after which the agent detaches the volumes within a few seconds. If the VM or its host is gone for good, release the lease by hand with `volume release-lease` (see [Command line](command-line.md#releasing-a-lease-by-hand)).
+If a node VM was **saved** (by `Save-VM`, or by a host shutdown with the VM's automatic stop action left at Hyper-V's default, Save), HyperVolume keeps its volumes for it with no time limit: the VM's memory still has them mounted, and it would write to them as soon as it's resumed. `volume list` shows them as `pinned (VM saved)` (or `pinned (host shutdown)`), and `volume show` says `held while <vm> is saved` (or `pinned for a host shutdown`). To free them, either resume the VM, or discard its saved state or turn it off (`Remove-VMSavedState -VMName <vm>`, or `Stop-VM -Name <vm> -TurnOff`), after which the agent detaches the volumes within a few seconds. If the VM or its host is gone for good, release the lease by hand with `volume release-lease` (see [Command line](command-line.md#releasing-a-lease-by-hand)).
 
 To stop it happening again, set node VMs to shut down instead (see [Prepare the node VMs](getting-started.md#prepare-the-node-vms)). The agent warns about every node VM still set to Save, in its log and as an `AgentWarning` event on the node.

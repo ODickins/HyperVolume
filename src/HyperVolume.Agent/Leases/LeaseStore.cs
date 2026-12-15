@@ -58,7 +58,9 @@ public interface ILeaseStore
 /// <summary>
 /// Lease files on the CSV. Every read-modify-write happens while holding the file open exclusively
 /// (no read/write sharing, write-through), so check-and-take is atomic across hosts. Delete sharing is
-/// allowed only so a release can delete the file while still holding it.
+/// allowed only so a release can delete the file while still holding it. A pure read (<see cref="ReadAsync"/>,
+/// <see cref="Inspect"/>) opens the file read-only, sharing read, write and delete, so two hosts merely reading the
+/// same lease never collide (see <see cref="TryReadOnce"/> for why a reader can't see a half-written file).
 /// </summary>
 public sealed class LeaseStore(
     IVhdRootState vhdRoot,
@@ -67,7 +69,15 @@ public sealed class LeaseStore(
     TimeProvider timeProvider,
     ILogger<LeaseStore> logger) : ILeaseStore
 {
-    private const int MaxAttempts = 5;
+    /// <summary>
+    /// Attempts on a sharing violation before <see cref="LeaseContended"/>. With <see cref="RetryDelay"/> that is a
+    /// jittered budget of about 1.8 to 3.7 s (3.2 s on average) in all: a busy, slow CSV can hold another host's handle
+    /// for well over the 0.25 to 0.75 s the store first allowed (test cluster, 2026-12-15).
+    /// </summary>
+    internal const int MaxAttempts = 10;
+
+    /// <summary>The longest single wait between two attempts.</summary>
+    internal static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMilliseconds(500);
     private const int MaxLeaseFileBytes = 64 * 1024;
     private const int ErrorSharingViolation = 32;
     private const int ErrorLockViolation = 33;
@@ -139,13 +149,59 @@ public sealed class LeaseStore(
             };
         }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
 
-    public Task<LeaseReadResult> ReadAsync(VolumeKey volume, CancellationToken cancellationToken) =>
-        RunAsync<LeaseReadResult>(volume, state => state switch
+    /// <summary>
+    /// A pure read: the file is opened read-only and shared (<see cref="TryReadOnce"/>), never exclusively, so another
+    /// host reading the same lease at the same moment doesn't make either of them <see cref="LeaseContended"/>. Only a
+    /// writer holding the file (for the few milliseconds of a renewal) is waited for, with the usual retries.
+    /// </summary>
+    public async Task<LeaseReadResult> ReadAsync(VolumeKey volume, CancellationToken cancellationToken)
+    {
+        if (vhdRoot.Path is not { } root || !vhdRoot.IsAvailable)
         {
-            MissingFile => Keep<LeaseReadResult>(new NoLease()),
-            ValidFile valid => Keep<LeaseReadResult>(new LeaseFound(valid.Lease)),
-            CorruptFile corrupt => Keep<LeaseReadResult>(new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc)),
-        }, reason => new LeaseContended(reason), reason => new LeaseRootUnavailable(reason), cancellationToken);
+            return new LeaseRootUnavailable("the VHDX root is unavailable");
+        }
+
+        var path = VolumeFiles.LeasePath(root, volume);
+        var ttl = options.CurrentValue.Ttl;
+        var lastProblem = "";
+        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return TryReadOnce(path, volume, ttl);
+            }
+            catch (FileNotFoundException)
+            {
+                return new NoLease();
+            }
+            catch (DirectoryNotFoundException ex)
+            {
+                return new LeaseRootUnavailable(ex.Message);
+            }
+            catch (IOException ex) when (IsContention(ex))
+            {
+                lastProblem = ex.Message;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                // Also what a pending delete by another host looks like.
+                lastProblem = ex.Message;
+            }
+            catch (IOException ex)
+            {
+                return new LeaseContended($"I/O error on {path}: {ex.Message}");
+            }
+
+            logger.LogDebug("Lease {Volume} is busy (attempt {Attempt} of {MaxAttempts}): {Problem}", volume, attempt, MaxAttempts, lastProblem);
+            if (attempt < MaxAttempts)
+            {
+                await Task.Delay(RetryDelay(attempt), timeProvider, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return new LeaseContended($"lease file stayed locked after {MaxAttempts} attempts: {lastProblem}");
+    }
 
     public Task<LeaseAcquireResult> PinAsync(VolumeKey volume, Guid vmId, string vmName, string reason, CancellationToken cancellationToken) =>
         RunAsync<LeaseAcquireResult>(volume, state =>
@@ -240,12 +296,19 @@ public sealed class LeaseStore(
 
             if (attempt < MaxAttempts)
             {
-                Thread.Sleep(TimeSpan.FromMilliseconds(Random.Shared.Next(25, 75) * attempt));
+                Thread.Sleep(RetryDelay(attempt));
             }
         }
 
         return new LeaseContended($"lease file stayed locked after {MaxAttempts} attempts: {lastProblem}");
     }
+
+    /// <summary>
+    /// The jittered wait after failed attempt <paramref name="attempt"/>: 40 to 120 ms times the attempt, at most
+    /// <see cref="MaxRetryDelay"/>. Jitter keeps two hosts that collided once from colliding again in step.
+    /// </summary>
+    internal static TimeSpan RetryDelay(int attempt) =>
+        TimeSpan.FromMilliseconds(Math.Min(Random.Shared.Next(40, 121) * attempt, MaxRetryDelay.TotalMilliseconds));
 
     private static Plan<LeaseForceReleaseResult> DecideRelease(FileState state, Lease expected) => state switch
     {
@@ -352,8 +415,7 @@ public sealed class LeaseStore(
             logger.LogDebug("Lease {Volume} is busy (attempt {Attempt} of {MaxAttempts}): {Problem}", volume, attempt, MaxAttempts, lastProblem);
             if (attempt < MaxAttempts)
             {
-                var delay = TimeSpan.FromMilliseconds(Random.Shared.Next(25, 75) * attempt);
-                await Task.Delay(delay, timeProvider, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(RetryDelay(attempt), timeProvider, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -456,12 +518,12 @@ public sealed class LeaseStore(
     }
 
     /// <summary>
-    /// Reads a lease file for an observer (the <c>volume show</c> command), never for a decision: opened read-only and
-    /// sharing read, write and delete, held only for the read, so a running agent's exclusive open (which retries a
-    /// sharing violation with jitter) never ends up <see cref="LeaseContended"/> because of it. Same validity rules as
-    /// the store (<paramref name="ttl"/> decides how long a corrupt lease counts as held). A file locked by the agent
-    /// through every retry → <see cref="LeaseContended"/>. <b>Verify on a real host</b> that the agent's retries cover the
-    /// window on a CSV.
+    /// Reads a lease file for an observer (the <c>volume show</c> and <c>volume list</c> commands), never for a decision:
+    /// the same shared, read-only open as <see cref="ReadAsync"/> (<see cref="TryReadOnce"/>), held only for the read,
+    /// so it never collides with an agent's read, and an agent's exclusive write (which retries a sharing violation with
+    /// jitter) waits for it at most a moment. Same validity rules as the store (<paramref name="ttl"/> decides how long a
+    /// corrupt lease counts as held). A file a writer kept locked through every retry (<see cref="MaxAttempts"/>, about
+    /// 3 s) → <see cref="LeaseContended"/>.
     /// </summary>
     public static LeaseReadResult Inspect(string path, VolumeKey volume, TimeSpan ttl)
     {
@@ -470,18 +532,7 @@ public sealed class LeaseStore(
         {
             try
             {
-                using var stream = new FileStream(path, new FileStreamOptions
-                {
-                    Mode = FileMode.Open,
-                    Access = FileAccess.Read,
-                    Share = FileShare.ReadWrite | FileShare.Delete,
-                });
-                return ReadState(stream, volume, ttl).Value switch
-                {
-                    ValidFile valid => new LeaseFound(valid.Lease),
-                    CorruptFile corrupt => new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc),
-                    _ => new NoLease(),
-                };
+                return TryReadOnce(path, volume, ttl);
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -494,11 +545,42 @@ public sealed class LeaseStore(
 
             if (attempt < MaxAttempts)
             {
-                Thread.Sleep(TimeSpan.FromMilliseconds(Random.Shared.Next(25, 75) * attempt));
+                Thread.Sleep(RetryDelay(attempt));
             }
         }
 
         return new LeaseContended($"lease file stayed locked after {MaxAttempts} attempts: {lastProblem}");
+    }
+
+    /// <summary>
+    /// One shared, read-only read (<see cref="ReadAsync"/>, <see cref="Inspect"/>). Throws what opening the file throws.
+    /// <para>
+    /// <b>Why a reader never sees a half-written lease:</b> every writer holds its handle for the whole write.
+    /// <see cref="TryRunOnce"/> opens with <c>FileShare.Delete</c> only and <see cref="TryCreate"/> with
+    /// <c>FileShare.None</c>, and <see cref="Overwrite"/> (truncate, write, flush) runs only inside that handle. Windows
+    /// checks sharing both ways: while a writer's handle is open, it denies read sharing, so this open fails with a
+    /// sharing violation (retried); and while this read-only handle is open, a writer's open fails too, because the
+    /// writer's share mode (no read sharing) doesn't allow this handle's read access. So a read sees the file either
+    /// before a write started or after it finished and was flushed, never in between. A release marks the file for
+    /// deletion inside its handle: a reader then gets access denied (retried) and, once the handle closes, no file.
+    /// Readers share with each other, which is the point: two hosts reading never collide. A crash between truncate and
+    /// write leaves a corrupt lease, as before (free after last write + TTL).
+    /// </para>
+    /// </summary>
+    private static LeaseReadResult TryReadOnce(string path, VolumeKey volume, TimeSpan ttl)
+    {
+        using var stream = new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.Open,
+            Access = FileAccess.Read,
+            Share = FileShare.ReadWrite | FileShare.Delete,
+        });
+        return ReadState(stream, volume, ttl).Value switch
+        {
+            ValidFile valid => new LeaseFound(valid.Lease),
+            CorruptFile corrupt => new LeaseCorrupt(corrupt.Reason, corrupt.HeldUntilUtc),
+            _ => new NoLease(),
+        };
     }
 
     private static void Overwrite(FileStream stream, Lease lease)

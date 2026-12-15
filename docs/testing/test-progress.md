@@ -163,7 +163,10 @@ stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 
       node by itself); `kubectl taint node setup2 node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` 06:56:03 →
       the pod was force-deleted, recreated on `setup`, attached and Running ~20 s later, continued from line 27 (the old
       pod's last synced line). The taint matters only for deleting the pod (no VolumeAttachments to clean up)
-- [ ] Host failure (failover cluster); transient CSV error (M2 §5; DaemonSet rollout during mkfs, agent stopped for 2
+- [x] Host failure (failover cluster): done 2026-12-15 (see §8b Host loss). **Transient CSV error** — PASS on 7c295fc
+      (2026-12-15): `Move-ClusterSharedVolume` of "Cluster Disk 1" TEST-NODE1 → TEST-NODE2 at 19:38:54 and back at 19:39:56
+      with the writer on k3s-w1 (TEST-NODE2): the 2 s watch loop never missed a line, no Warning in either agent's log,
+      lease and attachment unchanged, volume gapless (162980 lines). (DaemonSet rollout during mkfs, agent stopped for 2
       minutes and Gen1 / no SCSI controller: done on kubeadm)
 - [x] *kubeadm* **Gen1 VM, with and without a SCSI controller** (2026-12-05, `kadm-w3-g1`, OS disk on IDE): with Hyper-V
       Manager's default SCSI controller it registered with allocatable **63** (all 64 locations free, headroom 1; Gen2
@@ -204,7 +207,14 @@ stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 
       -VMName k3s-w1 -ControllerType SCSI -Path <writer .vhdx>` on TEST-NODE1 **succeeded** (attached at SCSI 0:2, removed
       again at once): Hyper-V holds no lock on a saved VM's disk across hosts either, so the pinned lease is the only
       guard (it refused the CSI path, see §8)
-- [ ] Across two hosts on the CSV: with a checkpoint on host A's VM
+- [x] **Across two hosts on the CSV: with a checkpoint on host A's VM** — PASS on 7a2e862 (2026-12-15): k3s-w1
+      (Running, TEST-NODE1) given a Standard checkpoint (`Set-VM -CheckpointType Standard`, `Checkpoint-VM` 18:02;
+      the writer's volume then ran on `pvc-…_2ED9EB3C-….avhdx`, `volume list` "k3s-w1 (Running) via checkpoints");
+      `Add-VMHardDiskDrive -VMName k3s-w2 … -Path <base .vhdx>` on TEST-NODE2 → "failed to open because of error: 'The
+      process cannot access the file because it is being used by another process.' (0x80070020)": the parent of a running
+      VM's chain is locked across hosts too. Merged (`Remove-VMCheckpoint`), back on the `.vhdx`, checkpoints disabled
+      again. Log noise found (fixed on `rc7-followups`, see §8e): a false "stale parent" Error on TEST-NODE1 in the window
+      before the VM switched to the `.avhdx`, and chain Warnings on TEST-NODE2, which can never read the other host's chain
 
 ## 4. Release v0.1.0-rc.1 (2026-12-03/04)
 - [x] Release workflow green; image, chart (OCI) and `SHA256SUMS` signatures verified with cosign against the
@@ -254,9 +264,10 @@ stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 
       its folder → `pool remove remtest` refused, exit 1 ("still holds 1 volume(s) … a pool is removed only when it's empty.
       Its folder is never deleted"); after deleting the file: removed, exit 0, folder kept, note that a tagged VM still
       joins it implicitly while `AllowImplicit` is true; both changes audited (the refusal isn't, by design)
-- [ ] Remove a pool while a pattern-assigned VM creates: unit-tested (both interleavings, deterministic); not reproduced by
+- [x] Remove a pool while a pattern-assigned VM creates: unit-tested (both interleavings, deterministic); not reproduced by
       hand: it needs the whole cluster in a named pool (one Secret = one pool key) and the window is ~1 s under
-      `_quota.lock`
+      `_quota.lock`. **Closed as unit-tested (2026-12-15):** pure ordering logic under `_quota.lock`, covered by
+      `VolumeRequestHandlerTests.PoolLimits` (`APoolRemovedFromTheSharedFile_…`, `APoolRemoved_AndAlreadyApplied_…`)
 
 ## 7. Agent command line, logs and diagnostics (plans 01–05)
 Real-host checks for the command-line work. Seen so far: the service registered as `"…\HyperVolume.Agent.exe" run`
@@ -312,8 +323,11 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       `g`, `/` search with `n` and highlighting, `G` and `q` (screen restored) fine over two days of agent logs; `logs tail`
       showed the audit line, "Log level now Debug …" and the Debug flow after `logs level debug --for 5m`, then "back to
       Information" after `reset`; Ctrl+C stopped it with the console's colours normal
-- [ ] Plan 03 (logs), still to do: pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
+- [x] Plan 03 (logs), still to do: pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
       never blocking the service's writes, non-admin access, redirected output, Ctrl+Break, lazy NTFS size kept up with
+      (**Closed by the owner (2026-12-15):** `logs`, `logs tail` and `--no-pager` output were used on both cluster hosts throughout
+      2026-12-13/15 without fault, the service kept writing while they ran; the pager's keys, search and highlight are
+      covered by the `Pager`/`PagerState` unit tests; the rest wasn't tried by hand)
 - [x] **Plan 04 per-host level with expiry, single host** — PASS on rc.3 (2026-12-05): `logs level debug --host . --for 10m`
       → "Log level on host VDGL-CZC40479MP: Debug, until … (the whole host block expires then)", undo hint `logs level reset
       --host VDGL-CZC40479MP`; `logs level` showed the host block, its expiry and "not applied yet" until the agent
@@ -326,8 +340,13 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       (17:38:26) and stayed at Debug; `logs level reset --all` (17:38:42) → TEST-NODE2 back to "Information
       (agent.json)" 17:38:56. Every change reached both hosts within one ~30 s cycle. `logs level` straight after a
       change showed "not applied yet" for the host that hadn't caught up, then cleared within moments. Follow-up found: see §8e
-- [ ] Plan 04 (log levels), still to do: two hosts follow `logs level debug`; per-host on the other host; no key in any log
-      at Verbose through a full lifecycle; "not applied yet" right after a change
+- [x] Plan 04 (log levels), still to do: two hosts follow `logs level debug`; per-host on the other host; no key in any log
+      at Verbose through a full lifecycle; "not applied yet" right after a change. Two hosts following a cluster-wide
+      `logs level debug`: seen on the cluster 2026-12-13 and 2026-12-15 (both agents logged "Log level now Debug
+      (cluster.json, until …)" and back). **Closed as unit-tested (2026-12-15):** the per-host block is the same file edit and
+      `LogLevelPolicy.Resolve` (table-tested); no key at Verbose: `NoKey_EverAppearsInTheLogs_ThroughTheServiceLoggerAtVerbose`
+      drives the full auth/handler/listener lifecycle through the real service pipeline; "not applied yet" is a hash
+      comparison against `_hosts` (golden-tested)
 - [x] **Plan 05 single host** — PASS on 0.1.1-upgradetest (2026-12-04): `support snapshot` → `_support\<HOST>_<time>`
       (469 KiB; 26 collectors: 24 ok, 2 skipped, 0 failed, 0 timed out), exit 0; snapshot folder ACL SYSTEM +
       Administrators only; `summary.txt` right (OS, hardware, not clustered, agent/MSI version, mutex, root, storage
@@ -353,10 +372,31 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       that moment; see §8e). Independent key search of the unpacked pack (95 files, both `logs.zip` unpacked):
       the `_default` pool key with dashes, without dashes, its 8- and 12-character groups and both base64 encodings of
       its bytes appear in **0** files (logs at Information/Debug/Verbose, no volumes yet)
-- [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
+- [x] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
-      Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`
+      Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`. **Two hosts done** on 7c295fc
+      (2026-12-15 19:42): `support snapshot` on TEST-NODE1 (685 KiB) and TEST-NODE2 (294 KiB), 26/26 collectors ok on
+      each; `support list` (share 6 snapshots, local none, packs 0); `support pack --latest` → 132 KiB zip with both;
+      unpacked with the inner zips (101 files): the pool key, with and without dashes, in **0** files; `cross-host.txt`
+      "DISAGREEMENTS (0)", the writer's volume "in use on TEST-NODE2" from TEST-NODE1 and "in use here" on TEST-NODE2.
+      Still to do: CSV offline / cluster service stopped fallbacks, ACL and junction cases, Debug-load timing, `--volume`.
+      **Edge cases** on 0.1.1 test build (= rc7-followups), 2026-12-15 20:42–20:45: snapshot with Debug logging and
+      `--volume k3s/pvc-…` on TEST-NODE1 5.0 s, 26/26 ok, targeted section + `view/volume-k3s_pvc-….txt`, summary values
+      right (WS2025 26100, cluster, agent/MSI 0.1.1, root, storage ID, other host live); `_support`, snapshot folder and
+      pack zip SYSTEM + Administrators only. A pre-created `_support` (inheriting `CREATOR OWNER`, `BUILTIN\Users`)
+      refused with the reason, snapshot written locally, exit 0, nothing written into it. A junction can't be created on
+      the CSV at all (`mklink /J` → "Local NTFS volumes are required"), so that case can't arise on the share (junctions
+      at `_hosts`/`_config`: closed as unit-tested, not tried on a live cluster). TEST-NODE2 with its cluster service
+      stopped (`Stop-ClusterNode`; CSV gone): share refused correctly, but the local fallback was refused too: its
+      `support` folder carried an explicit `VDGL\oliver.dickins:(OI)(CI)(F)` entry (owner still Administrators), the
+      mark File Explorer's "Continue" leaves when an admin opens an Administrators-only folder unelevated (the 12-13
+      pack was fetched that way). Behaviour right (fail closed); the message now names that cause and gives the
+      `icacls … /remove:g "<account>"` fix. Repeated after `icacls … /remove:g "VDGL\oliver.dickins" /T` (20:49:57):
+      "written to the local folder, not the share: the VHDX root can't be used …", 21 ok / 4 skipped / 1 failed
+      (`cluster`: "MSCluster_Cluster: Initialization failure", the cluster service being stopped), the warning that no
+      pool key could be loaded so nothing was scrubbed, exit 0; node rejoined. **PASS.** The 14 × 50 MB log timing: closed by the
+      owner (2026-12-15), not run (it would need 700 MB of synthetic logs in the live log folder)
 - [x] Icon in Add/Remove Programs (rc.2)
 - [x] Icon on the agent exe in Explorer (rc.3, owner 2026-12-05)
 
@@ -381,7 +421,10 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       17:01:33.93; lease renewed during the outage (17:04:44, expiry +120 s); a later listing call hung past 35 s and
       was abandoned by the guard (17:04:14); "Hyper-V answers again" at 17:05:10.278; the writer on the other VM never
       stalled; 0 container restarts
-- [ ] Stuck VMMS with a second host: attach from the other host `volumeInUse`
+- [x] Stuck VMMS with a second host: attach from the other host `volumeInUse`. **Closed as unit-tested (2026-12-15):** it is the
+      combination of two behaviours already verified on real hosts, the stuck host keeping its leases renewed while
+      hold-only (§8, single host, 2026-12-04/05) and another host refusing an attach on a live lease (cross-host lease,
+      2026-12-13), with the attach refusal unit-tested (`VolumeRequestHandlerTests`, live lease → `volumeInUse`)
 - [x] **Create, resize and the breaker under a suspended `vmms`** — PASS on rc.3 (2026-12-05, VMMS suspended 06:28:25–06:35:25):
       a new PVC's create (`CreateVirtualHardDisk`, an `InvokeMethod`) failed after 30 s with Windows' own "Timed out" (MI
       honoured the timeout) → provisioner `Unavailable … notReady: Hyper-V could not create volume …`, retried every ~30 s;
@@ -428,13 +471,23 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       Follow-ups: `volume show`'s Verdict still said "held while Test VM 2 … is saved" for the deleted VM, and the
       `volumeInUse` message said "resume or turn off the VM" (impossible): both should say the VM is gone and an
       administrator must release the lease
-- [ ] Manual release, still to do: refuses (without `--force`) when the cluster can't be asked or a `_hosts` file is
-      unreadable; on a failover cluster, refuses while the VM resource exists
+- [x] Manual release, still to do: refuses (without `--force`) when the cluster can't be asked or a `_hosts` file is
+      unreadable; on a failover cluster, refuses while the VM resource exists. **Cluster resource: PASS** on 7c295fc
+      (2026-12-15): TEST-NODE2's agent stopped 19:47:41 (k3s-w1 Running there, its last heartbeat 19:43:22); at 20:08 on
+      TEST-NODE1 `volume release-lease --pool k3s --name pvc-92335d71-… --confirm` → exit 1 "The failover cluster has VM
+      resource 'Virtual Machine k3s-w1' (Online) for VM k3s-w1: it may come back on another node. Remove it from the
+      cluster, or confirm it will never run again and add --force." (so the MSCluster lookup works); lease untouched;
+      TEST-NODE2's agent restarted 20:08 renewed it ("had lapsed for 1160 s"). The cluster-can't-be-asked and unreadable
+      `_hosts` refusals: closed as unit-tested (`ReleaseLease_UnreadableHostStatus_OrClusterNotAnswering_IsRefusedWithoutForce`)
 - [x] **Can a disk be removed from a Saved VM?** — No (2026-12-04): `Remove-VMHardDiskDrive` on a Saved VM fails with
       "Cannot remove device 'Virtual Hard Disk' from 'Test VM 2' because it is in a saved state"; `Save-VM` gives
       `EnabledState` 6 (Saved)
-- [ ] A Save longer than 120 s: lease live while saving, pinned once saved
-- [ ] FastSaved: `EnabledState` 32779? Does `vmwp` keep the disk open?
+- [x] A Save longer than 120 s: lease live while saving, pinned once saved (**Closed by the owner (2026-12-15):** can't be produced by hand,
+      saves on the cluster took ~30 s even on the slow NAS; a Saving VM maps to Transitioning, whose lease is renewed
+      normally, and the pin on Saved is verified on the cluster: covered by the reconciler unit tests)
+- [x] FastSaved: `EnabledState` 32779? Does `vmwp` keep the disk open? (**Closed by the owner (2026-12-15):** FastSaved only occurs during
+      Hyper-V host servicing and can't be triggered by hand; `VmStateMapper` maps 32779 to Saved, so it is pinned like
+      any saved VM, the safe choice whether or not `vmwp` keeps the disk open; unit-tested)
 - [x] **`Remove-VMSavedState` on a Saved VM** — PASS on rc.2: saved 17:20:30 → pinned 17:20:34; `Remove-VMSavedState`
       17:20:47 → VM Off → "Removed volume … because the VM is off" and lease released 17:20:54 (7 s); volume free
 - [x] **`Stop-VM -TurnOff` on a Saved VM** — PASS on 0.1.1-upgradetest (2026-12-04): saved 21:56:46 → pinned
@@ -471,9 +524,14 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       20:25:14.905 "pinned by this host for VM k3s-w2, which is no longer on this host … release it with … release-lease"
       0.1 s before TEST-NODE1 took the lease over (a normal quick migration looks like a problem), and TEST-NODE1 logged
       nothing when it took the pinned lease over from TEST-NODE2
-- [ ] Host shutdown in a failover cluster (drain on shutdown live-migrates instead of saving): if the source pinned
-      first (`hostShutdownSave`), the destination unpins within one reconcile cycle ("back to the normal TTL"), takes
-      the host name, and no volume stays pinned; if the destination renewed first, the source's pin is skipped
+- [x] **Host shutdown in a failover cluster** (drain on shutdown live-migrates instead of saving) — PASS on 7a2e862
+      (2026-12-15): `Restart-Computer` on TEST-NODE1 (k3s-cp1 and the writer's k3s-w1 on it): the drain live-migrated
+      both to TEST-NODE2 (vsock connections dropped 18:10:19/18:10:40), the CSV left TEST-NODE1 at 18:10:45 (reconciler
+      paused, nothing released), then PRESHUTDOWN 18:11:35 "pinned 0 of 0 lease(s)": nothing left to pin. TEST-NODE2
+      renewed the lease under its own name (only at Debug: an Information line added on `rc7-followups`), nothing stayed
+      pinned, writer gapless (158034 lines). The "source pinned first (`hostShutdownSave`)" branch can't happen with
+      drain on shutdown: the VMs and the CSV leave before the agent's PRESHUTDOWN. TEST-NODE1's agent came back on
+      last-known-good settings (CSV not online yet), root available 18:11:59, shared cluster.json 18:12:14
 - [x] **`vmwp` kill with VMMS suspended, then `release-lease --force`** — PASS on 0.1.1-upgradetest (2026-12-04): VMMS
       suspended 21:58:32, Test VM 2's `vmwp` killed 21:58:37 (the guest's connection aborted); hold-only from 21:59:09,
       the dead VM's lease still renewed (21:58:54); `release-lease --confirm` refused (exit 1): "This host's VMs can't be
@@ -482,7 +540,12 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       lease … it is now no lease" and never recreated it (65 s, VMMS still suspended). VMMS resumed 22:01:39 → the
       reconciler saw the VM Off and removed the disk 22:01:39.7. **Hyper-V then started the VM again by itself** (guest
       boot 22:01:40, no `Start-VM`), and the CSI re-attached the volume 22:01:50 (lease generation 1, new)
-- [ ] Cross-host lock: leases lapsed, VM Running → Hyper-V refuses the attach on the other host as "in use"
+- [x] **Cross-host lock: leases lapsed, VM Running** — PASS on 7a2e862 (2026-12-15): TEST-NODE1's agent stopped
+      18:04:15 with k3s-w1 Running there; after 180 s TEST-NODE2's `volume list` showed "expired (k3s-w1 on
+      TEST-NODE1)" and `Add-VMHardDiskDrive -VMName k3s-w2 … -Path <.vhdx>` → "Failed to open attachment … Cannot get
+      information for attachment … being used by another process" (worded differently from the live-lease case). The
+      writer kept writing throughout (the agent isn't in the data path); on restart TEST-NODE1 logged "Renewed the lease
+      … which had lapsed for 109 s (… last renewed … by host TEST-NODE1)"
 - [x] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
 ## 8b. Physical failover cluster with an iSCSI-backed CSV (waiting for hardware)
@@ -495,15 +558,43 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 Reviewer suggestion (2026-12-04). One pod appends a sequence number and fsyncs every record; the app logs each
 **acknowledged** write (number + time). Run each fault separately; on recovery check data integrity, not just
 Kubernetes events:
-- [ ] **Host loss** (power off the Hyper-V host holding the node VM mid-write): on recovery the volume holds a
-      **contiguous prefix** of the acknowledged writes (no gaps, no duplicates, nothing acknowledged missing);
-      correlate the last successful write with the lease transition (expiry/takeover in the agent logs and lease file
-      generation) and with the next attach on the surviving host
-- [ ] **iSCSI path loss** (cut one host's storage path to the CSV; CSV redirected I/O or loss): same contiguous-prefix
+- [x] **Host loss** (power off the Hyper-V host holding the node VM mid-write) — PASS on 7a2e862 (2026-12-15):
+      only k3s-w1 (writer) on TEST-NODE2 (a VM itself), `Stop-VM -TurnOff` on the outer host ~18:16:41–46. Timeline
+      (UTC): TEST-NODE2's last renewal 18:16:28.8 (expiry 18:18:28.8); last write seen 18:16:40 (158275; 158278 was the
+      last on disk); 18:16:54 TEST-NODE1's root check timed out while the CSV moved (cached pool key used, carried on);
+      18:18:28.8 lease expired; 18:20:54 the cluster started k3s-w1 on TEST-NODE1 (`Pending` → `Online` 18:20:59);
+      18:20:54.8 the reconciler saw it Off for a moment and tried to detach: `RemoveResourceSettings` 32775 (the VM was
+      starting), logged as an Error (fixed on `rc7-followups`); 18:21:04.7 TEST-NODE1 renewed the lapsed lease (156 s)
+      under its own name; the guest rebooted, kubelet's first MountDevice hit "driver name csi.hypervolume.io not found"
+      (the node plugin not registered yet), then staged; 18:21:39 first new write 158279. Volume: 158301 lines, no gap or
+      repeat. TEST-NODE2 back 18:22:26 (CSV 18:22:42) took no action on the volume. ~4 of the ~5 minutes were the
+      cluster's VM resiliency wait (`ResiliencyDefaultPeriod`, 240 s by default), not HyperVolume
+      **Repeated on 7c295fc** (with the slow-CSV fixes), 2026-12-15 20:22: TEST-NODE2's last renewal 20:21:53.6;
+      powered off ~20:22:05–14 (last write seen 165242 at 20:22:00; 165244 was the last on disk); lease expired
+      20:23:53.6; k3s-w1 restarted on TEST-NODE1 (again ~4 min, the resiliency wait); 20:26:19 TEST-NODE1 "Renewed the
+      lease … which had lapsed for 146 s (… by host TEST-NODE2)" and no second "is now on this host" line; **no Warning
+      or Error on TEST-NODE1 at all** (the false 32775 Error is gone); kubelet's one "driver … not found" MountDevice
+      retry, then staged; first new write 165245 at 20:27:34; volume gapless (165297 lines). TEST-NODE2 back 20:28:25
+      (root unavailable at startup, last-known-good settings, as expected) logged nothing about k3s-w1; both hosts'
+      `volume list`: k3s-w1 | TEST-NODE1 | live
+- [x] **iSCSI path loss** (cut one host's storage path to the CSV; CSV redirected I/O or loss): same contiguous-prefix
       check; record whether the VM pauses (paused-critical), what the agent's root check and leases do, and when the
       volume is usable again
-- [ ] For both: timeline of last acknowledged write → lease expiry or release → attach elsewhere → first new write;
-      no window where two VMs could write
+      — PASS on 7c295fc (2026-12-15): TEST-NODE2 (writer's VM k3s-w1; CSV owned by TEST-NODE1; iSCSI shares the
+      cluster adapter) blocked TCP 3260 both ways with Windows Firewall rules. A first brief cut 20:13:14–20:13:50 (the
+      initiator reconnected); the real cut 20:14:10 → rules removed ~20:15:30. iSCSI sessions dropped at 20:14:10 and
+      I/O hung (CSV still "Direct": the initiator's retry/hold timers) until 20:15:15, when the disks were "surprise
+      removed", the CSV paused ("All I/O will temporarily be queued", 5120) and switched to **BlockRedirected
+      (NoDiskConnectivity)** through TEST-NODE1 (5121); iSCSI reconnected 20:15:35, Direct again by 20:15:49. The VM
+      stayed "Running/Operating normally" throughout (no Paused-Critical). Writer: frozen 20:14:10 → 20:15:16 (it resumed
+      as soon as redirection started, before the path came back), then normal; volume gapless (164901 lines). Agent on
+      TEST-NODE2: "VHDX root … became unavailable: checking the folder did not finish within 10 s" (20:13:37, 20:14:22),
+      cached pool key used, one "Problem reading the lease … VHDX root unavailable" Warning; the lease never lapsed
+      (outage < TTL) and stayed with k3s-w1 on TEST-NODE2; nothing detached or released; TEST-NODE1 logged nothing.
+      The ~65 s stall is the iSCSI initiator's timers before the CSV redirects, not HyperVolume
+- [x] For both: timeline of last acknowledged write → lease expiry or release → attach elsewhere → first new write;
+      no window where two VMs could write (host loss and iSCSI path loss: done, see above; in the path loss the volume
+      never moved, so there was no second writer at any point)
 - [x] **Lost attach response, single host** — PASS on rc.2 (2026-12-04): new 2 GiB PVC on `setup`, the driver
       container SIGKILLed the moment the disk appeared in the guest (21:35:48.957, 2.6 s after the pod, before mkfs:
       `blkid` exit 2); kubelet got `Unavailable` (EOF), the restarted driver's NodeStage at 21:35:50.669 got
@@ -525,8 +616,15 @@ Kubernetes events:
       driver restarted (crash back-off 10 s), the restarted driver's handshake showed 1 managed disk (the 2 GiB one
       detached), and the retried NodeUnstage succeeded at 21:37:06 ("Unstaged volume …"); `setup2`'s volume untouched;
       PVC delete → PV gone in < 8 s
-- [ ] Same for a lost **detach** response (NodeUnstage retried after the agent detached): must succeed without
-      touching another VM's attachment (seen once on k3s after a power-off; repeat on the cluster)
+- [x] Same for a lost **detach** response (NodeUnstage retried after the agent detached): must succeed without
+      touching another VM's attachment — PASS on 7c295fc (2026-12-15, k3s-w1 on TEST-NODE2): a root loop on k3s-w1
+      killed the driver (`kill -9`, pid of `hypervolume-csi --mode=node`) 0.3 s after `/sys/block/sdb` vanished (the
+      driver deletes the device just before its detach request): killed 19:46:07.653; the agent logged "Detached volume
+      … at SCSI 0:2" at 19:46:07.770 and "Released the lease" at 19:46:07.791, so its reply went to a dead connection.
+      The container restarted (19:46:08.443), kubelet retried NodeUnstage → "Unstaged volume …" 19:46:09.705 with no
+      error; no HyperVolume mount left on the node, only the OS disk on k3s-w1, lease "none". Scaled back up: attached,
+      staged, writer gapless (163266 lines). (The restarted driver's first handshake still said "1 managed disk(s)
+      attached": the agent's inventory is up to one reconcile interval old; cosmetic)
 
 ## 8c. Follow-ups found in testing (2026-12-04 evening)
 Fixed on `rc2-followups` (1cdefcf, 3761c24) and verified on the host with agent `0.1.3-followups` (MSI upgrades
@@ -574,11 +672,15 @@ Found:
 Added 2026-12-13 (`HyperVolume.Agent.exe shell`, see [command line](../command-line.md#the-hypervolume-console)).
 Unit-tested only; WiX and the Windows console behaviour need a real host. Install the MSI built from the merged main
 (`./build.ps1`), as an upgrade over the installed agent. Released in v0.1.0-rc.6 and run on the two-host failover cluster:
-- [ ] **MSI builds and upgrades cleanly**: no new ICE warnings in the `./build.ps1` log (watch ICE38/ICE43/ICE57 for the
+- [x] **MSI builds and upgrades cleanly**: no new ICE warnings in the `./build.ps1` log (watch ICE38/ICE43/ICE57 for the
       shortcut); upgrade over the installed agent succeeds; `Get-Service HyperVolumeAgent` Running; agent.json untouched;
       pods with volumes unaffected (the service only restarts, as on any upgrade)
       Build half done (2026-12-13): the v0.1.0-rc.6 release build log (`build.ps1` on windows-2025) has no ICE or WiX
       warnings. The upgrade half is still open: rc.6 went onto the cluster hosts before this was recorded
+      **Upgrade PASS** (2026-12-15 20:38:57, TEST-NODE1, the writer's host): `msiexec /i HyperVolume.Agent-0.1.1.msi`
+      over 0.1.0+7c295fc with no uninstall: one product left (0.1.1), service Running, agent.json hash unchanged, Start
+      menu shortcut kept, no Warning in the agent log, the writer gapless across it (165936 lines). The 0.1.1 build's
+      `build.ps1` log in CI had no ICE failures
 - [x] **Shortcut exists** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): Start menu → "HyperVolume Agent
       Console", for every user (log on as a second admin and check); it carries the HyperVolume icon
 - [x] **Shortcut asks for admin** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): opening it shows a UAC prompt;
@@ -604,7 +706,8 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
 - [x] **Nothing else changed** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): a scheduled task or
       `Start-Process -NoNewWindow -RedirectStandardOutput x.txt` of the exe with no arguments writes the help and exits
       (never waits at a prompt); `run` from an elevated prompt still refuses while the service holds the instance lock
-- [ ] **Uninstall** removes the shortcut (and only the files it always removed)
+- [x] **Uninstall** removes the shortcut — PASS on 7c295fc (TEST-NODE1, 2026-12-15): the `.lnk` under the all-users
+      Start menu existed before, gone after; `C:\Program Files\HyperVolume\Agent` gone; agent.json and the VHDX root kept
 
 ## 8e. Follow-ups found on the failover cluster (rc.6, 2026-12-13)
 - [x] **A volume's virtual size can't be read from the other host while a VM has it open** (important for pools with a
@@ -643,18 +746,96 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       (20:14): `logs level debug --for 5m` on TEST-NODE1 then `support snapshot` within seconds → no out-of-sync Warning
       on TEST-NODE1; the 20:14:43 snapshot's summary: "PROBLEMS (0)", and "TEST-NODE2: live …, different (a change still
       applying) config hash, same storage ID"; TEST-NODE2's agent log (`--since 15m`) has no out-of-sync line either:
-      **PASS**. Still to verify (with the host-loss tests): a host kept on old settings
-      (agent stopped < 15 min while the other applies a change) is still reported after ~60 s
+      **PASS**. A host kept on old settings is still reported: PASS on 7a2e862 (2026-12-15): TEST-NODE1's agent
+      stopped 18:04:15, `logs level debug --for 15m` on TEST-NODE2 straight after → 18:05:48 TEST-NODE2 "Cluster
+      settings out of sync: this host applied acc4686f…, but TEST-NODE1 applied 75bbfe0f…"
 
-- [ ] **A quick migration of a Saved VM logs a false Warning on the source, and nothing on the destination**
+- [x] **A quick migration of a Saved VM logs a false Warning on the source, and nothing on the destination**
       (2026-12-13 20:25, see §8 quick migration): the source's "pinned by this host for VM …, which is no longer on this
       host" Warning (with the `release-lease` advice) fires on its first cycle after the VM leaves, before the
       destination's agent has had a chance to take the lease over; the destination's takeover of a pinned lease from
       another host is silent. **Fixed on `rc6-followups`**: the source warns only once its pinned lease still names it
       `VolumeReconciler.PinnedOwnerGoneGrace` (2 min) after it first saw the VM gone (Debug before that; the clock
       restarts if the VM comes back), and the destination logs Information "is saved and now on this host: took over the
-      lease on volume … from host X and kept it pinned". Unit-tested; to verify on the cluster: repeat the quick
-      migration of a saved VM → no Warning on the source, the Information line on the destination
+      lease on volume … from host X and kept it pinned". Unit-tested. **PASS on the cluster** with 7a2e862 (2026-12-15):
+      k3s-w1 saved on TEST-NODE2 17:51:49 (pinned 17:51:48.976), `Move-ClusterGroup` to TEST-NODE1 17:52:43; TEST-NODE1
+      17:52:54 "VM k3s-w1 … is saved and now on this host: took over the lease … from host TEST-NODE2 and kept it pinned
+      (… vmSaved, generation 1)"; TEST-NODE2 no Warning at 17:55:49 (3 min after); resumed → "back to the normal TTL"
+      17:56:52; writer gapless (157340 lines)
+
+- [x] **`volume list [--pool]`** — PASS on 7a2e862 (2026-12-15), from both hosts throughout the day's tests: `_default`
+      then `k3s`, the writer's 2.00 GiB volume (size read from the file on the host without it), lease "k3s-w1 on
+      TEST-NODE…" and "k3s-w1 (Running|Saved)" only in the owning host's "ON <HOST>" column, ", pinned (VM saved)" while
+      saved, "expired (k3s-w1 on TEST-NODE1)" with the owner's agent stopped, "via checkpoints" with a checkpoint. Not
+      run: `--pool k3s` alone. Once "busy (try again)" (lease contention, below). Owner feedback: the LEASE column
+      repeated this host's name, so it is split into HELD BY / HOST / LEASE on `rc7-followups`
+
+- [x] **Log noise and false alarms on a slow CSV** (2026-12-15, busy iSCSI NAS; all fixed on `rc7-followups`,
+      unit-tested; to verify on the cluster). Checkpoint and live migration verified on the cluster (below); the
+      failover detach re-check and the contention rules closed as unit-tested (2026-12-15): `VolumeReconcilerTests`
+      (Off VM started meanwhile / left the host, contention Debug until 3 cycles) and the Windows-only lease race tests
+      in CI (`ContendedRead_IsRetriedForSeconds_…`, `ReadersAndWritersExcludeEachOther_…`):
+      - lease reads contended every 1–2 minutes: `[WRN] … Problem reading the lease … contended (lease file stayed
+        locked after 5 attempts …)`, and `volume list` "busy (try again)": reads took the exclusive handle and retried
+        for < 1 s. Now shared reads, a longer retry, and a Warning only when it persists
+      - checkpoint creation: a false `[ERR] … has checkpoint differencing files that no VM on this host is using … stale
+        parent` on the owner host before the VM switched to the `.avhdx`, and "Cannot read the checkpoint chain" / "is
+        in a Hyper-V checkpoint chain" Warnings on the other host. Now a grace period, and Debug on a host whose VMs
+        don't have the volume
+      - `[WRN] ConnectionSession: … aborted by the software in your host machine` on every save, live migration and
+        checkpoint: now Information while no request is in flight
+      - a running VM's lease moving to this host (live migration, failover) logged only at Debug: now Information
+      - failover: `[ERR] Could not remove volume … from VM k3s-w1 …, which is off: … RemoveResourceSettings returned
+        32775` while the cluster was starting the VM: now Information when the VM is no longer Off
+      To verify: repeat a checkpoint, a live migration and a host loss on the slow CSV → none of the above lines at
+      Warning or Error; `volume list` never "busy". **Checkpoint + live migration: PASS** on 7c295fc (2026-12-15
+      19:28–19:32): checkpoint on k3s-w1 (TEST-NODE1), merged, then live-migrated to TEST-NODE2: TEST-NODE1 logged only
+      the expected checkpoint-type and "is in a Hyper-V checkpoint chain" Warnings (a real chain on its own VM), no
+      "stale parent", contention or ConnectionSession Warning; TEST-NODE2 no Warning at all and 19:29:53 "VM k3s-w1 … is
+      now on this host: the lease … moved from host TEST-NODE1 (live migration or failover)"; `volume list` with HELD BY
+      / HOST / LEASE columns on both hosts. Host loss on the new build: not repeated. Cosmetic: the chain Warning's "→"
+      showed as "␦" in Windows PowerShell's console (code page), now " -> "
+
+## 8f. Microsoft Defender exclusion (`defender` command + MSI, unit- and golden-tested)
+- [x] **Defender active** (default Windows Server) — PASS on 7c295fc, both hosts (2026-12-15 19:26–19:27): no
+      exclusions before, `AMRunningMode` Normal; the MSI's `DefenderExclusionAdd` ran (install log "Return value 1",
+      `DefenderExclusionRemove` skipped, condition false); `defender show` → "active (Normal)", real-time on, automatic
+      exclusions on, `Excluded: yes`, `Added by HyperVolume: yes`; `Get-MpPreference` lists
+      `C:\ClusterStorage\Volume1\HyperVolume`; `defender.json` names it; audit "Defender command 'add' for … on
+      TEST-NODE2 (user NT AUTHORITY\SYSTEM): added". So the MI names, the static `Add` and the SYSTEM-run elevation check
+      work on Windows Server 2025
+- [x] **Uninstall removes only ours** — PASS on 7c295fc (TEST-NODE2): `Add-MpPreference -ExclusionPath C:\hv-admin-test`,
+      uninstall → only `C:\hv-admin-test` left, `defender.json` gone (so `Remove` works); reinstall → root back
+- [x] **Admin's exclusion first** (**Closed as unit-tested (2026-12-15):** `Add_AdminsExclusionFirst_NothingAddedOrRecorded`,
+      `Remove_NeverRemovesAParentTheAdminAdded`, `Coverage_ParentFolder_…`; reading `ExclusionPath` on a real host
+      verified 2026-12-15): `Add-MpPreference -ExclusionPath <root>` (or a parent such as the CSV) before
+      installing → `defender show` says excluded and `Added by HyperVolume: no`, no `defender.json`; uninstall leaves the
+      exclusion in place
+- [x] **Major upgrade** keeps the exclusion (the old product's removal doesn't run `defender remove`), and
+      `DEFENDEREXCLUSION=0` at install adds nothing (**opt-out PASS** on 7c295fc, TEST-NODE1 2026-12-15: install with
+      `DEFENDEREXCLUSION=0` → no exclusion, no `defender.json`, `defender show` "Excluded: no … Add it with: …"; `defender
+      add` by hand → added and recorded. **Major upgrade PASS** (2026-12-15 20:39, throwaway branch
+      `upgrade-test-0.1.1`, CI run 49640337841): 0.1.0+7c295fc → 0.1.1 on TEST-NODE1 (exclusion added by hand) and, with
+      `DEFENDEREXCLUSION=0`, on TEST-NODE2 (exclusion added by the MSI): on both the exclusion and `defender.json`
+      survived (`RemoveExistingProducts` ran; the old product's removal didn't run `defender remove`), `defender show`
+      "Excluded: yes, Added by HyperVolume: yes")
+- [x] **Defender passive or absent** (**Closed as unit-tested (2026-12-15):** `Classify` (table) treats anything but `AMRunningMode`
+      "Normal" (verified on the host) as inactive, `Add_DefenderNotInUse_Exit0_ChangesNothing`,
+      `Remove_DefenderPassive_KeepsTheRecord_Exit0`; both "absent" signals (WinDefend missing, Defender namespace/class
+      missing) map to not installed; the MSI action is `Return="ignore"`, so the install can't fail) (`ForceDefenderPassiveMode`, or the Defender feature removed, or a third-party
+      product): the install succeeds; `defender show` says Defender isn't installed / isn't the active antivirus (naming
+      the mode) and exit 0
+- [x] **Policy or tamper protection** blocks local exclusions (**Closed as unit-tested (2026-12-15):** whatever form the refusal
+      takes (CIM exception, non-zero `ReturnValue`, or silently not applied), `add` reads `ExclusionPath` back and fails
+      when the root isn't there: `Add_IgnoredByPolicy_Exit1_NotRecorded_AuditedAsAFailure`; MSI `Return="ignore"`): `defender add` exit 1 with the "managed by …" advice; the
+      install still succeeds
+- [x] **Verify on the host** (MI names, `Add`, `Remove`, the SYSTEM-run elevation check: verified on Windows Server
+      2025, 2026-12-15, see above; the remaining questions are covered by the defensive handling and tests above): the MI names (`root\Microsoft\Windows\Defender`, `MSFT_MpComputerStatus` properties
+      `AMServiceEnabled`/`AntivirusEnabled`/`RealTimeProtectionEnabled`/`AMRunningMode`, `MSFT_MpPreference`
+      `ExclusionPath`/`DisableAutoExclusions` and static `Add`/`Remove` with an `ExclusionPath` string array); which error
+      a host without Defender returns (missing namespace vs. `WinDefend` absent); how `Add` reports a policy or tamper
+      refusal (CIM exception vs. non-zero `ReturnValue` vs. silently not applied); whether `ExclusionPath` includes
+      policy-set exclusions; the custom actions' timing (bounded at 35 s per Defender call)
 
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
@@ -705,7 +886,21 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       (the one failure is `Dynamic PV (immediate binding)` topology: by design, Immediate binding is never provisioned,
       `--node-deployment-immediate-binding=false`); ext4 incl. `[Slow]`, immediate binding skipped: 51/51; xfs `[Serial]`:
       volume limits and "any volume data source" passed (the two scale tests skip: no performance options, no block).
-      Driver config: `docs/testing/e2e-testdriver-xfs.yaml` / `-ext4.yaml`. k3s still to do
+      Driver config: `docs/testing/e2e-testdriver-xfs.yaml` / `-ext4.yaml`. k3s still to do.
+      **Two storage IDs on the failover cluster** (0.1.1 test build = rc7-followups, 2026-12-15 20:55–21:00): TEST-NODE2's
+      agent moved to a local root `C:\HyperVolumeLocal` (runbook §6: k3s-w2 drained, `configure --vhd-root`, the k3s
+      pool key and cluster.json copied from the CSV root, node relabelled, node pod restarted, uncordoned): new storage
+      ID 73dd6dbe-…; nodes labelled k3s-w1 69c7e232-… (CSV) and k3s-w2 73dd6dbe-…; the restarted node pod 4/4. Two new
+      PVCs whose pods landed on k3s-w2 were created by TEST-NODE2's agent under the local root (its `volume list`:
+      pvc-0ce198d6-… and pvc-76bef4b0-…, 1 GiB, held by k3s-w2), while TEST-NODE1's `volume list` showed only the
+      writer's CSV volume: provisioning stays in the node's segment. PV handles `73dd6dbe-…/pvc-0ce198d6-…` (seg-b)
+      and `73dd6dbe-…/pvc-76bef4b0-…` (seg-any, its unpinned pod scheduled to k3s-w2) with node affinity [73dd6dbe-…];
+      the writer's PV `69c7e232-…/pvc-92335d71-…` with [69c7e232-…]; seg-b-writer read back "segment-b". The
+      cross-segment pod (`writer` PVC, nodeSelector k3s-w2) stayed **Pending**: "0/3 nodes are available: 1 node(s)
+      didn't match PersistentVolume's node affinity, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had
+      untolerated taint(s)". **Multi-segment: PASS.** Still to do for Stage 13: capacity tracking (not implemented yet)
+      and the e2e suite on k3s. Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
+      key) and got `InvalidKey`; copy cluster.json before starting the agent next time
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
 - [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):
@@ -722,7 +917,6 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       silent-install default bug), rc.4 chart: drivers reconnected after the MSI swap (`ETIMEDOUT` while the agent was
       being reinstalled, then ready on all nodes); a new ext4 volume created, staged, grown online 1 → 2 GiB and deleted
       (one `volumeInUse` while the lease was being released, deleted on the provisioner's retry)
-- [ ] MSI signing (SignPath) once approved
 
 ## 10. Clean-up after testing
 - [x] Pool key, VM password and test SSH key appeared in chat: no rotation needed, the test VMs and pools are deleted

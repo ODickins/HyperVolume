@@ -106,6 +106,7 @@ Never delete a key file to "reset" it. The agent won't silently create a new key
 - **Agent settings.** The installer restricts `C:\ProgramData\HyperVolume`, which holds `agent.json`, to SYSTEM and Administrators (Users can read it). `agent.json` decides which folder the agent manages.
 - **The VHDX folder.** The folders HyperVolume creates (pool folders, `_keys`, `_config`, `_hosts`, `_support`) are restricted to SYSTEM and Administrators. Don't loosen them.
 - **Clocks.** Leases expire by wall-clock time across hosts, so keep every host's clock in sync (domain time or NTP).
+- **Antivirus.** The installer adds a Microsoft Defender Antivirus exclusion for the VHDX folder, through the agent's `defender add` command (`DEFENDEREXCLUSION=0` opts out). Only the installer and the `defender` command change Defender's settings; the agent service never does. What HyperVolume added is recorded in `defender.json` beside `agent.json`, every change is written to the audit log, and `defender remove` (run at uninstall) removes only those entries, never an exclusion an administrator added.
 - **Support snapshots.** Snapshots and packs mask secrets and scrub pool keys, but they still contain the host's configuration and logs. They're readable only by administrators. Check what you send.
 - **The service account.** The agent runs as LocalSystem in this release. Moving it to a less privileged account is planned.
 

@@ -281,6 +281,8 @@ public sealed class SetupCommandGoldenTests : IDisposable
               storage show       Show the VHDX root's storage ID. (no elevation needed)
               storage regenerate-id
                                  Give a copied VHDX root a new storage ID (needs --confirm).
+              defender show | add | remove
+                                 Show, add or remove the Microsoft Defender Antivirus exclusion for the VHDX root.
 
             Pools
               pool list          List pools with their limits, usage, VM patterns and key state.
@@ -295,6 +297,7 @@ public sealed class SetupCommandGoldenTests : IDisposable
               auth list          List every pool's key state and key file permissions.
 
             Volumes
+              volume list        List the volumes in a pool (or every pool) with their sizes, leases and this host's VMs (read-only).
               volume show        Show a volume's size, lease, attachments and how to free it (read-only).
               volume release-lease
                                  Release a volume's lease by hand when its VM or host is gone (needs --confirm).

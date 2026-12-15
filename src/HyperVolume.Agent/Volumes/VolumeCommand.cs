@@ -52,7 +52,8 @@ public sealed record VolumeFindings(
 }
 
 /// <summary>
-/// <c>HyperVolume.Agent.exe volume show [--pool &lt;name&gt;] --name &lt;name&gt;</c>: why a volume is (or isn't) held,
+/// <c>HyperVolume.Agent.exe volume show [--pool &lt;name&gt;] --name &lt;name&gt;</c> (and <c>volume list</c>, see
+/// <c>VolumeList.cs</c>): why a volume is (or isn't) held,
 /// and what to do about it. Read-only: never changes a file, a lease or a VM. Lease files are read sharing read, write
 /// and delete (<see cref="LeaseStore.Inspect"/>), so the running agent is never locked out by it. <c>--pool</c> as for
 /// <c>auth</c> (omitted = the default pool). Needs elevation and an available VHDX root (from the local agent.json).
@@ -82,6 +83,11 @@ public static partial class VolumeCommand
         {
             WriteUsage(output);
             return ExitSuccess;
+        }
+
+        if (args.Count > 0 && string.Equals(args[0], ListVerb, StringComparison.OrdinalIgnoreCase))
+        {
+            return await ListAsync(args, context, cancellationToken).ConfigureAwait(false);
         }
 
         if (Parse(args) is not { } parsed)
@@ -572,6 +578,8 @@ public static partial class VolumeCommand
     private static void WriteUsage(TextWriter writer)
     {
         writer.UsageLine("Usage:");
+        writer.UsageLine($"  HyperVolume.Agent.exe volume list [{PoolFlag} <pool>]");
+        writer.UsageLine("      Read-only: every volume in the pool (every pool when omitted), with its size, lease and the VM on this host that has it.");
         writer.UsageLine($"  HyperVolume.Agent.exe volume show [{PoolFlag} <pool>] {NameFlag} <volume>");
         writer.UsageLine("      Read-only: the volume's size, lease, attachment to VMs on this host, checkpoint chain and what to do to free it.");
         writer.UsageLine($"  HyperVolume.Agent.exe volume release-lease [{PoolFlag} <pool>] {NameFlag} <volume> {ConfirmFlag} [{ForceFlag}]");

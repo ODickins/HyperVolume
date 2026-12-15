@@ -59,6 +59,9 @@ Get-Service HyperVolumeAgent        # Running
 & $agent storage show              # the root's storage ID: the same on every host sharing the CSV
 ```
 
+The MSI also adds a Microsoft Defender Antivirus exclusion for the VHDX root (`& $agent defender show` checks it; opt out
+with `DEFENDEREXCLUSION=0`, and with another antivirus product exclude the root there: §13).
+
 Pools: one pool per Kubernetes cluster (README "Configuration", `cluster.json`). The default pool is used unless the
 cluster's VMs are matched by a pool override; `Reconciler.AllowedVmNamePatterns` must include the node VMs. Manage pools
 with `& $agent pool list|add|set|add-pattern|…` rather than editing the file (`& $agent pool --help`), and check where a
@@ -183,6 +186,9 @@ kubectl get pv "$(kubectl get pvc hypervolume-test -o jsonpath='{.spec.volumeNam
 ```
 
 On the host: `& $agent volume show --name <pv name>` shows the VHDX, its lease (the pod's node VM) and the attachment.
+`& $agent volume list` lists every volume in every pool (`--pool <name>` for one), one line each: virtual size, file
+size, the lease's VM (HELD BY) and host (HOST), its state (LEASE: live, pinned, expired, unreadable, busy, none) and
+the VM on this host that has it.
 
 Clean up: `kubectl delete -f deploy/kubernetes/examples/pod.yaml -f deploy/kubernetes/examples/pvc.yaml`; the VHDX
 is deleted (reclaim policy `Delete`).
@@ -443,6 +449,9 @@ reports at Warning.
 4. `kubectl delete secret hypervolume-auth -n hypervolume-system` (if the namespace wasn't deleted with step 2; Helm never
    deletes it), and on
    the host `auth rotate-key --confirm --grace-minutes 0` if the cluster is gone for good.
+5. Uninstalling the MSI removes the Microsoft Defender exclusion HyperVolume added (only that one, never an exclusion an
+   administrator added; not during an upgrade). It keeps agent.json, `defender.json` and the logs in
+   `%ProgramData%\HyperVolume`.
 
 ## 10. Collecting a support snapshot
 When something needs the owner's (or a colleague's) eyes, collect every host's picture at once instead of piecemeal:
@@ -554,3 +563,31 @@ reboot had nothing left to pin.
 **Timing.** Keep `Leases:TtlSeconds` − `Leases:RenewIntervalSeconds` above `Agent:HyperVTimeoutSeconds` + 5 s +
 `Reconciler:IntervalSeconds` (the defaults 120 − 30 > 30 + 5 + 10); the agent warns at start and on a change when it
 isn't.
+
+## 13. Antivirus exclusion for the VHDX root
+Hyper-V's automatic Defender exclusions skip `.vhdx`/`.avhdx` files in **real-time** scanning only: scheduled (quick,
+full, custom) scans still read them, and HyperVolume's own files on the CSV (`.lease`, `_keys`, `_config`, `_hosts`) are
+covered by neither. Microsoft also recommends excluding CSV storage on Hyper-V clusters. So the MSI adds a Microsoft
+Defender Antivirus `ExclusionPath` for the VHDX root, which covers both kinds of scan. The agent service itself never
+changes antivirus settings; only the `defender` command does (the MSI runs it).
+
+```powershell
+& $agent defender show      # Defender's mode, real-time protection, automatic exclusions; whether the root is excluded
+                            # (exactly, or by a parent folder) and whether HyperVolume added the exclusion
+& $agent defender add       # add it by hand (e.g. after installing with DEFENDEREXCLUSION=0, or after changing VHDROOT)
+& $agent defender remove    # remove only the exclusions HyperVolume added (recorded in %ProgramData%\HyperVolume\defender.json)
+```
+
+All three need an elevated prompt. Exit codes: 0 ok (also when there is nothing to do), 1 failure, 2 usage.
+- **Opt out at install:** `msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="…" DEFENDEREXCLUSION=0 /qn`. Upgrades and
+  repairs add it again unless they get `DEFENDEREXCLUSION=0` too.
+- **Already excluded** (the root, or a parent folder such as the whole CSV): `add` changes and records nothing, so
+  uninstall never removes an exclusion an administrator made.
+- **Defender managed centrally** (Group Policy, Intune, Configuration Manager, Defender for Endpoint, tamper protection,
+  local administrator merge turned off): `add` reports that Defender didn't take the exclusion (exit 1; the install still
+  succeeds). Add the VHDX root to the exclusions in whatever manages Defender.
+- **Another antivirus product** (Defender not installed, passive, side-by-side passive, EDR block mode, or the WinDefend
+  service stopped): `show`/`add`/`remove` say so and change nothing (exit 0). Exclude the VHDX root from on-access and
+  scheduled scanning in that product, and from any backup agent that opens files on the CSV.
+- **Changed the VHDX root:** run `& $agent defender add` for the new one; `defender remove` removes the old and new
+  exclusions HyperVolume added.

@@ -67,6 +67,58 @@ public sealed class VolumeCommandGoldenTests : IDisposable
         return capture.Result(code, _temp.Path);
     }
 
+    private void WriteLeaseIn(string pool, string name, Guid owner, string vmName, string host, DateTimeOffset expires)
+    {
+        Directory.CreateDirectory(Path.Combine(Root, pool));
+        File.WriteAllText(VolumeFiles.LeasePath(Root, new VolumeKey(pool, name)), JsonSerializer.Serialize(new
+        {
+            pool,
+            volumeId = name,
+            ownerVmId = owner,
+            ownerVmName = vmName,
+            hostName = host,
+            acquiredUtc = expires.AddMinutes(-10),
+            renewedUtc = expires.AddSeconds(-120),
+            expiresUtc = expires,
+            generation = 1,
+            agentVersion = "0.1.0",
+        }));
+    }
+
+    [Theory]
+    [InlineData(CliMode.Bare)]
+    [InlineData(CliMode.Plain)]
+    [InlineData(CliMode.Colour)]
+    public async Task List(CliMode colour)
+    {
+        // _default: one attached to a running VM here with a live lease, one free. k3s: one leased on another host whose
+        // lease has expired, and a lease file left with no .vhdx beside it.
+        var attached = NewVolume("pvc-a");
+        NewVolume("pvc-b");
+        _hyperV.AddVm("node-1", VmState.Running, FakeHyperVHost.Disk(attached, 0, 1));
+        WriteLease("pvc-a", Owner, "node-1", ThisHost, Now.AddSeconds(90));
+        Directory.CreateDirectory(Path.Combine(Root, "k3s"));
+        var other = VolumeFiles.DiskPath(Root, new VolumeKey("k3s", "data-0"));
+        File.WriteAllBytes(other, new byte[8192]);
+        _hyperV.VirtualSizes[other] = 5L << 30;
+        WriteLeaseIn("k3s", "data-0", Guid.NewGuid(), "k3s-w2", "hv02", Now.AddMinutes(-5));
+        WriteLeaseIn("k3s", "data-1", Guid.NewGuid(), "k3s-w1", "hv02", Now.AddSeconds(30));
+
+        Golden.Equal(await Volume(colour, "list"), VolumeCommand.ExitSuccess, """
+            _default (default pool)  2 volume(s), 2.00 GiB of virtual size
+              NAME   SIZE      FILE      HELD BY  HOST  LEASE  ON HV01
+              pvc-a  1.00 GiB  0.00 GiB  node-1   hv01  live   node-1 (Running)
+              pvc-b  1.00 GiB  0.00 GiB  -        -     none   -
+
+            k3s  1 volume(s), 5.00 GiB of virtual size
+              NAME    SIZE      FILE      HELD BY  HOST  LEASE    ON HV01
+              data-0  5.00 GiB  0.00 GiB  k3s-w2   hv02  expired  -
+              data-1  no .vhdx  -         k3s-w1   hv02  live     -
+
+            SIZE is the virtual (maximum) size, FILE what the .vhdx takes on disk. One volume's details: HyperVolume.Agent.exe volume show [--pool <pool>] --name <volume>
+            """, "");
+    }
+
     [Theory]
     [InlineData(CliMode.Bare)]
     [InlineData(CliMode.Plain)]
@@ -265,6 +317,8 @@ public sealed class VolumeCommandGoldenTests : IDisposable
             """);
         Golden.Equal(await Volume(colour, "--help"), VolumeCommand.ExitSuccess, """
             Usage:
+              HyperVolume.Agent.exe volume list [--pool <pool>]
+                  Read-only: every volume in the pool (every pool when omitted), with its size, lease and the VM on this host that has it.
               HyperVolume.Agent.exe volume show [--pool <pool>] --name <volume>
                   Read-only: the volume's size, lease, attachment to VMs on this host, checkpoint chain and what to do to free it.
               HyperVolume.Agent.exe volume release-lease [--pool <pool>] --name <volume> --confirm [--force]

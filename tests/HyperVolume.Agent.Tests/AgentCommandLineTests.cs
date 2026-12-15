@@ -1,6 +1,7 @@
 using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Cli;
 using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Defender;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.Logs;
 using HyperVolume.Agent.Pools;
@@ -94,7 +95,7 @@ public sealed class AgentCommandLineTests
     public static TheoryData<string, string> Verbs()
     {
         var data = new TheoryData<string, string>();
-        foreach (var name in new[] { ConfigureCommand.Name, ConfigValidateCommand.Name, StorageCommand.Name, AuthCommand.Name, PoolCommand.Name, VolumeCommand.Name, LogsCommand.Name })
+        foreach (var name in new[] { ConfigureCommand.Name, ConfigValidateCommand.Name, StorageCommand.Name, DefenderCommand.Name, AuthCommand.Name, PoolCommand.Name, VolumeCommand.Name, LogsCommand.Name })
         {
             data.Add(name, name);
             data.Add(name.ToUpperInvariant(), name);
@@ -164,6 +165,7 @@ public sealed class AgentCommandLineTests
         $"{ConfigValidateCommand.Name} {ConfigValidateCommand.Validate}",
         $"{StorageCommand.Name} {StorageCommand.Show}",
         $"{StorageCommand.Name} {StorageCommand.RegenerateId}",
+        $"{DefenderCommand.Name} {DefenderCommand.Show} | {DefenderCommand.Add} | {DefenderCommand.Remove}",
         $"{AuthCommand.Name} {AuthCommand.Init}",
         $"{AuthCommand.Name} {AuthCommand.ShowKey}",
         $"{AuthCommand.Name} {AuthCommand.RotateKey}",

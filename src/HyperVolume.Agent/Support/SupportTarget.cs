@@ -209,8 +209,32 @@ public static class SupportTarget
         }
 
         var verdict = acl.VerifyKeysFolder(folder);
-        return verdict.Value is PoolKeyAclRestricted ? null : $"its permissions are {SupportFolders.Verdict(verdict)}, not SYSTEM + Administrators only";
+        if (verdict.Value is PoolKeyAclRestricted)
+        {
+            return null;
+        }
+
+        var problem = $"its permissions are {SupportFolders.Verdict(verdict)}, not SYSTEM + Administrators only";
+        return verdict.Value is PoolKeyAclUnsafe { Principals: [var account] } && IsPersonalAccount(account)
+            ? $"{problem}. Opening an Administrators-only folder in File Explorer and choosing 'Continue' adds your own account like this; remove it with: icacls \"{folder}\" /remove:g \"{account}\""
+            : problem;
     }
+
+    /// <summary>
+    /// A single named account (DOMAIN\user or HOST\user) with an entry in the ACL, not the owner and not a built-in group:
+    /// what File Explorer's "Continue" adds to a folder an elevated-only admin opens (seen on the test cluster,
+    /// 2026-12-15). icacls can remove such an entry; it can't fix an owner.
+    /// </summary>
+    internal static bool IsPersonalAccount(string principal) =>
+        principal.Contains('\\', StringComparison.Ordinal)
+        && !principal.EndsWith(" (owner)", StringComparison.Ordinal)
+        && !principal.StartsWith(@"BUILTIN\", StringComparison.OrdinalIgnoreCase)
+        && !principal.StartsWith(@"NT AUTHORITY\", StringComparison.OrdinalIgnoreCase)
+        && !principal.StartsWith(@"NT SERVICE\", StringComparison.OrdinalIgnoreCase)
+        && !principal.StartsWith(@"NT VIRTUAL MACHINE\", StringComparison.OrdinalIgnoreCase)
+        && !principal.StartsWith(@"APPLICATION PACKAGE AUTHORITY\", StringComparison.OrdinalIgnoreCase)
+        && !principal.EndsWith(@"\Domain Users", StringComparison.OrdinalIgnoreCase)
+        && !principal.EndsWith(@"\Everyone", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when <paramref name="path"/> is <paramref name="root"/> or inside it (normalised, case-insensitive).</summary>
     /// <remarks>Both as written and as the paths really resolve (links, junctions, mount points; S8).</remarks>

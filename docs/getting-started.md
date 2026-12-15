@@ -42,6 +42,8 @@ msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="C:\ClusterStorage\Volume1\Hy
 
 Without `VHDROOT`, the folder defaults to `C:\ClusterStorage\Volume1\HyperVolume`. The installer creates the folder if it's missing, but its parent (the Cluster Shared Volume or disk) must already exist.
 
+The installer also adds a Microsoft Defender Antivirus exclusion for the VHDX folder, so neither real-time nor scheduled scans read the volumes, leases, keys and settings there. To leave Defender alone, add `DEFENDEREXCLUSION=0` to the `msiexec` command. If you use another antivirus product, exclude the VHDX folder from its on-access and scheduled scans yourself. Check the exclusion with `.\HyperVolume.Agent.exe defender show` (see [Command line](command-line.md#defender)).
+
 Check the service is running:
 
 ```powershell

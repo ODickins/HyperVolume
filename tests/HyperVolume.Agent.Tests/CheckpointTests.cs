@@ -28,6 +28,7 @@ public sealed class CheckpointTests : IDisposable
     private readonly VolumeLocks _volumeLocks = new();
     private readonly FakeRootState _rootState;
     private readonly LeaseStore _leases;
+    private readonly FaultyLeaseStore _faulty;
     private readonly PoolFolders _poolFolders;
     private readonly VolumeRequestHandler _handler;
     private readonly PoolRequestHandler _poolHandler;
@@ -39,6 +40,7 @@ public sealed class CheckpointTests : IDisposable
         Directory.CreateDirectory(_root.Combine(DefaultPool));
         _rootState = new FakeRootState(_root.Path);
         _leases = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity(), _time, new ListLogger<LeaseStore>());
+        _faulty = new FaultyLeaseStore(_leases);
         _poolFolders = new PoolFolders(_rootState, new PlainPoolFolderCreator(), TestKeys.Store(), new ListLogger<PoolFolders>());
         var capacityOptions = new CapacityOptions();
         var capacity = new PoolCapacity(new FakeDiskSpace(), Opt.Of(capacityOptions), new VirtualDiskSizeCache(_hyperV));
@@ -51,7 +53,7 @@ public sealed class CheckpointTests : IDisposable
             new CallerPools(_inventory, _rootState, _poolFolders), capacity, _leases, new VirtualDiskSizeCache(_hyperV),
             new CheckpointInspector(_hyperV), _hyperV, _time, new ListLogger<PoolRequestHandler>());
         _reconciler = new VolumeReconciler(
-            Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _leases, _volumeLocks, _inventory,
+            Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _faulty, _volumeLocks, _inventory,
             TestPools.Catalog(new PoolsOptions(), _options), _poolFolders, TestCluster.Configured, _time, _log);
     }
 
@@ -274,17 +276,102 @@ public sealed class CheckpointTests : IDisposable
         var volume = NewVolume();
         var child = Checkpoint(volume);
         var vm = _hyperV.AddVm("node-1", VmState.Running);
+        bool IsOrphanError(LogEntry e) => e.Message.Contains(volume.ToString(), StringComparison.Ordinal) && e.Message.Contains("Manual intervention", StringComparison.Ordinal);
         await Cycle();
 
         var snapshot = Assert.Single(_inventory.Current!.Volumes, v => v.Key == volume);
         Assert.True(snapshot.InCheckpointChain);
         Assert.Equal([child], snapshot.Children);
-        Assert.Contains(Logged(LogLevel.Error), e => e.Message.Contains(volume.ToString(), StringComparison.Ordinal) && e.Message.Contains("Manual intervention", StringComparison.Ordinal));
+        Assert.DoesNotContain(Logged(LogLevel.Error), IsOrphanError); // a checkpoint being taken looks the same at first
+        Assert.Single(Logged(LogLevel.Debug), e => e.Message.Contains("a checkpoint may still be being taken", StringComparison.Ordinal));
+
+        _time.Advance(VolumeReconciler.OrphanCheckpointGrace - TimeSpan.FromSeconds(1));
+        await Cycle();
+        Assert.DoesNotContain(Logged(LogLevel.Error), IsOrphanError);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await Cycle();
+        Assert.Single(Logged(LogLevel.Error), IsOrphanError);
 
         Assert.Equal(ErrorCode.InCheckpointChain, ErrorOf(await Delete(volume, vm)).Code);
         Assert.Equal(ErrorCode.InCheckpointChain, ErrorOf(await Attach(volume, vm)).Code);
         Assert.True(File.Exists(DiskPath(volume)));
         Assert.True(File.Exists(child));
+    }
+
+    [Fact]
+    public async Task ACheckpointBeingTaken_OnTheVmsHost_IsNoOrphanAlarm()
+    {
+        // Test cluster, 2026-12-15: during Checkpoint-VM on slow storage the .avhdx existed one cycle before the VM's
+        // listing showed the chain, and that cycle logged the orphan Error on the VM's own host.
+        var volume = NewVolume();
+        var vm = _hyperV.AddVm("k3s-w1", VmState.Running, FakeHyperVHost.Disk(DiskPath(volume)));
+        await Cycle();
+
+        var child = Checkpoint(volume);                       // the file is there, the listing still shows the .vhdx
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await Cycle();
+        _hyperV.SetDisks(vm.Id, FakeHyperVHost.Disk(child)); // now Hyper-V lists the chain
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await Cycle();
+        _time.Advance(VolumeReconciler.OrphanCheckpointGrace);
+        await Cycle();
+
+        Assert.DoesNotContain(_log.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal(vm.Id, Assert.IsType<LeaseFound>((await _leases.ReadAsync(volume, CancellationToken.None)).Value).Lease.OwnerVmId);
+    }
+
+    [Fact]
+    public async Task OrphanChild_WhileTheLeaseCantBeRead_IsNeverAnError()
+    {
+        var volume = NewVolume();
+        Checkpoint(volume);
+        await _leases.TryAcquireAsync(volume, Guid.NewGuid(), "k3s-w1", CancellationToken.None);
+        _faulty.ContendedReads.Add(volume);
+
+        for (var cycle = 0; cycle < 4; cycle++)
+        {
+            await Cycle();
+            _time.Advance(VolumeReconciler.OrphanCheckpointGrace);
+        }
+
+        Assert.DoesNotContain(_log.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains(Logged(LogLevel.Debug), e => e.Message.Contains("its lease can't be read this cycle", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ACheckpointOfAVmOnAnotherHost_IsDebugHere_ButStaysChained()
+    {
+        // Test cluster, 2026-12-15: the host whose VMs don't have the volume can never read the chain (the other host's VM
+        // holds the file open) and warned twice about every checkpoint taken over there.
+        var theirs = NewVolume("pvc-theirs");
+        var theirChild = Checkpoint(theirs);
+        _hyperV.SizeErrors.Add(theirChild);
+        var remoteVm = Guid.NewGuid();
+        var otherHost = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity("hv02", "hv02.example.test"), _time, new ListLogger<LeaseStore>());
+        await otherHost.TryAcquireAsync(theirs, remoteVm, "k3s-w1", CancellationToken.None);
+        var nobodys = NewVolume("pvc-nobodys");
+        var nobodysChild = Checkpoint(nobodys);
+        _hyperV.SizeErrors.Add(nobodysChild);
+        var vm = _hyperV.AddVm("node-1", VmState.Running);
+
+        await Cycle();
+
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning && e.Message.Contains(theirs.ToString(), StringComparison.Ordinal));
+        Assert.Contains(Logged(LogLevel.Debug), e => e.Message.Contains("Cannot read the checkpoint chain", StringComparison.Ordinal) && e.Message.Contains("host hv02", StringComparison.Ordinal));
+        Assert.Contains(Logged(LogLevel.Debug), e => e.Message.Contains($"Volume {theirs} is in a Hyper-V checkpoint chain", StringComparison.Ordinal));
+        Assert.True(Assert.Single(_inventory.Current!.Volumes, v => v.Key == theirs).InCheckpointChain);
+        Assert.Equal(ErrorCode.InCheckpointChain, ErrorOf(await Attach(theirs, vm)).Code);
+
+        // A volume nobody holds is still warned about.
+        Assert.Contains(Logged(LogLevel.Warning), e => e.Message.Contains("Cannot read the checkpoint chain", StringComparison.Ordinal) && e.Message.Contains(nobodys.ToString(), StringComparison.Ordinal));
+        Assert.Contains(Logged(LogLevel.Warning), e => e.Message.Contains($"Volume {nobodys} is in a Hyper-V checkpoint chain", StringComparison.Ordinal));
+
+        // The merge over there: out of the chain again, quietly.
+        File.Delete(theirChild);
+        await Cycle();
+        Assert.DoesNotContain(Logged(LogLevel.Information), e => e.Message.Contains($"Volume {theirs} is no longer in a checkpoint chain", StringComparison.Ordinal));
+        Assert.Contains(Logged(LogLevel.Debug), e => e.Message.Contains($"Volume {theirs} is no longer in a checkpoint chain", StringComparison.Ordinal));
     }
 
     [Fact]

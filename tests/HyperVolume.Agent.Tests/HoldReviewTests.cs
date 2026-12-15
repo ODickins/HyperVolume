@@ -12,10 +12,16 @@ using Microsoft.Extensions.Logging;
 
 namespace HyperVolume.Agent.Tests;
 
-/// <summary>A lease store that can throw on a read of one volume, or never answer a pin (a hung CSV).</summary>
+/// <summary>
+/// A lease store that can throw on a read of one volume, report reads of some volumes as contended (another host keeps
+/// the file open), or never answer a pin (a hung CSV).
+/// </summary>
 public sealed class FaultyLeaseStore(ILeaseStore inner) : ILeaseStore
 {
     public VolumeKey? ThrowOnRead { get; set; }
+
+    /// <summary>Reads of these volumes are <see cref="LeaseContended"/>, as after every retry against another host's handle.</summary>
+    public HashSet<VolumeKey> ContendedReads { get; } = [];
 
     public bool HangPins { get; set; }
 
@@ -26,7 +32,9 @@ public sealed class FaultyLeaseStore(ILeaseStore inner) : ILeaseStore
     public Task<LeaseReleaseResult> ReleaseAsync(VolumeKey volume, Guid vmId, CancellationToken cancellationToken) => inner.ReleaseAsync(volume, vmId, cancellationToken);
 
     public Task<LeaseReadResult> ReadAsync(VolumeKey volume, CancellationToken cancellationToken) =>
-        ThrowOnRead == volume ? throw new IOException("lease read failed (test)") : inner.ReadAsync(volume, cancellationToken);
+        ThrowOnRead == volume ? throw new IOException("lease read failed (test)")
+        : ContendedReads.Contains(volume) ? Task.FromResult<LeaseReadResult>(new LeaseContended("lease file stayed locked after 10 attempts: in use by another process (test)"))
+        : inner.ReadAsync(volume, cancellationToken);
 
     public Task<LeaseAcquireResult> PinAsync(VolumeKey volume, Guid vmId, string vmName, string reason, CancellationToken cancellationToken) => inner.PinAsync(volume, vmId, vmName, reason, cancellationToken);
 

@@ -4,9 +4,14 @@
   <!--
     HyperVolume Agent MSI.
     Silent install:  msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="C:\ClusterStorage\Volume1\hypervolume" /qn
+    Without the Microsoft Defender exclusion:  add DEFENDEREXCLUSION=0
     Fresh install without VHDROOT uses C:\ClusterStorage\Volume1\HyperVolume (created if its parent exists).
     Upgrade without VHDROOT leaves agent.json untouched.
-    Uninstall never touches VHDROOT (its marker/storage ID, _config\cluster.json, _hosts), agent.json,
+    Install, upgrade and repair add a Microsoft Defender Antivirus exclusion for the VHDX root ('defender add';
+    DEFENDEREXCLUSION=0 opts out); nothing changes, and the install still succeeds, when Defender isn't the active
+    antivirus or won't take it.
+    Uninstall removes only the Defender exclusion HyperVolume itself added ('defender remove'; not during an upgrade).
+    It never touches VHDROOT (its marker/storage ID, _config\cluster.json, _hosts), agent.json,
     cluster.lastgood.json or the logs.
     agent.json holds only per-host settings (Agent, Logging). The agent itself seeds the shared
     VHDROOT\_config\cluster.json on first start and assigns the storage ID in the marker.
@@ -29,6 +34,10 @@
 
     <!-- Public, settable on the command line. Set by the UI dialog on a fresh interactive install. -->
     <Property Id="VHDROOT" Secure="yes" />
+
+    <!-- Public: 1 (default) adds a Microsoft Defender Antivirus exclusion for the VHDX root at install, upgrade and
+         repair; 0 opts out. -->
+    <Property Id="DEFENDEREXCLUSION" Value="1" Secure="yes" />
 
     <!-- Fresh silent install with no VHDROOT: use the default. Never on upgrade.
          The default is spelled out here, not copied from VHDROOTDIR: both this action and SetVhdRootDirDefault run
@@ -144,8 +153,32 @@
                   Impersonate="no"
                   Return="check" />
 
+    <!--
+      Microsoft Defender Antivirus exclusion for the VHDX root, through the agent's own 'defender' command (the agent
+      service never changes antivirus settings). Deferred + not impersonated = runs as SYSTEM. Return="ignore": an
+      antivirus setting must never fail an install or an uninstall. 'add' runs after ConfigureAgent, so agent.json has
+      the root (on an upgrade without VHDROOT it already had it); with Defender absent or not the active antivirus it
+      changes nothing. 'remove' removes only the exclusions 'add' recorded in defender.json, on a full uninstall only
+      (not while a major upgrade removes the old product), before the exe is removed.
+    -->
+    <CustomAction Id="DefenderExclusionAdd"
+                  FileRef="AgentExe"
+                  ExeCommand="defender add"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <CustomAction Id="DefenderExclusionRemove"
+                  FileRef="AgentExe"
+                  ExeCommand="defender remove"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
     <InstallExecuteSequence>
       <Custom Action="ConfigureAgent" After="InstallFiles" Condition="VHDROOT AND NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="DefenderExclusionAdd" After="ConfigureAgent" Condition="DEFENDEREXCLUSION = &quot;1&quot; AND NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="DefenderExclusionRemove" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <UIRef Id="HyperVolumeUI" />

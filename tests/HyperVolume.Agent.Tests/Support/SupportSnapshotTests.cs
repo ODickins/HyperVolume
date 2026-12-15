@@ -253,6 +253,31 @@ public sealed class SupportSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task ASupportFolderWithOneUserAdded_SaysHowExplorerDoesThat_AndHowToRemoveIt()
+    {
+        // Test cluster 2026-12-15: File Explorer's "Continue" on the Administrators-only local folder had added the
+        // signed-in admin's own account, and every later fallback was refused.
+        var share = VolumeFiles.SupportFolderPath(_f.Root);
+        Directory.CreateDirectory(share);
+        _f.Acl.Results[Path.GetFullPath(share)] = new PoolKeyAclUnsafe(["VDGL\\oliver.dickins"]);
+        var written = Assert.IsType<SnapshotWritten>((await Run(collectors: [])).Value);
+        Assert.Contains("File Explorer", written.FallbackReason, StringComparison.Ordinal);
+        Assert.Contains($"icacls \"{share}\" /remove:g \"VDGL\\oliver.dickins\"", written.FallbackReason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("CONTOSO\\mallory (owner)")]
+    [InlineData("BUILTIN\\Users")]
+    [InlineData("NT AUTHORITY\\Authenticated Users")]
+    [InlineData("CREATOR OWNER")]
+    [InlineData("CONTOSO\\Domain Users")]
+    public void TheExplorerHint_IsOnlyForASingleNamedAccountsEntry(string principal) =>
+        Assert.False(SupportTarget.IsPersonalAccount(principal));
+
+    [Fact]
+    public void ANamedAccount_GetsTheExplorerHint() => Assert.True(SupportTarget.IsPersonalAccount("VDGL\\oliver.dickins"));
+
+    [Fact]
     public async Task BothFoldersUntrusted_NothingIsWritten_Exit1()
     {
         Directory.CreateDirectory(VolumeFiles.SupportFolderPath(_f.Root));

@@ -39,9 +39,7 @@ The main goal is that HyperVolume never touches a VHDX file whose state it doesn
 - **Seamless volumes:** create, delete, move and resize as smoothly as on any cloud provider.
 - **Secure by design:** nothing is exposed on the network, and anything that must be exposed (such as the Hyper-V socket between VM and host) is authenticated.
 
-Longer term:
-
-- **Snapshots:** volume snapshots through the standard Kubernetes snapshot API.
+Volume snapshots and shared (ReadWriteMany) volumes are deferred until there is demand for them: building and testing them would take a lot of time for little benefit today, and shared volumes would also need fencing (STONITH) decisions, where a fault could affect neighbouring workloads.
 
 ## How it works
 
@@ -62,7 +60,7 @@ Alongside requests from the CSI driver, each agent checks its own host's VMs on 
 
 ### Live migration and backups
 
-- **Within a Hyper-V failover cluster:** supported. The disks stay on the Cluster Shared Volume, and the destination host's agent takes over their leases.
+- **Within a Hyper-V failover cluster:** supported. The disks stay on the Cluster Shared Volume, and the destination host's agent takes over their leases (it logs which host each lease moved from).
 - **Shared-nothing live migration:** not supported. It moves the VHDX files off the shared storage, out of HyperVolume's pool folders.
 - **VM-level backups of node VMs:** avoid them. When your backup product runs, there's no way to know which PVCs will be attached to which node, so a node's backup holds an unpredictable set of volumes. Most backup products also take a checkpoint of the VM while they run, and HyperVolume won't attach, detach, resize or delete a volume caught in a checkpoint until it's merged. Treat nodes as rebuildable after a disaster, and back up PVCs with Kubernetes-native tools such as Velero.
 
@@ -87,7 +85,7 @@ A pool is the trust boundary: one pool per Kubernetes cluster, each with its own
 
 ## Command line
 
-The agent's command line gives you a clear view of the state from any host, since every host reads the same shared files on the storage. Pools, quotas, keys and logging are all managed from it, rather than by editing JSON by hand.
+The agent's command line gives you a clear view of the state from any host, since every host reads the same shared files on the storage. Pools, quotas, keys and logging are all managed from it, rather than by editing JSON by hand. `volume list` shows every volume with its size, which VM holds it and on which host, and `volume show` explains a single volume and what to do if it is stuck.
 
 ## Requirements
 
@@ -97,6 +95,7 @@ These are the expected requirements and may be refined as development progresses
 - Windows Server 2016 or later with the Hyper-V role
 - Either a standalone host (volumes stay on that host's VMs), or a failover cluster with Cluster Shared Volumes (volumes can move between hosts)
 - The same VHDX folder path on every host that shares the storage
+- Antivirus kept out of the VHDX folder: the installer adds a Microsoft Defender exclusion for it (pass `DEFENDEREXCLUSION=0` to opt out); with another antivirus product, exclude the folder there
 
 **Kubernetes**
 - Kubernetes 1.35 or later
