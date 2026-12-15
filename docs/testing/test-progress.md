@@ -546,11 +546,24 @@ Kubernetes events:
       (the node plugin not registered yet), then staged; 18:21:39 first new write 158279. Volume: 158301 lines, no gap or
       repeat. TEST-NODE2 back 18:22:26 (CSV 18:22:42) took no action on the volume. ~4 of the ~5 minutes were the
       cluster's VM resiliency wait (`ResiliencyDefaultPeriod`, 240 s by default), not HyperVolume
-- [ ] **iSCSI path loss** (cut one host's storage path to the CSV; CSV redirected I/O or loss): same contiguous-prefix
+- [x] **iSCSI path loss** (cut one host's storage path to the CSV; CSV redirected I/O or loss): same contiguous-prefix
       check; record whether the VM pauses (paused-critical), what the agent's root check and leases do, and when the
       volume is usable again
-- [ ] For both: timeline of last acknowledged write → lease expiry or release → attach elsewhere → first new write;
-      no window where two VMs could write (host loss: done, see above; iSCSI path loss still to do)
+      — PASS on 7c295fc (2026-12-15): TEST-NODE2 (writer's VM k3s-w1; CSV owned by TEST-NODE1; iSCSI shares the
+      cluster adapter) blocked TCP 3260 both ways with Windows Firewall rules. A first brief cut 20:13:14–20:13:50 (the
+      initiator reconnected); the real cut 20:14:10 → rules removed ~20:15:30. iSCSI sessions dropped at 20:14:10 and
+      I/O hung (CSV still "Direct": the initiator's retry/hold timers) until 20:15:15, when the disks were "surprise
+      removed", the CSV paused ("All I/O will temporarily be queued", 5120) and switched to **BlockRedirected
+      (NoDiskConnectivity)** through TEST-NODE1 (5121); iSCSI reconnected 20:15:35, Direct again by 20:15:49. The VM
+      stayed "Running/Operating normally" throughout (no Paused-Critical). Writer: frozen 20:14:10 → 20:15:16 (it resumed
+      as soon as redirection started, before the path came back), then normal; volume gapless (164901 lines). Agent on
+      TEST-NODE2: "VHDX root … became unavailable: checking the folder did not finish within 10 s" (20:13:37, 20:14:22),
+      cached pool key used, one "Problem reading the lease … VHDX root unavailable" Warning; the lease never lapsed
+      (outage < TTL) and stayed with k3s-w1 on TEST-NODE2; nothing detached or released; TEST-NODE1 logged nothing.
+      The ~65 s stall is the iSCSI initiator's timers before the CSV redirects, not HyperVolume
+- [x] For both: timeline of last acknowledged write → lease expiry or release → attach elsewhere → first new write;
+      no window where two VMs could write (host loss and iSCSI path loss: done, see above; in the path loss the volume
+      never moved, so there was no second writer at any point)
 - [x] **Lost attach response, single host** — PASS on rc.2 (2026-12-04): new 2 GiB PVC on `setup`, the driver
       container SIGKILLed the moment the disk appeared in the guest (21:35:48.957, 2.6 s after the pod, before mkfs:
       `blkid` exit 2); kubelet got `Unavailable` (EOF), the restarted driver's NodeStage at 21:35:50.669 got
