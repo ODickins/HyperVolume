@@ -163,8 +163,11 @@ stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 
       node by itself); `kubectl taint node setup2 node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` 06:56:03 →
       the pod was force-deleted, recreated on `setup`, attached and Running ~20 s later, continued from line 27 (the old
       pod's last synced line). The taint matters only for deleting the pod (no VolumeAttachments to clean up)
-- [ ] Host failure (failover cluster): done 2026-12-15 (see §8b Host loss); transient CSV error still to do (M2 §5;
-      DaemonSet rollout during mkfs, agent stopped for 2 minutes and Gen1 / no SCSI controller: done on kubeadm)
+- [x] Host failure (failover cluster): done 2026-12-15 (see §8b Host loss). **Transient CSV error** — PASS on 7c295fc
+      (2026-12-15): `Move-ClusterSharedVolume` of "Cluster Disk 1" TEST-NODE1 → TEST-NODE2 at 19:38:54 and back at 19:39:56
+      with the writer on k3s-w1 (TEST-NODE2): the 2 s watch loop never missed a line, no Warning in either agent's log,
+      lease and attachment unchanged, volume gapless (162980 lines). (DaemonSet rollout during mkfs, agent stopped for 2
+      minutes and Gen1 / no SCSI controller: done on kubeadm)
 - [x] *kubeadm* **Gen1 VM, with and without a SCSI controller** (2026-12-05, `kadm-w3-g1`, OS disk on IDE): with Hyper-V
       Manager's default SCSI controller it registered with allocatable **63** (all 64 locations free, headroom 1; Gen2
       nodes show 61). Controller removed (VM off, `Remove-VMScsiController`): the driver refused NodeGetInfo ("no free
@@ -369,7 +372,12 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [ ] Plan 05 (support), still to do: snapshot on both hosts, list, pack; no key or key fragment anywhere in the unpacked zip and
       inner `logs.zip`; CSV offline → local fallback; cluster service stopped; ACLs of `_support`, snapshots, packs;
       pre-created untrusted `_support`; junction inside a snapshot / at `_hosts` / `_config`; snapshot while logging at
-      Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`
+      Debug; timing with 14 × 50 MB logs; Windows-only collector values; `--volume`. **Two hosts done** on 7c295fc
+      (2026-12-15 19:42): `support snapshot` on TEST-NODE1 (685 KiB) and TEST-NODE2 (294 KiB), 26/26 collectors ok on
+      each; `support list` (share 6 snapshots, local none, packs 0); `support pack --latest` → 132 KiB zip with both;
+      unpacked with the inner zips (101 files): the pool key, with and without dashes, in **0** files; `cross-host.txt`
+      "DISAGREEMENTS (0)", the writer's volume "in use on TEST-NODE2" from TEST-NODE1 and "in use here" on TEST-NODE2.
+      Still to do: CSV offline / cluster service stopped fallbacks, ACL and junction cases, Debug-load timing, `--volume`
 - [x] Icon in Add/Remove Programs (rc.2)
 - [x] Icon on the agent exe in Explorer (rc.3, owner 2026-12-05)
 
@@ -637,7 +645,8 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
 - [x] **Nothing else changed** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): a scheduled task or
       `Start-Process -NoNewWindow -RedirectStandardOutput x.txt` of the exe with no arguments writes the help and exits
       (never waits at a prompt); `run` from an elevated prompt still refuses while the service holds the instance lock
-- [ ] **Uninstall** removes the shortcut (and only the files it always removed)
+- [x] **Uninstall** removes the shortcut — PASS on 7c295fc (TEST-NODE1, 2026-12-15): the `.lnk` under the all-users
+      Start menu existed before, gone after; `C:\Program Files\HyperVolume\Agent` gone; agent.json and the VHDX root kept
 
 ## 8e. Follow-ups found on the failover cluster (rc.6, 2026-12-13)
 - [x] **A volume's virtual size can't be read from the other host while a VM has it open** (important for pools with a
@@ -742,7 +751,9 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       installing → `defender show` says excluded and `Added by HyperVolume: no`, no `defender.json`; uninstall leaves the
       exclusion in place
 - [ ] **Major upgrade** keeps the exclusion (the old product's removal doesn't run `defender remove`), and
-      `DEFENDEREXCLUSION=0` at install adds nothing
+      `DEFENDEREXCLUSION=0` at install adds nothing (**opt-out PASS** on 7c295fc, TEST-NODE1 2026-12-15: install with
+      `DEFENDEREXCLUSION=0` → no exclusion, no `defender.json`, `defender show` "Excluded: no … Add it with: …"; `defender
+      add` by hand → added and recorded. Major upgrade still to do: needs a build with a higher version)
 - [x] **Defender passive or absent** (**Closed as unit-tested (2026-12-15):** `Classify` (table) treats anything but `AMRunningMode`
       "Normal" (verified on the host) as inactive, `Add_DefenderNotInUse_Exit0_ChangesNothing`,
       `Remove_DefenderPassive_KeepsTheRecord_Exit0`; both "absent" signals (WinDefend missing, Defender namespace/class
