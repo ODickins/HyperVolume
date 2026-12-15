@@ -19,7 +19,7 @@ Upgrading is up to you. Check the [changelog](../CHANGELOG.md) for every version
 ## Upgrading
 
 > [!IMPORTANT]
-> Release candidates (any version ending in `-rc`, such as `0.1.0-rc.1`) can't be upgraded in place. Do a clean install instead: remove the Helm chart, uninstall the agent from every Hyper-V host (see [Uninstalling](#uninstalling)), then install the new version from scratch.
+> Release candidates (any version with `-rc` in it, such as `0.1.0-rc.1`) can't be upgraded in place. Do a clean install instead: remove the Helm chart, uninstall the agent from every Hyper-V host (see [Uninstalling](#uninstalling)), then install the new version from scratch.
 
 Always upgrade the agents first, then the Helm chart.
 

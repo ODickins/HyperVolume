@@ -2,7 +2,7 @@
 
 # Command line
 
-The HyperVolume agent's command line (`HyperVolume.Agent.exe`) lets you see the state of HyperVolume and manage it from any Hyper-V host. Settings that every host shares (pools, keys, log levels) live on the storage, so you can change them from any host. Some commands only see the host they run on: `configure`, `volume show`, `volume release-lease`, `logs` and `support snapshot`.
+The HyperVolume agent's command line (`HyperVolume.Agent.exe`) lets you see the state of HyperVolume and manage it from any Hyper-V host. Settings that every host shares (pools, keys, log levels) live on the storage, so you can change them from any host. Some commands only see the host they run on: `configure`, `logs` and `support snapshot`. The `volume` commands see every volume on the storage, but only this host's VMs.
 
 <br>
 
@@ -192,12 +192,49 @@ Create the `prod` pool's key, then show it so you can put it in the cluster's `h
 
 ## Volumes
 
-Volume names are only unique within a pool, so choose the pool with `--pool <name>`, or leave it out for the default pool. Both commands look at this host's VMs only.
+Volume names are only unique within a pool, so choose the pool with `--pool <name>`. For `volume show` and `volume release-lease`, leave it out for the default pool; for `volume list`, leaving it out lists every pool. All three commands look at this host's VMs only.
 
 | Command | What it does |
 |---|---|
+| `volume list [--pool <name>]` | Lists the volumes in a pool, or in every pool folder on disk, with their size, lease and which VM on this host has them. Read-only. |
 | `volume show [--pool <name>] --name <volume>` | Shows a volume's size, lease, attachments on this host, checkpoint state, a one-line verdict and how to free it. Read-only. |
 | `volume release-lease [--pool <name>] --name <volume> --confirm [--force]` | Deletes the volume's lease, so another VM can attach it. Audited. |
+
+### Listing volumes
+
+```powershell
+.\HyperVolume.Agent.exe volume list [--pool <name>]
+```
+
+Without `--pool`, `volume list` shows every pool folder on the storage, the default pool first. (This is unlike `volume show`, where leaving out `--pool` means the default pool.) Each pool has a heading with its number of volumes and their total virtual size, then one row per volume:
+
+| Column | What it shows |
+|---|---|
+| `NAME` | The volume's name, which is also its VHDX file name. |
+| `SIZE` | The virtual (maximum) size. When Hyper-V can't open the file (a VM on another host has it), the size is read from the file itself. `unknown` if it can't be read at all; `no .vhdx` for a lease file with no disk beside it. |
+| `FILE` | What the `.vhdx` takes on disk. |
+| `HELD BY` | The VM named in the volume's lease, or `-` when there's no readable lease. |
+| `HOST` | The host that wrote the lease, or `-`. |
+| `LEASE` | `live`, `pinned (VM saved)`, `pinned (host shutdown)`, `expired`, `unreadable` (a damaged lease file), `busy (try again)` (the lease file stayed in use while an agent was writing it) or `none`. |
+| `ON <HOST>` | The VMs on this host that have the volume attached, with their state, and `via checkpoints` when they have it through a checkpoint chain. `?` when this host's VMs can't be listed. |
+
+For example:
+
+```text
+_default (default pool)  2 volume(s), 30.00 GiB of virtual size
+  NAME                                      SIZE       FILE      HELD BY     HOST  LEASE  ON HV01
+  pvc-4c1d9e7a-2b3f-4e8a-9d6c-5f0a1b2c3d4e  10.00 GiB  1.37 GiB  k3s-node-1  hv01  live   k3s-node-1 (Running)
+  pvc-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d  20.00 GiB  0.25 GiB  -           -     none   -
+
+prod  1 volume(s), 50.00 GiB of virtual size
+  NAME                                      SIZE       FILE       HELD BY     HOST  LEASE    ON HV01
+  pvc-0b6f3c1e-8a2d-4f5b-9c7e-1d2a3b4c5d6e  50.00 GiB  12.04 GiB  k3s-prod-2  hv02  expired  -
+  pvc-7e6d5c4b-3a2f-4e1d-8c9b-0a1f2e3d4c5b  no .vhdx   -          k3s-prod-1  hv02  live     -
+
+SIZE is the virtual (maximum) size, FILE what the .vhdx takes on disk. One volume's details: HyperVolume.Agent.exe volume show [--pool <pool>] --name <volume>
+```
+
+It exits `1` if this host's VMs or a pool folder can't be listed (the rest is still shown).
 
 ### Releasing a lease by hand
 
@@ -218,6 +255,7 @@ With no lease, the command does nothing and exits `0`. A damaged lease file is n
 ### Example
 
 ```powershell
+.\HyperVolume.Agent.exe volume list
 .\HyperVolume.Agent.exe volume show --pool prod --name pvc-0b6f3c1e-8a2d-4f5b-9c7e-1d2a3b4c5d6e
 .\HyperVolume.Agent.exe volume release-lease --pool prod --name pvc-0b6f3c1e-8a2d-4f5b-9c7e-1d2a3b4c5d6e --confirm
 ```

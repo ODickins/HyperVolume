@@ -36,7 +36,7 @@ Every driver pod serves Prometheus metrics at `/metrics` on port 9811. Labels ne
 | `hypervolume_csi_agent_ready`, `hypervolume_csi_self_check_passed`, `hypervolume_csi_storage_id_changed` | | The parts of readiness (1 or 0) |
 | `hypervolume_csi_rpc_duration_seconds` | `method`, `code` | Every CSI call Kubernetes makes, and its result |
 | `hypervolume_csi_agent_request_duration_seconds` | `request`, `result` | Every request to the agent: `ok`, the agent's error code, or a connection problem |
-| `hypervolume_csi_handshake_warnings` | `code` | Warnings from the agent (`checkpointsEnabled`, `hasCheckpoints`, `configOutOfSync`, `storageIdMismatch`) |
+| `hypervolume_csi_handshake_warnings` | `code` | Warnings from the agent (`checkpointsEnabled`, `hasCheckpoints`, `configOutOfSync`, `storageIdMismatch`, `hyperVUnavailable`, `vmAutomaticStopSaves`) |
 | `hypervolume_csi_orphan_volumes` | | Volumes attached to the node that nothing uses |
 | `hypervolume_csi_scsi_free_slots`, `hypervolume_csi_volumes_attached`, `hypervolume_csi_volumes_max` | | The VM's free SCSI slots, and attached and maximum volumes |
 | `hypervolume_csi_pool_quota_bytes`, `hypervolume_csi_pool_used_virtual_bytes` | | The pool's quota (if it has one) and how much is allocated |
@@ -60,7 +60,7 @@ Both are only created when the operator's resource types exist in the cluster. I
 | `hypervolume_csi_ready == 0` for 10 minutes | A node can't get new volumes |
 | `hypervolume_csi_storage_id_changed == 1` | The storage a node reaches has changed; its volumes may not schedule |
 | `hypervolume_csi_orphan_volumes > 0` | A volume is attached to a node but unused |
-| `hypervolume_csi_handshake_warnings > 0` | A node VM has checkpoints, or the hosts disagree on configuration or storage |
+| `hypervolume_csi_handshake_warnings > 0` | A node VM has checkpoints or is set to be saved at a host shutdown, Hyper-V on its host isn't answering, or the hosts disagree on configuration or storage |
 | `hypervolume_csi_scsi_free_slots == 0` | A node VM can't take any more disks |
 | a rising rate of `hypervolume_csi_agent_request_duration_seconds_count{result!="ok"}` | Requests to the agent are failing |
 
@@ -77,7 +77,7 @@ kubectl get events -n default --field-selector involvedObject.kind=Node,source=c
 | `OrphanedVolume` | A volume is attached to the node but nothing uses it |
 | `StorageIdChanged` | The storage the node reaches has changed since the driver started |
 | `CheckpointWarning` | The node VM can take checkpoints, or has some. Turn them off with `Set-VM -CheckpointType Disabled` |
-| `AgentWarning` | Another Hyper-V host has a different configuration or storage ID. See that host's agent log |
+| `AgentWarning` | Another Hyper-V host has a different configuration or storage ID (see the agent log), Hyper-V on the node's host isn't answering, or the node VM is set to be saved at a host shutdown. The event's message says which, and what to do |
 | `SelfCheckFailed` | The startup self-check failed: the kubelet folder, mount propagation or the host's `/dev` |
 | `NoFreeScsiSlots` | The node VM has no free SCSI slot, so new volumes can't attach |
 

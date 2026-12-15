@@ -60,7 +60,7 @@ Alongside requests from the CSI driver, each agent checks its own host's VMs on 
 
 ### Live migration and backups
 
-- **Within a Hyper-V failover cluster:** supported. The disks stay on the Cluster Shared Volume, and the destination host's agent takes over their leases.
+- **Within a Hyper-V failover cluster:** supported. The disks stay on the Cluster Shared Volume, and the destination host's agent takes over their leases (it logs which host each lease moved from).
 - **Shared-nothing live migration:** not supported. It moves the VHDX files off the shared storage, out of HyperVolume's pool folders.
 - **VM-level backups of node VMs:** avoid them. When your backup product runs, there's no way to know which PVCs will be attached to which node, so a node's backup holds an unpredictable set of volumes. Most backup products also take a checkpoint of the VM while they run, and HyperVolume won't attach, detach, resize or delete a volume caught in a checkpoint until it's merged. Treat nodes as rebuildable after a disaster, and back up PVCs with Kubernetes-native tools such as Velero.
 
