@@ -244,6 +244,94 @@ public sealed class LeaseStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Read_SharesTheFileWithAnotherReader()
+    {
+        // Test cluster, 2026-12-15: two hosts reading the same lease each cycle collided, because a read opened the file
+        // exclusively; the owner logged "contended" every minute or two. A read now shares with other readers.
+        await Acquire(_vmA);
+
+        using (new FileStream(LeasePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            Assert.Equal(_vmA, Assert.IsType<LeaseFound>((await _store.ReadAsync(_volume, CancellationToken.None)).Value).Lease.OwnerVmId);
+            Assert.IsType<LeaseFound>(LeaseStore.Inspect(LeasePath, _volume, Options.Ttl).Value);
+        }
+    }
+
+    [Fact]
+    public async Task Read_OfAMissingFile_IsNoLease()
+    {
+        Assert.IsType<NoLease>((await _store.ReadAsync(_volume, CancellationToken.None)).Value);
+    }
+
+    [WindowsFileRaceFact("a sharing violation (error 32) for a file another handle holds with FileShare.None")]
+    public async Task ContendedRead_IsRetriedForSeconds_NotAFractionOfOne()
+    {
+        // The first budget (5 attempts, 0.25-0.75 s in all) was too short for a busy CSV.
+        await Acquire(_vmA);
+        var holder = new FileStream(LeasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.2));
+            await holder.DisposeAsync();
+        });
+
+        Assert.IsType<LeaseFound>((await _store.ReadAsync(_volume, CancellationToken.None)).Value);
+    }
+
+    [WindowsFileRaceFact("a sharing violation (error 32) for a file another handle holds with FileShare.None")]
+    public async Task ContendedRead_StopsPromptlyWhenCancelled()
+    {
+        await Acquire(_vmA);
+        using var holder = new FileStream(LeasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _store.ReadAsync(_volume, cancel.Token));
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(1.5), $"took {started.Elapsed}");
+    }
+
+    [Fact]
+    public void RetryDelays_AddUpToAFewSeconds()
+    {
+        for (var attempt = 1; attempt < LeaseStore.MaxAttempts; attempt++)
+        {
+            for (var sample = 0; sample < 50; sample++)
+            {
+                var delay = LeaseStore.RetryDelay(attempt);
+                Assert.InRange(delay.TotalMilliseconds, Math.Min(40 * attempt, 500), Math.Min(120 * attempt, 500));
+            }
+        }
+
+        var shortest = Enumerable.Range(1, LeaseStore.MaxAttempts - 1).Sum(a => Math.Min(40 * a, 500));
+        var longest = Enumerable.Range(1, LeaseStore.MaxAttempts - 1).Sum(a => Math.Min(120 * a, 500));
+        Assert.InRange(shortest, 1500, 2500);
+        Assert.InRange(longest, 3000, 4000);
+    }
+
+    [WindowsFileRaceFact("FileShare semantics: a writer's handle denies read sharing, and a reader's handle blocks a writer's open")]
+    public async Task ReadersAndWritersExcludeEachOther_SoAReadNeverSeesAHalfWrittenLease()
+    {
+        await Acquire(_vmA);
+
+        // A writer's handle (as the store opens it to renew): a read can't open the file until it closes.
+        using (new FileStream(LeasePath, new FileStreamOptions { Mode = FileMode.Open, Access = FileAccess.ReadWrite, Share = FileShare.Delete }))
+        {
+            Assert.Throws<IOException>(() => new FileStream(LeasePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        }
+
+        // A reader's handle: a writer can't open the file until it closes, so it waits (retries) and then succeeds.
+        var reader = new FileStream(LeasePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        Assert.Throws<IOException>(() => new FileStream(LeasePath, new FileStreamOptions { Mode = FileMode.Open, Access = FileAccess.ReadWrite, Share = FileShare.Delete }));
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+            await reader.DisposeAsync();
+        });
+
+        Assert.IsType<LeaseRenewed>((await _store.RenewAsync(_volume, _vmA, CancellationToken.None)).Value);
+    }
+
+    [Fact]
     public async Task SameNameInTwoPools_AreIndependentLeases()
     {
         var other = _volume with { Pool = "prod-k3s" };
