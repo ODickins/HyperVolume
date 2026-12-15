@@ -649,11 +649,15 @@ Found:
 Added 2026-12-13 (`HyperVolume.Agent.exe shell`, see [command line](../command-line.md#the-hypervolume-console)).
 Unit-tested only; WiX and the Windows console behaviour need a real host. Install the MSI built from the merged main
 (`./build.ps1`), as an upgrade over the installed agent. Released in v0.1.0-rc.6 and run on the two-host failover cluster:
-- [ ] **MSI builds and upgrades cleanly**: no new ICE warnings in the `./build.ps1` log (watch ICE38/ICE43/ICE57 for the
+- [x] **MSI builds and upgrades cleanly**: no new ICE warnings in the `./build.ps1` log (watch ICE38/ICE43/ICE57 for the
       shortcut); upgrade over the installed agent succeeds; `Get-Service HyperVolumeAgent` Running; agent.json untouched;
       pods with volumes unaffected (the service only restarts, as on any upgrade)
       Build half done (2026-12-13): the v0.1.0-rc.6 release build log (`build.ps1` on windows-2025) has no ICE or WiX
       warnings. The upgrade half is still open: rc.6 went onto the cluster hosts before this was recorded
+      **Upgrade PASS** (2026-12-15 20:38:57, TEST-NODE1, the writer's host): `msiexec /i HyperVolume.Agent-0.1.1.msi`
+      over 0.1.0+7c295fc with no uninstall: one product left (0.1.1), service Running, agent.json hash unchanged, Start
+      menu shortcut kept, no Warning in the agent log, the writer gapless across it (165936 lines). The 0.1.1 build's
+      `build.ps1` log in CI had no ICE failures
 - [x] **Shortcut exists** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): Start menu → "HyperVolume Agent
       Console", for every user (log on as a second admin and check); it carries the HyperVolume icon
 - [x] **Shortcut asks for admin** — PASS on rc.6 (2026-12-13, owner, both cluster hosts): opening it shows a UAC prompt;
@@ -784,10 +788,14 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       verified 2026-12-15): `Add-MpPreference -ExclusionPath <root>` (or a parent such as the CSV) before
       installing → `defender show` says excluded and `Added by HyperVolume: no`, no `defender.json`; uninstall leaves the
       exclusion in place
-- [ ] **Major upgrade** keeps the exclusion (the old product's removal doesn't run `defender remove`), and
+- [x] **Major upgrade** keeps the exclusion (the old product's removal doesn't run `defender remove`), and
       `DEFENDEREXCLUSION=0` at install adds nothing (**opt-out PASS** on 7c295fc, TEST-NODE1 2026-12-15: install with
       `DEFENDEREXCLUSION=0` → no exclusion, no `defender.json`, `defender show` "Excluded: no … Add it with: …"; `defender
-      add` by hand → added and recorded. Major upgrade still to do: needs a build with a higher version)
+      add` by hand → added and recorded. **Major upgrade PASS** (2026-12-15 20:39, throwaway branch
+      `upgrade-test-0.1.1`, CI run 49640337841): 0.1.0+7c295fc → 0.1.1 on TEST-NODE1 (exclusion added by hand) and, with
+      `DEFENDEREXCLUSION=0`, on TEST-NODE2 (exclusion added by the MSI): on both the exclusion and `defender.json`
+      survived (`RemoveExistingProducts` ran; the old product's removal didn't run `defender remove`), `defender show`
+      "Excluded: yes, Added by HyperVolume: yes")
 - [x] **Defender passive or absent** (**Closed as unit-tested (2026-12-15):** `Classify` (table) treats anything but `AMRunningMode`
       "Normal" (verified on the host) as inactive, `Add_DefenderNotInUse_Exit0_ChangesNothing`,
       `Remove_DefenderPassive_KeepsTheRecord_Exit0`; both "absent" signals (WinDefend missing, Defender namespace/class
