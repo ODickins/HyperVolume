@@ -114,6 +114,11 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
   configuration; the guest's kubelet tried MountDevice before the HyperVolume node plugin had registered ("driver name
   … not found"), then staged normally. The xfs volume kept every line written up to ~1 s before the power cut, with no
   gap or repeat.
+- **No junctions on a CSV:** `mklink /J` inside a folder on `C:\ClusterStorage\Volume1` fails with "Local NTFS
+  volumes are required to complete the operation" (2026-12-15).
+- **File Explorer and Administrators-only folders:** opening one unelevated and choosing "Continue" adds an explicit
+  full-control entry for the signed-in account (seen on `%ProgramData%\HyperVolume\support`: `VDGL\oliver.dickins:(OI)(CI)(F)`,
+  owner unchanged), after which HyperVolume (correctly) no longer trusts the folder.
 - **Lease contention on a slow CSV:** with a busy iSCSI NAS, two agents touching the same lease file every cycle saw
   sharing violations for longer than 5 retries over ~0.5 s every one to two minutes (the original read path took an
   exclusive handle even to read).

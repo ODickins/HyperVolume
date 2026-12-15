@@ -377,7 +377,20 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       each; `support list` (share 6 snapshots, local none, packs 0); `support pack --latest` → 132 KiB zip with both;
       unpacked with the inner zips (101 files): the pool key, with and without dashes, in **0** files; `cross-host.txt`
       "DISAGREEMENTS (0)", the writer's volume "in use on TEST-NODE2" from TEST-NODE1 and "in use here" on TEST-NODE2.
-      Still to do: CSV offline / cluster service stopped fallbacks, ACL and junction cases, Debug-load timing, `--volume`
+      Still to do: CSV offline / cluster service stopped fallbacks, ACL and junction cases, Debug-load timing, `--volume`.
+      **Edge cases** on 0.1.1 test build (= rc7-followups), 2026-12-15 20:42–20:45: snapshot with Debug logging and
+      `--volume k3s/pvc-…` on TEST-NODE1 5.0 s, 26/26 ok, targeted section + `view/volume-k3s_pvc-….txt`, summary values
+      right (WS2025 26100, cluster, agent/MSI 0.1.1, root, storage ID, other host live); `_support`, snapshot folder and
+      pack zip SYSTEM + Administrators only. A pre-created `_support` (inheriting `CREATOR OWNER`, `BUILTIN\Users`)
+      refused with the reason, snapshot written locally, exit 0, nothing written into it. A junction can't be created on
+      the CSV at all (`mklink /J` → "Local NTFS volumes are required"), so that case can't arise on the share (junctions
+      at `_hosts`/`_config`: closed as unit-tested, not tried on a live cluster). TEST-NODE2 with its cluster service
+      stopped (`Stop-ClusterNode`; CSV gone): share refused correctly, but the local fallback was refused too: its
+      `support` folder carried an explicit `VDGL\oliver.dickins:(OI)(CI)(F)` entry (owner still Administrators), the
+      mark File Explorer's "Continue" leaves when an admin opens an Administrators-only folder unelevated (the 12-13
+      pack was fetched that way). Behaviour right (fail closed); the message now names that cause and gives the
+      `icacls … /remove:g "<account>"` fix. Still to do: repeat the cluster-service-stopped snapshot with a clean local
+      folder; the 14 × 50 MB log timing (not done: needs 700 MB of synthetic logs in the live log folder)
 - [x] Icon in Add/Remove Programs (rc.2)
 - [x] Icon on the agent exe in Explorer (rc.3, owner 2026-12-05)
 
