@@ -2,7 +2,7 @@
 
 # Command line
 
-The HyperVolume agent's command line (`HyperVolume.Agent.exe`) lets you see the state of HyperVolume and manage it from any Hyper-V host. Settings that every host shares (pools, keys, log levels) live on the storage, so you can change them from any host. Some commands only see the host they run on: `configure`, `logs` and `support snapshot`. The `volume` commands see every volume on the storage, but only this host's VMs.
+The HyperVolume agent's command line (`HyperVolume.Agent.exe`) lets you see the state of HyperVolume and manage it from any Hyper-V host. Settings that every host shares (pools, keys, log levels) live on the storage, so you can change them from any host. Some commands only see the host they run on: `configure`, `defender`, `logs` and `support snapshot`. The `volume` commands see every volume on the storage, but only this host's VMs.
 
 <br>
 
@@ -70,6 +70,7 @@ Ctrl+C at the prompt clears the line. While a command runs, Ctrl+C behaves as it
 | `config validate <path>` | Checks an `agent.json` or `cluster.json` file with the agent's own rules. No elevation needed. |
 | `storage show` | Shows the VHDX root's storage ID, when it was created and by which host. No elevation needed. |
 | `storage regenerate-id --confirm` | Gives a copied VHDX root a new storage ID. Audited. |
+| `defender [show]` / `add` / `remove` | Shows, adds or removes the Microsoft Defender Antivirus exclusion for the VHDX root. `add` and `remove` are audited. |
 
 ### configure
 
@@ -107,6 +108,24 @@ Prints every problem in the file at once. A file with `schemaVersion` is checked
 ```
 
 `regenerate-id` is only for an intentional copy of a VHDX root. Volumes created on the old ID won't schedule against the new one.
+
+### defender
+
+```powershell
+.\HyperVolume.Agent.exe defender [show]
+.\HyperVolume.Agent.exe defender add
+.\HyperVolume.Agent.exe defender remove
+```
+
+Hyper-V's own Defender exclusions only cover VHDX files during real-time scans, not scheduled scans, and none of HyperVolume's other files (leases, keys, settings). These commands manage one Microsoft Defender Antivirus exclusion for the VHDX root named in `agent.json`. The installer runs `add` (unless `DEFENDEREXCLUSION=0`) and `remove` at uninstall. Every verb needs elevation, even `show`, because only administrators can read Defender's exclusions.
+
+| Verb | What it does |
+|---|---|
+| `show` (or no verb) | Shows whether Defender is the active antivirus, real-time protection, automatic exclusions, and whether the VHDX root is excluded (exactly, or by a parent folder) and whether HyperVolume added it. |
+| `add` | Adds the exclusion, reads Defender's list back to check it took, and records it in `defender.json` beside `agent.json`. Does nothing if the root is already excluded, or a parent folder is. After changing the VHDX root, run it again for the new one. |
+| `remove` | Removes only the exclusions HyperVolume recorded, never one an administrator added (not even a parent folder's). Does nothing if HyperVolume added none. |
+
+If Defender isn't installed, or isn't the active antivirus (for example passive mode beside another product), the command changes nothing, tells you to exclude the VHDX root in your antivirus product instead, and exits `0`. If Defender won't take the change (its settings are managed by Group Policy, Intune, Configuration Manager or Defender for Endpoint, or tamper protection blocks it), `add` and `remove` say so and exit `1`: add or remove the exclusion wherever Defender is managed. Exit codes are `0` done or nothing to do, `1` failure (also not elevated, or no VHDX root configured for `show` and `add`), `2` usage.
 
 ## Managing pools
 

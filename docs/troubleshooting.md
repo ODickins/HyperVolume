@@ -198,6 +198,17 @@ If you still can't find the cause, run `support snapshot` on every host and `sup
 > [!NOTE]
 > A snapshot masks secrets and removes pool keys, but it still contains information about your hosts and VMs: names, settings, the storage layout and logs. Look through it first, and decide for yourself whether to share it. You can always report the problem without it.
 
+## Defender won't take the exclusion
+
+The installer adds a Microsoft Defender Antivirus exclusion for the VHDX folder, but never fails the installation if Defender refuses it. Check on each host, from an elevated prompt:
+
+```powershell
+cd "C:\Program Files\HyperVolume\Agent"
+.\HyperVolume.Agent.exe defender show
+```
+
+If `Excluded:` says `no`, run `.\HyperVolume.Agent.exe defender add`. If that fails, Defender's settings are probably managed centrally (Group Policy, Intune, Configuration Manager or Microsoft Defender for Endpoint, where local exclusions may be ignored), or tamper protection blocks the change. Add the exclusion for the VHDX folder there. If Defender isn't the active antivirus, `defender show` says so: exclude the folder in the antivirus product you use.
+
 ## A volume stays held after a host reboot or a saved VM
 
 If a node VM was **saved** (by `Save-VM`, or by a host shutdown with the VM's automatic stop action left at Hyper-V's default, Save), HyperVolume keeps its volumes for it with no time limit: the VM's memory still has them mounted, and it would write to them as soon as it's resumed. `volume list` shows them as `pinned (VM saved)` (or `pinned (host shutdown)`), and `volume show` says `held while <vm> is saved` (or `pinned for a host shutdown`). To free them, either resume the VM, or discard its saved state or turn it off (`Remove-VMSavedState -VMName <vm>`, or `Stop-VM -Name <vm> -TurnOff`), after which the agent detaches the volumes within a few seconds. If the VM or its host is gone for good, release the lease by hand with `volume release-lease` (see [Command line](command-line.md#releasing-a-lease-by-hand)).

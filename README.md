@@ -95,6 +95,7 @@ These are the expected requirements and may be refined as development progresses
 - Windows Server 2016 or later with the Hyper-V role
 - Either a standalone host (volumes stay on that host's VMs), or a failover cluster with Cluster Shared Volumes (volumes can move between hosts)
 - The same VHDX folder path on every host that shares the storage
+- Antivirus kept out of the VHDX folder: the installer adds a Microsoft Defender exclusion for it (pass `DEFENDEREXCLUSION=0` to opt out); with another antivirus product, exclude the folder there
 
 **Kubernetes**
 - Kubernetes 1.35 or later

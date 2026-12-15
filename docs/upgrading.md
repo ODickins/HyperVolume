@@ -30,6 +30,8 @@ Always upgrade the agents first, then the Helm chart.
    Get-Service HyperVolumeAgent
    ```
 
+   An upgrade (or a repair) adds the Microsoft Defender exclusion for the VHDX folder again, even if you opted out at install, unless you pass `DEFENDEREXCLUSION=0` again. Removing the old version during an upgrade never removes the exclusion.
+
 2. Once every host is on the new version, upgrade the chart to the same version:
 
    ```powershell
@@ -51,5 +53,7 @@ Always upgrade the agents first, then the Helm chart.
    ```
 
 2. On every Hyper-V host, uninstall **HyperVolume Agent** from Control Panel, under **Programs and Features**.
+
+Uninstalling a version that has the `defender` command also removes the Microsoft Defender exclusion HyperVolume added for the VHDX folder (never one you added yourself).
 
 Uninstalling never deletes your data. The VHDX folder, with its volumes, pool keys and shared configuration, stays on the storage, along with each host's `agent.json` and logs. The `hypervolume-system` namespace and its Secret stay in the cluster too. Delete them yourself if you no longer need them.
