@@ -3,6 +3,7 @@ using System.Security.Principal;
 using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Cli;
 using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Defender;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.HyperV;
 using HyperVolume.Agent.Logs;
@@ -106,6 +107,23 @@ static async Task<int> RunCommandAsync(AgentInvocation invocation, TextWriter st
             await using var log = LoggingSetup.CreateCommandLogger(logging);
             return StorageCommand.Run(rest, settingsPath, Environment.MachineName, TimeProvider.System, log, stdout, stderr,
                 () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator));
+        }
+
+        case RunCommand { Name: DefenderCommand.Name, Rest: var rest }:
+        {
+            // The only place HyperVolume changes antivirus settings (the MSI runs it); add/remove are audited.
+            var settingsPath = SettingsPaths.SettingsFile;
+            var logging = SettingsLoader.Load(settingsPath).Value is SettingsLoaded loaded ? loaded.Settings.Logging : new LoggingOptions();
+            await using var log = LoggingSetup.CreateCommandLogger(logging);
+            return await DefenderCommand.RunAsync(rest, new DefenderCommandContext(
+                settingsPath,
+                Environment.MachineName,
+                () => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
+                new WindowsDefenderClient(WindowsDefenderClient.DefaultTimeout),
+                log,
+                stdout,
+                stderr,
+                WindowsIdentity.GetCurrent().Name));
         }
 
         case RunCommand { Name: AuthCommand.Name, Rest: var rest }:

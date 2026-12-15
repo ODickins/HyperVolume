@@ -1,5 +1,6 @@
 using HyperVolume.Agent.Auth;
 using HyperVolume.Agent.Configuration;
+using HyperVolume.Agent.Defender;
 using HyperVolume.Agent.Hosting;
 using HyperVolume.Agent.Logs;
 using HyperVolume.Agent.Pools;
@@ -59,6 +60,7 @@ public static class AgentCommandLine
         ConfigureCommand.Name,
         ConfigValidateCommand.Name,
         StorageCommand.Name,
+        DefenderCommand.Name,
         AuthCommand.Name,
         PoolCommand.Name,
         VolumeCommand.Name,
@@ -134,6 +136,7 @@ public static class AgentCommandLine
         Entry(writer, $"{ConfigValidateCommand.Name} {ConfigValidateCommand.Validate}", $"Check an agent.json or cluster.json file with the agent's own rules.{NoElevation}");
         Entry(writer, $"{StorageCommand.Name} {StorageCommand.Show}", $"Show the VHDX root's storage ID.{NoElevation}");
         Entry(writer, $"{StorageCommand.Name} {StorageCommand.RegenerateId}", $"Give a copied VHDX root a new storage ID (needs {StorageCommand.ConfirmFlag}).");
+        Entry(writer, $"{DefenderCommand.Name} {string.Join(" | ", DefenderCommand.Show, DefenderCommand.Add, DefenderCommand.Remove)}", "Show, add or remove the Microsoft Defender Antivirus exclusion for the VHDX root.");
         writer.WriteLine();
 
         writer.WriteLine(CliStyle.Heading, "Pools");

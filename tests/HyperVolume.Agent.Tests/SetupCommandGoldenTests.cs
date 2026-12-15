@@ -281,6 +281,8 @@ public sealed class SetupCommandGoldenTests : IDisposable
               storage show       Show the VHDX root's storage ID. (no elevation needed)
               storage regenerate-id
                                  Give a copied VHDX root a new storage ID (needs --confirm).
+              defender show | add | remove
+                                 Show, add or remove the Microsoft Defender Antivirus exclusion for the VHDX root.
 
             Pools
               pool list          List pools with their limits, usage, VM patterns and key state.
