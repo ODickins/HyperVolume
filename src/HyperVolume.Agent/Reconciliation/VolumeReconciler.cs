@@ -1077,7 +1077,7 @@ public sealed class VolumeReconciler(
     {
         var parts = context.Attachments
             .Where(a => a.Chain is not null)
-            .Select(a => $"VM {a.Vm.Name} ({a.Vm.Id}) has {string.Join(" → ", a.Chain!)}")
+            .Select(a => $"VM {a.Vm.Name} ({a.Vm.Id}) has {string.Join(" -> ", a.Chain!)}")
             .ToList();
         if (context.Children.Count > 0)
         {
@@ -1195,7 +1195,7 @@ public sealed class VolumeReconciler(
                 {
                     logger.LogError(
                         "Volume {Volume} is attached to VM {VmName} ({VmId}), which is off, through a checkpoint chain ({Chain}). Not removing it: that would lose the data in the checkpoint. Manual intervention needed: delete or merge the VM's checkpoints (Remove-VMCheckpoint -VMName '{VmName}'), then the disk is freed as usual.",
-                        key, vm.Name, vm.Id, string.Join(" → ", chain), vm.Name);
+                        key, vm.Name, vm.Id, string.Join(" -> ", chain), vm.Name);
                 }
 
                 if (IsInPool(context, vm, out _))

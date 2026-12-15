@@ -706,14 +706,24 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       - failover: `[ERR] Could not remove volume … from VM k3s-w1 …, which is off: … RemoveResourceSettings returned
         32775` while the cluster was starting the VM: now Information when the VM is no longer Off
       To verify: repeat a checkpoint, a live migration and a host loss on the slow CSV → none of the above lines at
-      Warning or Error; `volume list` never "busy"
+      Warning or Error; `volume list` never "busy". **Checkpoint + live migration: PASS** on 7c295fc (2026-12-15
+      19:28–19:32): checkpoint on k3s-w1 (TEST-NODE1), merged, then live-migrated to TEST-NODE2: TEST-NODE1 logged only
+      the expected checkpoint-type and "is in a Hyper-V checkpoint chain" Warnings (a real chain on its own VM), no
+      "stale parent", contention or ConnectionSession Warning; TEST-NODE2 no Warning at all and 19:29:53 "VM k3s-w1 … is
+      now on this host: the lease … moved from host TEST-NODE1 (live migration or failover)"; `volume list` with HELD BY
+      / HOST / LEASE columns on both hosts. Host loss on the new build: not repeated. Cosmetic: the chain Warning's "→"
+      showed as "␦" in Windows PowerShell's console (code page), now " -> "
 
 ## 8f. Microsoft Defender exclusion (`defender` command + MSI, unit- and golden-tested)
-- [ ] **Defender active** (default Windows Server): a fresh MSI install adds the exclusion: `defender show` reports
-      `active (Normal)`, `Excluded: yes`, `Added by HyperVolume: yes`; `Get-MpPreference | Select -Expand ExclusionPath`
-      lists the VHDX root; `%ProgramData%\HyperVolume\defender.json` names it; the audit log has the `add` line (user
-      `NT AUTHORITY\SYSTEM`)
-- [ ] **Uninstall removes only ours**: an unrelated exclusion added by hand survives the uninstall; the root's is gone
+- [x] **Defender active** (default Windows Server) — PASS on 7c295fc, both hosts (2026-12-15 19:26–19:27): no
+      exclusions before, `AMRunningMode` Normal; the MSI's `DefenderExclusionAdd` ran (install log "Return value 1",
+      `DefenderExclusionRemove` skipped, condition false); `defender show` → "active (Normal)", real-time on, automatic
+      exclusions on, `Excluded: yes`, `Added by HyperVolume: yes`; `Get-MpPreference` lists
+      `C:\ClusterStorage\Volume1\HyperVolume`; `defender.json` names it; audit "Defender command 'add' for … on
+      TEST-NODE2 (user NT AUTHORITY\SYSTEM): added". So the MI names, the static `Add` and the SYSTEM-run elevation check
+      work on Windows Server 2025
+- [x] **Uninstall removes only ours** — PASS on 7c295fc (TEST-NODE2): `Add-MpPreference -ExclusionPath C:\hv-admin-test`,
+      uninstall → only `C:\hv-admin-test` left, `defender.json` gone (so `Remove` works); reinstall → root back
 - [ ] **Admin's exclusion first**: `Add-MpPreference -ExclusionPath <root>` (or a parent such as the CSV) before
       installing → `defender show` says excluded and `Added by HyperVolume: no`, no `defender.json`; uninstall leaves the
       exclusion in place
