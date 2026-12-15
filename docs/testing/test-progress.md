@@ -893,10 +893,13 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       ID 73dd6dbe-…; nodes labelled k3s-w1 69c7e232-… (CSV) and k3s-w2 73dd6dbe-…; the restarted node pod 4/4. Two new
       PVCs whose pods landed on k3s-w2 were created by TEST-NODE2's agent under the local root (its `volume list`:
       pvc-0ce198d6-… and pvc-76bef4b0-…, 1 GiB, held by k3s-w2), while TEST-NODE1's `volume list` showed only the
-      writer's CSV volume: provisioning stays in the node's segment. **Not captured** (not in the pasted
-      output): the PVs' handles and node affinity, and the cross-segment pod (`writer` PVC with a k3s-w2
-      nodeSelector) staying Pending with "volume node affinity conflict"; repeat with two hosts with separate roots.
-      Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
+      writer's CSV volume: provisioning stays in the node's segment. PV handles `73dd6dbe-…/pvc-0ce198d6-…` (seg-b)
+      and `73dd6dbe-…/pvc-76bef4b0-…` (seg-any, its unpinned pod scheduled to k3s-w2) with node affinity [73dd6dbe-…];
+      the writer's PV `69c7e232-…/pvc-92335d71-…` with [69c7e232-…]; seg-b-writer read back "segment-b". The
+      cross-segment pod (`writer` PVC, nodeSelector k3s-w2) stayed **Pending**: "0/3 nodes are available: 1 node(s)
+      didn't match PersistentVolume's node affinity, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had
+      untolerated taint(s)". **Multi-segment: PASS.** Still to do for Stage 13: capacity tracking (not implemented yet)
+      and the e2e suite on k3s. Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
       key) and got `InvalidKey`; copy cluster.json before starting the agent next time
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
