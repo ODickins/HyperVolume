@@ -228,6 +228,9 @@ public sealed class FakeHyperVHost : IHyperVHost
 
     public string? RemoveError { get; set; }
 
+    /// <summary>Runs when a removal fails with <see cref="RemoveError"/> (e.g. the VM starts meanwhile, as in a failover).</summary>
+    public Action<Guid>? OnRemoveError { get; set; }
+
     /// <summary>Paths whose next N size reads fail with a Hyper-V error, then succeed.</summary>
     public Dictionary<string, int> TransientSizeErrors { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -362,6 +365,7 @@ public sealed class FakeHyperVHost : IHyperVHost
     {
         if (RemoveError is { } error)
         {
+            OnRemoveError?.Invoke(vmId);
             return Task.FromResult<DiskRemovalResult>(new HyperVError(error));
         }
 

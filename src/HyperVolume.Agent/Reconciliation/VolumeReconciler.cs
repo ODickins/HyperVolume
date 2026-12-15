@@ -97,6 +97,36 @@ public sealed class VolumeReconciler(
     /// <summary>Errors about a chained volume that needs a human repeat at most this often.</summary>
     public static readonly TimeSpan ChainErrorInterval = TimeSpan.FromMinutes(10);
 
+    /// <summary>Volumes whose chain Warning was logged (a chain another host's VM holds the lease for is only Debug).</summary>
+    private readonly HashSet<VolumeKey> _chainWarned = [];
+
+    /// <summary>
+    /// A lease that stays contended (another host keeps the file open through every retry) in this many cycles in a row
+    /// gets the "Problem … the lease" Warning; before that, Debug. On a busy, slow CSV a contended cycle now and then is
+    /// normal (test cluster, 2026-12-15).
+    /// </summary>
+    public const int ContendedWarnAfterCycles = 3;
+
+    private readonly ConditionAge<VolumeKey> _contended = new(timeProvider);
+
+    /// <summary>
+    /// Checkpoint files that no VM on this host uses get their Error only after this long. While <c>Checkpoint-VM</c>
+    /// runs on slow storage, Hyper-V creates the <c>.avhdx</c> well before the VM's listing shows the chain (test cluster,
+    /// 2026-12-15: one cycle in that window logged the Error on the VM's own host).
+    /// </summary>
+    public static readonly TimeSpan OrphanCheckpointGrace = TimeSpan.FromMinutes(2);
+
+    private readonly ConditionAge<VolumeKey> _orphanChildren = new(timeProvider);
+
+    /// <summary>
+    /// Removing a disk from an off VM that keeps failing (the VM is still off) is a Warning first and an Error only after
+    /// this long: during a failover the cluster registers the VM as off for a moment before starting it, and Hyper-V
+    /// refuses the removal (test cluster, 2026-12-15: <c>RemoveResourceSettings returned 32775</c>, running 10 s later).
+    /// </summary>
+    public static readonly TimeSpan OffVmRemovalErrorGrace = TimeSpan.FromMinutes(2);
+
+    private readonly ConditionAge<(VolumeKey Key, Guid VmId)> _offRemovalFailing = new(timeProvider);
+
     /// <param name="Chain">Set when the VM has the volume through a checkpoint chain (attached file first, the volume's <c>.vhdx</c> last).</param>
     private sealed record Attachment(VirtualMachine Vm, AttachedVirtualDisk Disk, IReadOnlyList<string>? Chain = null);
 
@@ -188,6 +218,9 @@ public sealed class VolumeReconciler(
         finally
         {
             _repeats.EndCycle();
+            _contended.EndCycle();
+            _orphanChildren.EndCycle();
+            _offRemovalFailing.EndCycle();
             _cycleLock.Release();
         }
     }
@@ -327,7 +360,7 @@ public sealed class VolumeReconciler(
 
         // Item 3: a timeout reading checkpoint children or virtual sizes only makes that volume's chain (taken by name,
         // so refusing) or size unknown; it never freezes the cycle. Only timeouts after this point abort it.
-        var children = await FindCheckpointChildrenAsync(root, scan, cancellationToken).ConfigureAwait(false);
+        var (children, unconfirmedChildren) = await FindCheckpointChildrenAsync(root, scan, cancellationToken).ConfigureAwait(false);
         var virtualSizes = await ReadVirtualSizesAsync(scan, cancellationToken).ConfigureAwait(false);
         var timeoutsBeforeVolumes = health?.TimedOutCalls ?? 0;
         bool TimedOutThisCycle() => health is not null && health.TimedOutCalls != timeoutsBeforeVolumes;
@@ -362,11 +395,10 @@ public sealed class VolumeReconciler(
                 chainedNow.Add(key);
             }
 
-            ReportChainTransition(context);
+            VolumeSnapshot snapshot;
             try
             {
                 aborted = aborted || TimedOutThisCycle();
-                VolumeSnapshot snapshot;
                 if (aborted)
                 {
                     // After the first timeout in the per-volume step the rest of the cycle only holds (amendment S2).
@@ -399,8 +431,14 @@ public sealed class VolumeReconciler(
             {
                 logger.LogError(ex, "Reconciling volume {Volume} failed; continuing with the other volumes", key);
                 CarryHolds(key, previousHolds);
-                snapshots.Add(Snapshot(context, new LeaseContended(ex.Message)));
+                snapshot = Snapshot(context, new LeaseContended(ex.Message));
+                snapshots.Add(snapshot);
             }
+
+            // After the volume's step, so the lease as it now is decides how loud a chain is: one another host's VM
+            // holds the lease for is that host's to report.
+            ReportChainTransition(context, snapshot.Lease);
+            ReportUnconfirmedChildren(context, unconfirmedChildren.GetValueOrDefault(key), snapshot.Lease);
         }
 
         // An aborted cycle counts towards the alarm like a failed listing; a complete one clears it.
@@ -423,6 +461,7 @@ public sealed class VolumeReconciler(
 
         // Chains that cleared: their volumes are back to normal (the Information line was logged above).
         _chained = chainedNow;
+        _chainWarned.IntersectWith(chainedNow);
 
         // Pins whose host came back (or that went away) are forgotten, so a later loss is reported again.
         foreach (var gone in _pinHostGoneSince.Keys.Where(k => !_pinHostGoneSeen.Contains(k)).ToList())
@@ -923,10 +962,16 @@ public sealed class VolumeReconciler(
         }
     }
 
-    /// <summary>Checkpoint <c>.avhdx</c> files in each pool folder, grouped by the volume they descend from.</summary>
-    private async Task<Dictionary<VolumeKey, List<string>>> FindCheckpointChildrenAsync(string root, RootScan scan, CancellationToken cancellationToken)
+    /// <summary>
+    /// Checkpoint <c>.avhdx</c> files in each pool folder, grouped by the volume they descend from; and, separately, the
+    /// ones whose chain Hyper-V couldn't read (taken by name), reported once the volume's lease is known
+    /// (<see cref="ReportUnconfirmedChildren"/>).
+    /// </summary>
+    private async Task<(Dictionary<VolumeKey, List<string>> Children, Dictionary<VolumeKey, List<string>> Unconfirmed)> FindCheckpointChildrenAsync(
+        string root, RootScan scan, CancellationToken cancellationToken)
     {
         var byVolume = new Dictionary<VolumeKey, List<string>>();
+        var unconfirmed = new Dictionary<VolumeKey, List<string>>();
         foreach (var pool in scan.PoolFolders.Order(StringComparer.Ordinal))
         {
             foreach (var child in await _checkpoints.FindChildrenAsync(root, VolumeFiles.PoolPath(root, pool), cancellationToken).ConfigureAwait(false))
@@ -937,36 +982,96 @@ public sealed class VolumeReconciler(
                 }
 
                 list.Add(child.Path);
-                if (!child.Confirmed && _repeats.IsNew($"child-unconfirmed|{child.Path}"))
+                if (!child.Confirmed)
                 {
-                    logger.LogWarning(
-                        "Cannot read the checkpoint chain of {File}; going by its name, treating volume {Volume} as in a checkpoint chain",
-                        child.Path, child.Volume);
+                    if (!unconfirmed.TryGetValue(child.Volume, out var guessed))
+                    {
+                        unconfirmed[child.Volume] = guessed = [];
+                    }
+
+                    guessed.Add(child.Path);
                 }
             }
         }
 
-        return byVolume;
+        return (byVolume, unconfirmed);
     }
 
-    /// <summary>Warning when a volume first shows up in a checkpoint chain; Information when it's out again.</summary>
-    private void ReportChainTransition(VolumeContext context)
+    /// <summary>
+    /// Checkpoint files whose chain Hyper-V couldn't read, so they were taken by name (refusing is safe). Warning once
+    /// while it lasts, except when a live lease names a VM that isn't on this host: that VM's host has the file open
+    /// (which is why this host can't read it) and reports the chain itself, so Debug. Logging only: the volume is treated
+    /// as chained either way.
+    /// </summary>
+    private void ReportUnconfirmedChildren(VolumeContext context, IReadOnlyList<string>? files, LeaseSnapshot lease)
+    {
+        var elsewhere = IsLeasedElsewhere(context, lease);
+        foreach (var file in files ?? [])
+        {
+            if (!_repeats.IsNew($"child-unconfirmed|{file}|{(elsewhere ? "elsewhere" : "here")}"))
+            {
+                continue;
+            }
+
+            if (elsewhere)
+            {
+                logger.LogDebug(
+                    "Cannot read the checkpoint chain of {File}; going by its name, treating volume {Volume} as in a checkpoint chain (VM {OwnerVmName} on host {OwnerHost} holds its lease and has the file open; that host reports it)",
+                    file, context.Key, lease.OwnerVmName, lease.HostName);
+            }
+            else
+            {
+                logger.LogWarning(
+                    "Cannot read the checkpoint chain of {File}; going by its name, treating volume {Volume} as in a checkpoint chain",
+                    file, context.Key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Warning when a volume first shows up in a checkpoint chain (Debug when a live lease names a VM on another host:
+    /// that host reports it); Information when it's out again (Debug if it was never warned about).
+    /// </summary>
+    private void ReportChainTransition(VolumeContext context, LeaseSnapshot lease)
     {
         var key = context.Key;
         var was = _chained.Contains(key);
-        if (context.InCheckpointChain && !was)
+        if (context.InCheckpointChain)
         {
-            logger.LogWarning(
-                "Volume {Volume} is in a Hyper-V checkpoint chain ({Chain}). Attach, detach, resize and delete are refused until the checkpoint is merged; the agent never removes, merges or modifies checkpoint files.",
-                key, DescribeChain(context));
+            if (IsLeasedElsewhere(context, lease))
+            {
+                if (!was)
+                {
+                    logger.LogDebug(
+                        "Volume {Volume} is in a Hyper-V checkpoint chain ({Chain}); its lease is held by VM {OwnerVmName} on host {OwnerHost}, which reports it",
+                        key, DescribeChain(context), lease.OwnerVmName, lease.HostName);
+                }
+            }
+            else if (_chainWarned.Add(key))
+            {
+                logger.LogWarning(
+                    "Volume {Volume} is in a Hyper-V checkpoint chain ({Chain}). Attach, detach, resize and delete are refused until the checkpoint is merged; the agent never removes, merges or modifies checkpoint files.",
+                    key, DescribeChain(context));
+            }
         }
-        else if (!context.InCheckpointChain && was)
+        else if (was)
         {
             _chainErrors.Clear($"{key}|off-chained");
             _chainErrors.Clear($"{key}|orphan-children");
-            logger.LogInformation("Volume {Volume} is no longer in a checkpoint chain; normal handling resumes", key);
+            if (_chainWarned.Remove(key))
+            {
+                logger.LogInformation("Volume {Volume} is no longer in a checkpoint chain; normal handling resumes", key);
+            }
+            else
+            {
+                logger.LogDebug("Volume {Volume} is no longer in a checkpoint chain", key);
+            }
         }
     }
+
+    /// <summary>A live (or pinned) lease whose VM isn't on this host: that VM's host is the one to report on the volume.</summary>
+    private static bool IsLeasedElsewhere(VolumeContext context, LeaseSnapshot lease) =>
+        lease is { Status: LeaseStatus.Held, OwnerVmId: { } owner } && !context.LocalVms.ContainsKey(owner);
 
     private static string DescribeChain(VolumeContext context)
     {
@@ -1200,19 +1305,46 @@ public sealed class VolumeReconciler(
 
     /// <summary>
     /// Checkpoint files descend from the volume but no VM on this host has it through a chain. If another host's VM holds
-    /// a live lease, that host reports it; otherwise someone needs to look. Never touched.
+    /// a live lease, that host reports it; if the lease can't be read this cycle, nobody can tell (Debug); otherwise,
+    /// once that has lasted <see cref="OrphanCheckpointGrace"/> (a checkpoint being taken looks the same at first),
+    /// someone needs to look (Error). Never touched.
     /// </summary>
     private void ReportOrphanCheckpointChildren(VolumeContext context, LeaseReadResult lease)
     {
+        var key = context.Key;
         if (context.Children.Count == 0 || context.Attachments.Any(a => a.Chain is not null))
         {
+            _orphanChildren.Clear(key);
             return;
         }
 
         var now = timeProvider.GetUtcNow();
+        if (lease.Value is LeaseContended or LeaseRootUnavailable || lease.Value is LeaseCorrupt corrupt && !corrupt.IsExpired(now))
+        {
+            // Can't tell who holds the volume this cycle: never an alarm on a guess.
+            _orphanChildren.Keep(key);
+            logger.LogDebug("Volume {Volume} has checkpoint files that no VM on this host is using, but its lease can't be read this cycle ({Lease}); checking again next cycle",
+                key, Describe(lease));
+            return;
+        }
+
         if (lease.Value is LeaseFound { Lease: var held } && !held.IsExpired(now) && !context.LocalVms.ContainsKey(held.OwnerVmId))
         {
-            logger.LogDebug("Volume {Volume} has checkpoint files and is leased to VM {OwnerVmName} on host {OwnerHost}; that host reports it", context.Key, held.OwnerVmName, held.HostName);
+            _orphanChildren.Clear(key);
+            logger.LogDebug("Volume {Volume} has checkpoint files and is leased to VM {OwnerVmName} on host {OwnerHost}; that host reports it", key, held.OwnerVmName, held.HostName);
+            return;
+        }
+
+        var (age, cycles) = _orphanChildren.Observe(key);
+        if (age < OrphanCheckpointGrace)
+        {
+            if (cycles == 1)
+            {
+                logger.LogDebug(
+                    "Volume {Volume} has checkpoint files that no VM on this host is using yet ({Files}); a checkpoint may still be being taken (Hyper-V lists the new chain on the VM only later). Reporting it if it lasts {GraceSeconds:0} s",
+                    key, string.Join(", ", context.Children), OrphanCheckpointGrace.TotalSeconds);
+            }
+
             return;
         }
 
@@ -1271,6 +1403,13 @@ public sealed class VolumeReconciler(
                         logger.LogInformation(
                             "Renewed the lease on volume {Volume} for VM {VmName} ({VmId}), which had lapsed for {LapsedSeconds:0} s (expired at {ExpiredUtc:o}, last renewed at {LastRenewedUtc:o} by host {LastHost}): no agent renewed it in time (stopped, or Hyper-V or the VHDX root not answering)",
                             key, vm.Name, vm.Id, (now - owned.ExpiresUtc).TotalSeconds, owned.ExpiresUtc, owned.RenewedUtc, owned.HostName);
+                    }
+                    else if (!IsThisHost(owned))
+                    {
+                        // The VM was live-migrated (or failed over) here: the renewal put this host's name on the lease.
+                        logger.LogInformation(
+                            "VM {VmName} ({VmId}) is now on this host: the lease on volume {Volume} moved from host {PreviousHost} (live migration or failover)",
+                            vm.Name, vm.Id, key, owned.HostName);
                     }
                     else
                     {
@@ -1561,11 +1700,11 @@ public sealed class VolumeReconciler(
         var removal = await hyperV.RemoveDiskAsync(vm.Id, disk, cancellationToken).ConfigureAwait(false);
         if (removal.Value is HyperVError error)
         {
-            logger.LogError(
-                "Could not remove volume {Volume} ({Path}) from VM {VmName} ({VmId}), which is off: {Error}. The lease is left as it is.",
-                key, disk.Path, vm.Name, vm.Id, error.Message);
+            await ReportOffRemovalFailureAsync(key, vm, disk, error, cancellationToken).ConfigureAwait(false);
             return lease;
         }
+
+        _offRemovalFailing.Clear((key, vm.Id));
 
         logger.LogInformation(
             "Removed volume {Volume} ({Path}, SCSI {Controller}:{Location}) from VM {VmName} ({VmId}) because the VM is off",
@@ -1587,6 +1726,62 @@ public sealed class VolumeReconciler(
                 return lease;
             default:
                 return lease;
+        }
+    }
+
+    /// <summary>
+    /// Removing the disk from an off VM failed. The listing may be stale: during a failover the cluster registers the VM
+    /// as off for a moment before starting it (test cluster, 2026-12-15). So the VM's state is checked again with a fresh
+    /// listing: no longer off (or no longer on this host) → Information, the disk stays; still off (or the listing
+    /// fails) → Warning, and an Error once the failure has lasted <see cref="OffVmRemovalErrorGrace"/>. The lease is
+    /// left as it is either way; the next cycle decides again from its own listing.
+    /// </summary>
+    private async Task ReportOffRemovalFailureAsync(VolumeKey key, VirtualMachine vm, AttachedVirtualDisk disk, HyperVError error, CancellationToken cancellationToken)
+    {
+        var recheck = await hyperV.GetVirtualMachinesAsync(cancellationToken).ConfigureAwait(false);
+        if (recheck.Value is VirtualMachineList list)
+        {
+            var current = list.Machines.FirstOrDefault(m => m.Id == vm.Id);
+            if (current is null)
+            {
+                _offRemovalFailing.Clear((key, vm.Id));
+                logger.LogInformation(
+                    "VM {VmName} ({VmId}) was off but is no longer on this host (moved, e.g. by the failover cluster); volume {Volume} wasn't removed from it here ({Error}). The lease is left as it is.",
+                    vm.Name, vm.Id, key, error.Message);
+                return;
+            }
+
+            if (!current.IsOff)
+            {
+                _offRemovalFailing.Clear((key, vm.Id));
+                logger.LogInformation(
+                    "VM {VmName} ({VmId}) was off but is now {State} (started again, e.g. by the failover cluster); left volume {Volume} attached (removing it had failed: {Error}). The lease is left as it is.",
+                    vm.Name, vm.Id, current.State, key, error.Message);
+                return;
+            }
+        }
+
+        var (age, cycles) = _offRemovalFailing.Observe((key, vm.Id));
+        if (age >= OffVmRemovalErrorGrace)
+        {
+            if (_repeats.IsNew($"{key}|off-remove-error|{vm.Id}"))
+            {
+                logger.LogError(
+                    "Could not remove volume {Volume} ({Path}) from VM {VmName} ({VmId}), which is off: {Error}. Failing for {Minutes:0} min. The lease is left as it is.",
+                    key, disk.Path, vm.Name, vm.Id, error.Message, age.TotalMinutes);
+            }
+        }
+        else if (cycles == 1)
+        {
+            logger.LogWarning(
+                "Could not remove volume {Volume} ({Path}) from VM {VmName} ({VmId}), which is off: {Error}. The lease is left as it is; retrying next cycle.",
+                key, disk.Path, vm.Name, vm.Id, error.Message);
+        }
+        else
+        {
+            logger.LogDebug(
+                "Could not remove volume {Volume} ({Path}) from VM {VmName} ({VmId}), which is off: {Error} ({Cycles} cycles in a row); retrying next cycle",
+                key, disk.Path, vm.Name, vm.Id, error.Message, cycles);
         }
     }
 
@@ -1679,6 +1874,14 @@ public sealed class VolumeReconciler(
                     activity, key, vm.Name, vm.Id, other.OwnerVmName, other.OwnerVmId, other.HostName, Until(other));
                 break;
             default:
+                if (result.Value is LeaseContended && _contended.Observe(key).Cycles is var cycles && cycles < ContendedWarnAfterCycles)
+                {
+                    // Another host had the file open through every retry: normal now and then on a busy CSV.
+                    logger.LogDebug("Problem {Activity} the lease on volume {Volume} for VM {VmName} ({VmId}): {Result}; {Cycles} cycle(s) in a row, retrying next cycle",
+                        activity, key, vm.Name, vm.Id, Describe(result), cycles);
+                    break;
+                }
+
                 if (_repeats.IsNew($"{key}|unexpected|{activity}"))
                 {
                     logger.LogWarning("Problem {Activity} the lease on volume {Volume} for VM {VmName} ({VmId}): {Result}; retrying next cycle",

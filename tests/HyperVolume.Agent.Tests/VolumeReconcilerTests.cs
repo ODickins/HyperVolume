@@ -28,6 +28,7 @@ public sealed class VolumeReconcilerTests : IDisposable
     private readonly PlainPoolFolderCreator _folderCreator = new();
     private readonly FakeRootState _rootState;
     private readonly LeaseStore _leases;
+    private readonly FaultyLeaseStore _faulty;
     private readonly PoolFolders _poolFolders;
     private VolumeReconciler? _reconciler;
 
@@ -36,6 +37,7 @@ public sealed class VolumeReconcilerTests : IDisposable
         File.WriteAllText(VhdRootMarker.PathFor(_root.Path), "");
         _rootState = new FakeRootState(_root.Path);
         _leases = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity(), _time, new ListLogger<LeaseStore>());
+        _faulty = new FaultyLeaseStore(_leases);
         _poolFolders = new PoolFolders(_rootState, _folderCreator, TestKeys.Store(), new ListLogger<PoolFolders>());
     }
 
@@ -46,7 +48,7 @@ public sealed class VolumeReconcilerTests : IDisposable
     }
 
     private VolumeReconciler Reconciler => _reconciler ??= new VolumeReconciler(
-        Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _leases, new VolumeLocks(), _inventory,
+        Opt.Of(_options), Opt.Of(_leaseOptions), _rootState, _hyperV, _faulty, new VolumeLocks(), _inventory,
         TestPools.Catalog(_pools, _options), _poolFolders, TestCluster.Configured, _time, _log);
 
     private HandshakeHandler Handshake => new(_rootState, _inventory, _poolFolders, new HostIdentity(), TestCluster.Configured, new FakeHostSync());
@@ -180,17 +182,164 @@ public sealed class VolumeReconcilerTests : IDisposable
     }
 
     [Fact]
-    public async Task OffVm_WhenRemovalFails_KeepsLease()
+    public async Task OffVm_WhenRemovalFails_KeepsLease_WarnsFirst_AndErrorsOnceItHasFailedForTwoMinutes()
     {
         var volume = NewVolume();
         var vm = _hyperV.AddVm("node-1", VmState.Off, DiskFor(volume));
         await GiveLease(volume, vm.Id, "node-1");
         _hyperV.RemoveError = "WMI said no";
+        bool CouldNotRemove(LogEntry e) => e.Message.Contains("Could not remove volume", StringComparison.Ordinal) && e.Message.Contains("WMI said no", StringComparison.Ordinal);
 
         await Cycle();
 
         Assert.Equal(vm.Id, (await LeaseOf(volume)).OwnerVmId);
-        Assert.Contains(Logged(LogLevel.Error), e => e.Message.Contains("WMI said no", StringComparison.Ordinal));
+        Assert.Single(Logged(LogLevel.Warning), CouldNotRemove);
+        Assert.DoesNotContain(Logged(LogLevel.Error), CouldNotRemove);
+
+        _time.Advance(TimeSpan.FromSeconds(60));
+        await Cycle();
+        Assert.Single(Logged(LogLevel.Warning), CouldNotRemove);
+        Assert.DoesNotContain(Logged(LogLevel.Error), CouldNotRemove);
+
+        _time.Advance(VolumeReconciler.OffVmRemovalErrorGrace - TimeSpan.FromSeconds(60));
+        await Cycle();
+        await Cycle();
+        var error = Assert.Single(Logged(LogLevel.Error), CouldNotRemove);
+        Assert.Contains("Failing for 2 min. The lease is left as it is.", error.Message, StringComparison.Ordinal);
+        Assert.Equal(vm.Id, (await LeaseOf(volume)).OwnerVmId);
+    }
+
+    [Fact]
+    public async Task OffVm_WhenRemovalFails_ButTheVmHasStartedMeanwhile_LogsInformation_AndLeavesTheDisk()
+    {
+        // Test cluster, 2026-12-15: during a failover the cluster registered the VM here as off for a moment before
+        // starting it; the removal failed (RemoveResourceSettings returned 32775) and was logged as an Error.
+        var volume = NewVolume();
+        var vm = _hyperV.AddVm("k3s-w1", VmState.Off, DiskFor(volume));
+        var lease = await GiveLease(volume, vm.Id, "k3s-w1");
+        _hyperV.RemoveError = "Removing disk: RemoveResourceSettings returned 32775";
+        _hyperV.OnRemoveError = id => _hyperV.SetState(id, VmState.Running);
+
+        await Cycle();
+
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        var info = Assert.Single(Logged(LogLevel.Information), e => e.Message.Contains("was off but is now", StringComparison.Ordinal));
+        Assert.Contains($"VM k3s-w1 ({vm.Id}) was off but is now Running (started again, e.g. by the failover cluster); left volume {volume} attached", info.Message, StringComparison.Ordinal);
+        Assert.Equal(lease.Generation, (await LeaseOf(volume)).Generation);
+        Assert.Single(_hyperV.Get(vm.Id).Disks);
+
+        // The next cycle sees it running and holds the lease as usual.
+        _hyperV.RemoveError = null;
+        _time.Advance(TimeSpan.FromSeconds(_leaseOptions.RenewIntervalSeconds));
+        await Cycle();
+        Assert.Equal(_time.GetUtcNow(), (await LeaseOf(volume)).RenewedUtc);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task OffVm_WhenRemovalFails_AndTheVmHasLeftThisHost_LogsInformation()
+    {
+        var volume = NewVolume();
+        var vm = _hyperV.AddVm("k3s-w1", VmState.Off, DiskFor(volume));
+        await GiveLease(volume, vm.Id, "k3s-w1");
+        _hyperV.RemoveError = "Removing disk: RemoveResourceSettings returned 32775";
+        _hyperV.OnRemoveError = _hyperV.RemoveVm;
+
+        await Cycle();
+
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        Assert.Single(Logged(LogLevel.Information), e => e.Message.Contains("was off but is no longer on this host", StringComparison.Ordinal));
+        Assert.Equal(vm.Id, (await LeaseOf(volume)).OwnerVmId);
+    }
+
+    // ---- Contended leases (test cluster, 2026-12-15: a busy, slow CSV) ----
+
+    private static bool ProblemReading(LogEntry e, VolumeKey volume) =>
+        e.Message.Contains("Problem reading the lease on volume", StringComparison.Ordinal) && e.Message.Contains(volume.ToString(), StringComparison.Ordinal);
+
+    [Fact]
+    public async Task ContendedLease_IsDebug_UntilItIsContendedThreeCyclesInARow()
+    {
+        var volume = NewVolume();
+        _hyperV.AddVm("node-1", VmState.Running, DiskFor(volume));
+        await Cycle();
+        _faulty.ContendedReads.Add(volume);
+
+        for (var cycle = 1; cycle < VolumeReconciler.ContendedWarnAfterCycles; cycle++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(10));
+            await Cycle();
+        }
+
+        Assert.DoesNotContain(Logged(LogLevel.Warning), e => ProblemReading(e, volume));
+        Assert.Equal(2, Logged(LogLevel.Debug).Count(e => ProblemReading(e, volume)));
+
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await Cycle();
+        var warning = Assert.Single(Logged(LogLevel.Warning), e => ProblemReading(e, volume));
+        Assert.Contains("contended (lease file stayed locked after 10 attempts", warning.Message, StringComparison.Ordinal);
+
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await Cycle();
+        Assert.Single(Logged(LogLevel.Warning), e => ProblemReading(e, volume)); // once while it lasts
+    }
+
+    [Fact]
+    public async Task ContendedLease_CountStartsAgainAfterACycleThatReadIt()
+    {
+        var volume = NewVolume();
+        _hyperV.AddVm("node-1", VmState.Running, DiskFor(volume));
+        await Cycle();
+
+        for (var round = 0; round < 3; round++)
+        {
+            _faulty.ContendedReads.Add(volume);
+            await Cycle();
+            await Cycle();
+            _faulty.ContendedReads.Remove(volume);
+            await Cycle();
+        }
+
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        Assert.Equal(6, Logged(LogLevel.Debug).Count(e => ProblemReading(e, volume)));
+    }
+
+    // ---- Live migration / failover: the lease moves to this host ----
+
+    [Fact]
+    public async Task RunningVm_WhoseLeaseNamesAnotherHost_TakesItOver_WithAnInformationLine()
+    {
+        var volume = NewVolume();
+        var vm = _hyperV.AddVm("k3s-w1", VmState.Running, DiskFor(volume));
+        var otherHost = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity("hv02", "hv02.example.test"), _time, new ListLogger<LeaseStore>());
+        Assert.IsType<LeaseAcquired>((await otherHost.TryAcquireAsync(volume, vm.Id, "k3s-w1", CancellationToken.None)).Value);
+        _time.Advance(TimeSpan.FromSeconds(5));
+
+        await Cycle();
+
+        var lease = await LeaseOf(volume);
+        Assert.Equal(new HostIdentity().HostName, lease.HostName);
+        var info = Assert.Single(Logged(LogLevel.Information), e => e.Message.Contains("is now on this host", StringComparison.Ordinal));
+        Assert.Equal($"VM k3s-w1 ({vm.Id}) is now on this host: the lease on volume {volume} moved from host hv02 (live migration or failover)", info.Message);
+
+        _time.Advance(TimeSpan.FromSeconds(_leaseOptions.RenewIntervalSeconds));
+        await Cycle();
+        Assert.Single(Logged(LogLevel.Information), e => e.Message.Contains("is now on this host", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunningVm_WhoseLapsedLeaseNamesAnotherHost_LogsOnlyTheLapsedLine()
+    {
+        var volume = NewVolume();
+        var vm = _hyperV.AddVm("k3s-w1", VmState.Running, DiskFor(volume));
+        var otherHost = new LeaseStore(_rootState, Opt.Of(_leaseOptions), new HostIdentity("hv02", "hv02.example.test"), _time, new ListLogger<LeaseStore>());
+        Assert.IsType<LeaseAcquired>((await otherHost.TryAcquireAsync(volume, vm.Id, "k3s-w1", CancellationToken.None)).Value);
+        _time.Advance(_leaseOptions.Ttl + TimeSpan.FromSeconds(30));
+
+        await Cycle();
+
+        Assert.Contains(Logged(LogLevel.Information), e => e.Message.Contains("which had lapsed for", StringComparison.Ordinal) && e.Message.Contains("by host hv02", StringComparison.Ordinal));
+        Assert.DoesNotContain(Logged(LogLevel.Information), e => e.Message.Contains("is now on this host", StringComparison.Ordinal));
     }
 
     [Fact]
