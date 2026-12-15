@@ -207,7 +207,8 @@ public static partial class VolumeCommand
                 IReadOnlyList<CliSpan> onHost = listingProblem is not null ? [CliSpan.WarningText("?")]
                     : here.TryGetValue(key, out var attached) ? DescribeHere(attached)
                     : [CliSpan.Dim("-")];
-                rows.Add([[CliSpan.Untrusted(name, CliStyle.Value)], size, file, ShortLease(lease, now), onHost]);
+                var (heldBy, leaseHost, leaseState) = LeaseColumns(lease, now);
+                rows.Add([[CliSpan.Untrusted(name, CliStyle.Value)], size, file, heldBy, leaseHost, leaseState, onHost]);
             }
 
             var volumes = disks.Count;
@@ -218,7 +219,7 @@ public static partial class VolumeCommand
                 unknownSizes > 0 ? CliSpan.WarningText($" ({unknownSizes} size(s) unknown)") : CliSpan.Plain(""));
             if (rows.Count > 0)
             {
-                WriteTable(output, ["NAME", "SIZE", "FILE", "LEASE", OnHostHeader(context.HostName)], rows);
+                WriteTable(output, ["NAME", "SIZE", "FILE", "HELD BY", "HOST", "LEASE", OnHostHeader(context.HostName)], rows);
             }
         }
 
@@ -231,22 +232,28 @@ public static partial class VolumeCommand
 
     private static string OnHostHeader(string hostName) => $"ON {hostName.ToUpperInvariant()}";
 
-    /// <summary>The lease in a few words: who holds it, and whether it's live, pinned, expired or unreadable.</summary>
-    private static IReadOnlyList<CliSpan> ShortLease(LeaseReadResult lease, DateTimeOffset now) => lease.Value switch
+    /// <summary>
+    /// The lease in three columns: HELD BY (the lease's VM), HOST (the host that wrote it) and LEASE (its state: live,
+    /// pinned (VM saved), pinned (host shutdown), expired, unreadable, busy (try again) or none). VM and host are "-"
+    /// when there is no readable lease.
+    /// </summary>
+    private static (IReadOnlyList<CliSpan> HeldBy, IReadOnlyList<CliSpan> Host, IReadOnlyList<CliSpan> State) LeaseColumns(LeaseReadResult lease, DateTimeOffset now)
     {
-        LeaseFound { Lease: { IsPinned: true } l } =>
-        [
-            CliSpan.Untrusted(l.OwnerVmName, CliStyle.Value), CliSpan.Plain(" on "), CliSpan.Untrusted(l.HostName, CliStyle.Value),
-            CliSpan.WarningText(l.PinnedReason == PinReasons.HostShutdownSave ? ", pinned (host shutdown)" : ", pinned (VM saved)"),
-        ],
-        LeaseFound { Lease: var l } when l.IsExpired(now) =>
-            [CliSpan.Dim("expired ("), CliSpan.Untrusted(l.OwnerVmName, CliStyle.Dim), CliSpan.Dim(" on "), CliSpan.Untrusted(l.HostName, CliStyle.Dim), CliSpan.Dim(")")],
-        LeaseFound { Lease: var l } =>
-            [CliSpan.Untrusted(l.OwnerVmName, CliStyle.Value), CliSpan.Plain(" on "), CliSpan.Untrusted(l.HostName, CliStyle.Value)],
-        LeaseCorrupt => [CliSpan.WarningText("unreadable")],
-        LeaseContended => [CliSpan.WarningText("busy (try again)")],
-        _ => [CliSpan.Setting("none")],
-    };
+        IReadOnlyList<CliSpan> none = [CliSpan.Dim("-")];
+        return lease.Value switch
+        {
+            LeaseFound { Lease: { IsPinned: true } l } =>
+                ([CliSpan.Untrusted(l.OwnerVmName, CliStyle.Value)], [CliSpan.Untrusted(l.HostName, CliStyle.Value)],
+                    [CliSpan.WarningText(l.PinnedReason == PinReasons.HostShutdownSave ? "pinned (host shutdown)" : "pinned (VM saved)")]),
+            LeaseFound { Lease: var l } when l.IsExpired(now) =>
+                ([CliSpan.Untrusted(l.OwnerVmName, CliStyle.Dim)], [CliSpan.Untrusted(l.HostName, CliStyle.Dim)], [CliSpan.Dim("expired")]),
+            LeaseFound { Lease: var l } =>
+                ([CliSpan.Untrusted(l.OwnerVmName, CliStyle.Value)], [CliSpan.Untrusted(l.HostName, CliStyle.Value)], [CliSpan.Plain("live")]),
+            LeaseCorrupt => (none, none, [CliSpan.WarningText("unreadable")]),
+            LeaseContended => (none, none, [CliSpan.WarningText("busy (try again)")]),
+            _ => (none, none, [CliSpan.Setting("none")]),
+        };
+    }
 
     private static IReadOnlyList<CliSpan> DescribeHere(IReadOnlyList<LocalAttachment> attachments)
     {

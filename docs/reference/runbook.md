@@ -184,7 +184,8 @@ kubectl get pv "$(kubectl get pvc hypervolume-test -o jsonpath='{.spec.volumeNam
 
 On the host: `& $agent volume show --name <pv name>` shows the VHDX, its lease (the pod's node VM) and the attachment.
 `& $agent volume list` lists every volume in every pool (`--pool <name>` for one), one line each: virtual size, file
-size, lease holder (pinned or expired leases say so) and the VM on this host that has it.
+size, the lease's VM (HELD BY) and host (HOST), its state (LEASE: live, pinned, expired, unreadable, busy, none) and
+the VM on this host that has it.
 
 Clean up: `kubectl delete -f deploy/kubernetes/examples/pod.yaml -f deploy/kubernetes/examples/pvc.yaml`; the VHDX
 is deleted (reclaim policy `Delete`).

@@ -106,14 +106,14 @@ public sealed class VolumeCommandGoldenTests : IDisposable
 
         Golden.Equal(await Volume(colour, "list"), VolumeCommand.ExitSuccess, """
             _default (default pool)  2 volume(s), 2.00 GiB of virtual size
-              NAME   SIZE      FILE      LEASE           ON HV01
-              pvc-a  1.00 GiB  0.00 GiB  node-1 on hv01  node-1 (Running)
-              pvc-b  1.00 GiB  0.00 GiB  none            -
+              NAME   SIZE      FILE      HELD BY  HOST  LEASE  ON HV01
+              pvc-a  1.00 GiB  0.00 GiB  node-1   hv01  live   node-1 (Running)
+              pvc-b  1.00 GiB  0.00 GiB  -        -     none   -
 
             k3s  1 volume(s), 5.00 GiB of virtual size
-              NAME    SIZE      FILE      LEASE                     ON HV01
-              data-0  5.00 GiB  0.00 GiB  expired (k3s-w2 on hv02)  -
-              data-1  no .vhdx  -         k3s-w1 on hv02            -
+              NAME    SIZE      FILE      HELD BY  HOST  LEASE    ON HV01
+              data-0  5.00 GiB  0.00 GiB  k3s-w2   hv02  expired  -
+              data-1  no .vhdx  -         k3s-w1   hv02  live     -
 
             SIZE is the virtual (maximum) size, FILE what the .vhdx takes on disk. One volume's details: HyperVolume.Agent.exe volume show [--pool <pool>] --name <volume>
             """, "");

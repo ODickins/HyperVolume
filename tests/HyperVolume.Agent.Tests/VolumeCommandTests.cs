@@ -110,7 +110,20 @@ public sealed class VolumeCommandTests : IDisposable
 
         Assert.Equal(VolumeCommand.ExitSuccess, run.ExitCode);
         Assert.DoesNotContain("pvc-a", run.Output, StringComparison.Ordinal);
-        Assert.Contains("k3s-w2 on hv02, pinned (VM saved)", run.Output, StringComparison.Ordinal);
+        Assert.Matches(@"data-0 .* k3s-w2\s+hv02\s+pinned \(VM saved\)\s+-", run.Output);
+    }
+
+    [Fact]
+    public async Task List_AnUnreadableLease_HasNoHolderOrHost()
+    {
+        NewVolume("pvc-a");
+        File.WriteAllText(VolumeFiles.LeasePath(Root, new VolumeKey("_default", "pvc-a")), "not json");
+
+        var run = await Volume("list");
+
+        Assert.Equal(VolumeCommand.ExitSuccess, run.ExitCode);
+        Assert.Matches(@"HELD BY\s+HOST\s+LEASE\s+ON ", run.Output);
+        Assert.Matches(@"pvc-a .* -\s+-\s+unreadable\s+-", run.Output);
     }
 
     [Fact]
