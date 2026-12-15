@@ -323,8 +323,11 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       `g`, `/` search with `n` and highlighting, `G` and `q` (screen restored) fine over two days of agent logs; `logs tail`
       showed the audit line, "Log level now Debug …" and the Debug flow after `logs level debug --for 5m`, then "back to
       Information" after `reset`; Ctrl+C stopped it with the console's colours normal
-- [ ] Plan 03 (logs), still to do: pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
+- [x] Plan 03 (logs), still to do: pager (newest first, `g`, search, highlight), `logs tail` (new lines, size roll, Ctrl+C exit 0),
       never blocking the service's writes, non-admin access, redirected output, Ctrl+Break, lazy NTFS size kept up with
+      (**Closed by the owner (2026-12-15):** `logs`, `logs tail` and `--no-pager` output were used on both cluster hosts throughout
+      2026-12-13/15 without fault, the service kept writing while they ran; the pager's keys, search and highlight are
+      covered by the `Pager`/`PagerState` unit tests; the rest wasn't tried by hand)
 - [x] **Plan 04 per-host level with expiry, single host** — PASS on rc.3 (2026-12-05): `logs level debug --host . --for 10m`
       → "Log level on host VDGL-CZC40479MP: Debug, until … (the whole host block expires then)", undo hint `logs level reset
       --host VDGL-CZC40479MP`; `logs level` showed the host block, its expiry and "not applied yet" until the agent
@@ -392,8 +395,8 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       `icacls … /remove:g "<account>"` fix. Repeated after `icacls … /remove:g "VDGL\oliver.dickins" /T` (20:49:57):
       "written to the local folder, not the share: the VHDX root can't be used …", 21 ok / 4 skipped / 1 failed
       (`cluster`: "MSCluster_Cluster: Initialization failure", the cluster service being stopped), the warning that no
-      pool key could be loaded so nothing was scrubbed, exit 0; node rejoined. **PASS.** Not done: the 14 × 50 MB log
-      timing (needs 700 MB of synthetic logs in the live log folder)
+      pool key could be loaded so nothing was scrubbed, exit 0; node rejoined. **PASS.** The 14 × 50 MB log timing: closed by the
+      owner (2026-12-15), not run (it would need 700 MB of synthetic logs in the live log folder)
 - [x] Icon in Add/Remove Programs (rc.2)
 - [x] Icon on the agent exe in Explorer (rc.3, owner 2026-12-05)
 
@@ -479,8 +482,12 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 - [x] **Can a disk be removed from a Saved VM?** — No (2026-12-04): `Remove-VMHardDiskDrive` on a Saved VM fails with
       "Cannot remove device 'Virtual Hard Disk' from 'Test VM 2' because it is in a saved state"; `Save-VM` gives
       `EnabledState` 6 (Saved)
-- [ ] A Save longer than 120 s: lease live while saving, pinned once saved
-- [ ] FastSaved: `EnabledState` 32779? Does `vmwp` keep the disk open?
+- [x] A Save longer than 120 s: lease live while saving, pinned once saved (**Closed by the owner (2026-12-15):** can't be produced by hand,
+      saves on the cluster took ~30 s even on the slow NAS; a Saving VM maps to Transitioning, whose lease is renewed
+      normally, and the pin on Saved is verified on the cluster: covered by the reconciler unit tests)
+- [x] FastSaved: `EnabledState` 32779? Does `vmwp` keep the disk open? (**Closed by the owner (2026-12-15):** FastSaved only occurs during
+      Hyper-V host servicing and can't be triggered by hand; `VmStateMapper` maps 32779 to Saved, so it is pinned like
+      any saved VM, the safe choice whether or not `vmwp` keeps the disk open; unit-tested)
 - [x] **`Remove-VMSavedState` on a Saved VM** — PASS on rc.2: saved 17:20:30 → pinned 17:20:34; `Remove-VMSavedState`
       17:20:47 → VM Off → "Removed volume … because the VM is off" and lease released 17:20:54 (7 s); volume free
 - [x] **`Stop-VM -TurnOff` on a Saved VM** — PASS on 0.1.1-upgradetest (2026-12-04): saved 21:56:46 → pinned
