@@ -118,6 +118,38 @@ public sealed class ConnectionSessionTests : IDisposable
         public override void SetLength(long value) => throw new NotSupportedException();
     }
 
+    /// <summary>Delivers scripted input, then throws <c>readFailure</c>; with <c>writeFailure</c>, every reply throws it.</summary>
+    private sealed class FailingStream(byte[] input, Exception readFailure, Exception? writeFailure = null) : Stream
+    {
+        private readonly MemoryStream _input = new(input);
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await _input.ReadAsync(buffer, cancellationToken);
+            return read > 0 ? read : throw readFailure;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            writeFailure is null ? ValueTask.CompletedTask : throw writeFailure;
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    /// <summary>What NetworkStream throws when a VM's save, migration or checkpoint cuts its vsock connection.</summary>
+    private static IOException Aborted() => new(
+        "Unable to read data from the transport connection: An established connection was aborted by the software in your host machine.",
+        new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionAborted));
+
     private readonly AuthTestFixture _fixture = new();
     private readonly string _key;
 
@@ -523,6 +555,74 @@ public sealed class ConnectionSessionTests : IDisposable
         Assert.Equal("volume", JsonDocument.Parse(Assert.Single(stream.Lines())).RootElement.GetProperty("type").GetString());
         await stop.CancelAsync();
         await run.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Theory]
+    [InlineData(System.Net.Sockets.SocketError.ConnectionAborted)]
+    [InlineData(System.Net.Sockets.SocketError.ConnectionReset)]
+    public async Task AConnectionTheVmCutsBetweenRequests_IsInformation_NotAWarning(System.Net.Sockets.SocketError error)
+    {
+        // Test cluster, 2026-12-15: every save, live migration and checkpoint of a VM logged a Warning here.
+        var cut = new IOException("Unable to read data from the transport connection.", new System.Net.Sockets.SocketException((int)error));
+
+        await CreateSession().RunAsync(new FailingStream(Encoding.UTF8.GetBytes(Handshake + "\n"), cut), new CallerContext(CallerVmId), CancellationToken.None);
+
+        Assert.DoesNotContain(_fixture.SessionLog.Entries, e => e.Level >= Microsoft.Extensions.Logging.LogLevel.Warning);
+        var info = Assert.Single(_fixture.SessionLog.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Information);
+        Assert.Equal(
+            $"VM {CallerVmId}'s connection was closed (the VM was saved, migrated, paused or restarted, or its driver reconnected)",
+            info.Message);
+    }
+
+    [Fact]
+    public async Task ClosedConnections_AreThrottledPerVm()
+    {
+        var session = CreateSession();
+        for (var i = 0; i < 3; i++)
+        {
+            await session.RunAsync(new FailingStream([], Aborted()), new CallerContext(CallerVmId), CancellationToken.None);
+        }
+
+        Assert.Single(_fixture.SessionLog.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Information);
+        Assert.Equal(3, _fixture.SessionLog.Entries.Count(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Debug && e.Exception is IOException));
+    }
+
+    [Fact]
+    public async Task AConnectionCutWhileReplying_IsStillAWarning()
+    {
+        await CreateSession().RunAsync(
+            new FailingStream(Encoding.UTF8.GetBytes(Handshake + "\n"), new EndOfStreamException(), writeFailure: Aborted()),
+            new CallerContext(CallerVmId),
+            CancellationToken.None);
+
+        var warning = Assert.Single(_fixture.SessionLog.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+        Assert.Contains($"Connection from VM {CallerVmId} failed: IOException: Unable to read data", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(_fixture.SessionLog.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Information);
+    }
+
+    [Fact]
+    public async Task OtherFailuresBetweenRequests_AreStillAWarning()
+    {
+        await CreateSession().RunAsync(
+            new FailingStream([], new IOException("The semaphore timeout period has expired.")),
+            new CallerContext(CallerVmId),
+            CancellationToken.None);
+
+        Assert.Contains("failed: IOException: The semaphore timeout period has expired.",
+            Assert.Single(_fixture.SessionLog.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(typeof(EndOfStreamException), true)]
+    [InlineData(typeof(ObjectDisposedException), false)]
+    [InlineData(typeof(IOException), false)]
+    public void ClosedByPeer_CoversAbortsResetsAndAnAbruptEnd(Type type, bool closed)
+    {
+        var ex = type == typeof(ObjectDisposedException) ? new ObjectDisposedException("socket") : (Exception)Activator.CreateInstance(type)!;
+        Assert.Equal(closed, ConnectionSession.IsClosedByPeer(ex));
+        Assert.True(ConnectionSession.IsClosedByPeer(Aborted()));
+        Assert.True(ConnectionSession.IsClosedByPeer(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset)));
+        Assert.False(ConnectionSession.IsClosedByPeer(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.TimedOut)));
     }
 
     [Fact]

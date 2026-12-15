@@ -54,6 +54,9 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
     /// <summary>R5-003: a guest can make connections fail as fast as it can connect; log that once a minute per VM.</summary>
     private readonly VmLogThrottle _failureLog = new(timeProvider);
 
+    /// <summary>Connections the VM closed while idle (saved, migrated, restarted): Information once a minute per VM.</summary>
+    private readonly VmLogThrottle _closedLog = new(timeProvider);
+
     public Task RunAsync(Stream stream, CallerContext caller, CancellationToken cancellationToken) =>
         RunAsync(stream, caller, connection: null, cancellationToken);
 
@@ -72,6 +75,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         var opened = timeProvider.GetTimestamp();
         var lastRequest = opened;
         long? lastAuthorised = null;
+        var midRequest = false;
 
         // Until the connection closes: never-authorised connections count from opening, others from their last authorised
         // request; with an admission slot, from the slot's own timestamp, so admission and session agree (R5-005).
@@ -150,6 +154,7 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                         // send takes, so an unauthorised reply (pong, failure, protocol error) must not keep it protected.
                         connection?.RequestStarted();
                         var inFlight = connection is not null;
+                        midRequest = true;
                         AgentResponse response;
                         try
                         {
@@ -181,6 +186,8 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
                             }
                         }
 
+                        midRequest = false;
+
                         if (IsFailure(response, everAuthorised: lastAuthorised is not null) && ++failures >= limits.MaxFailedRequests)
                         {
                             logger.LogDebug("Closing connection from VM {VmId} after {Count} failed requests", caller.VmId, failures);
@@ -204,6 +211,10 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
         catch (OperationCanceledException) when (connection is { IsEvicted: true })
         {
             logger.LogDebug("Connection from VM {VmId} closed to make room for a new one: it had no recent authorised request", caller.VmId);
+        }
+        catch (Exception ex) when (!midRequest && IsClosedByPeer(ex))
+        {
+            LogClosedByPeer(caller.VmId, ex);
         }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or OperationCanceledException)
         {
@@ -253,6 +264,36 @@ public sealed class ConnectionSession(RequestDispatcher dispatcher, ConnectionLi
             logger.LogWarning(
                 "Connection from VM {VmId} failed: {Error}. {Suppressed} similar failure(s) for this VM were not logged.",
                 vmId, $"{ex.GetType().Name}: {ex.Message}", suppressed);
+        }
+    }
+
+    /// <summary>
+    /// The guest's end went away: the connection was aborted or reset, or the stream ended abruptly. What every save,
+    /// live migration, checkpoint, pause or reboot of the VM (or its driver reconnecting) does to a connection.
+    /// </summary>
+    internal static bool IsClosedByPeer(Exception ex) => ex switch
+    {
+        EndOfStreamException => true,
+        SocketException socket => IsPeerGone(socket.SocketErrorCode),
+        IOException { InnerException: SocketException socket } => IsPeerGone(socket.SocketErrorCode),
+        _ => false,
+    };
+
+    private static bool IsPeerGone(SocketError error) =>
+        error is SocketError.ConnectionAborted or SocketError.ConnectionReset or SocketError.Shutdown or SocketError.NotConnected or SocketError.Disconnecting;
+
+    /// <summary>
+    /// The guest closed the connection while it was idle between requests (no request in flight): Information at most
+    /// once a minute per VM (its own throttle, so it never hides a <see cref="LogFailure"/> Warning), every one at Debug
+    /// with the exception. A failure in the middle of a request stays a <see cref="LogFailure"/> Warning.
+    /// </summary>
+    private void LogClosedByPeer(Guid vmId, Exception ex)
+    {
+        logger.LogDebug(ex, "Connection from VM {VmId} was closed by the VM", vmId);
+        if (_closedLog.ShouldLog(vmId, out _))
+        {
+            logger.LogInformation(
+                "VM {VmId}'s connection was closed (the VM was saved, migrated, paused or restarted, or its driver reconnected)", vmId);
         }
     }
 
