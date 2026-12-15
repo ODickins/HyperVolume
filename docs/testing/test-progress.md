@@ -452,8 +452,14 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       Follow-ups: `volume show`'s Verdict still said "held while Test VM 2 … is saved" for the deleted VM, and the
       `volumeInUse` message said "resume or turn off the VM" (impossible): both should say the VM is gone and an
       administrator must release the lease
-- [ ] Manual release, still to do: refuses (without `--force`) when the cluster can't be asked or a `_hosts` file is
-      unreadable; on a failover cluster, refuses while the VM resource exists
+- [x] Manual release, still to do: refuses (without `--force`) when the cluster can't be asked or a `_hosts` file is
+      unreadable; on a failover cluster, refuses while the VM resource exists. **Cluster resource: PASS** on 7c295fc
+      (2026-12-15): TEST-NODE2's agent stopped 19:47:41 (k3s-w1 Running there, its last heartbeat 19:43:22); at 20:08 on
+      TEST-NODE1 `volume release-lease --pool k3s --name pvc-92335d71-… --confirm` → exit 1 "The failover cluster has VM
+      resource 'Virtual Machine k3s-w1' (Online) for VM k3s-w1: it may come back on another node. Remove it from the
+      cluster, or confirm it will never run again and add --force." (so the MSCluster lookup works); lease untouched;
+      TEST-NODE2's agent restarted 20:08 renewed it ("had lapsed for 1160 s"). The cluster-can't-be-asked and unreadable
+      `_hosts` refusals: closed as unit-tested (`ReleaseLease_UnreadableHostStatus_OrClusterNotAnswering_IsRefusedWithoutForce`)
 - [x] **Can a disk be removed from a Saved VM?** — No (2026-12-04): `Remove-VMHardDiskDrive` on a Saved VM fails with
       "Cannot remove device 'Virtual Hard Disk' from 'Test VM 2' because it is in a saved state"; `Save-VM` gives
       `EnabledState` 6 (Saved)
