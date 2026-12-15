@@ -566,8 +566,15 @@ Kubernetes events:
       driver restarted (crash back-off 10 s), the restarted driver's handshake showed 1 managed disk (the 2 GiB one
       detached), and the retried NodeUnstage succeeded at 21:37:06 ("Unstaged volume …"); `setup2`'s volume untouched;
       PVC delete → PV gone in < 8 s
-- [ ] Same for a lost **detach** response (NodeUnstage retried after the agent detached): must succeed without
-      touching another VM's attachment (seen once on k3s after a power-off; repeat on the cluster)
+- [x] Same for a lost **detach** response (NodeUnstage retried after the agent detached): must succeed without
+      touching another VM's attachment — PASS on 7c295fc (2026-12-15, k3s-w1 on TEST-NODE2): a root loop on k3s-w1
+      killed the driver (`kill -9`, pid of `hypervolume-csi --mode=node`) 0.3 s after `/sys/block/sdb` vanished (the
+      driver deletes the device just before its detach request): killed 19:46:07.653; the agent logged "Detached volume
+      … at SCSI 0:2" at 19:46:07.770 and "Released the lease" at 19:46:07.791, so its reply went to a dead connection.
+      The container restarted (19:46:08.443), kubelet retried NodeUnstage → "Unstaged volume …" 19:46:09.705 with no
+      error; no HyperVolume mount left on the node, only the OS disk on k3s-w1, lease "none". Scaled back up: attached,
+      staged, writer gapless (163266 lines). (The restarted driver's first handshake still said "1 managed disk(s)
+      attached": the agent's inventory is up to one reconcile interval old; cosmetic)
 
 ## 8c. Follow-ups found in testing (2026-12-04 evening)
 Fixed on `rc2-followups` (1cdefcf, 3761c24) and verified on the host with agent `0.1.3-followups` (MSI upgrades
