@@ -97,6 +97,26 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
 - Live migration of a clustered node VM moves the lease's `hostName` to the destination at the destination agent's
   next renewal (same VM, same generation); the guest's vsock connection to the source host's agent aborts at the
   switch-over (a `ConnectionSession` Warning there); a writer pod saw no pause over 2 s (2026-12-13)
+- **Cross-host lock, more cases (2026-12-15, 7a2e862):** with the owning VM Running on a checkpoint (its volume on
+  `pvc-…_<GUID>.avhdx`), the base `.vhdx` can't be attached on the other host either (0x80070020, "being used by
+  another process"): the parent of a running VM's chain stays locked. With the owner's agent stopped and the lease
+  lapsed (VM still Running), the attach on the other host is refused too ("Failed to open attachment … Cannot get
+  information for attachment … being used by another process"): the lock follows the open disk, not the lease.
+- **Checkpoint timing on slow storage:** `Checkpoint-VM` creates the `.avhdx` in the pool folder several seconds before
+  Hyper-V's VM listing shows the drive on it (one 10 s reconcile cycle fell in between).
+- **Drain on shutdown (Windows Server 2025, `DrainOnShutdown` 1):** `Restart-Computer` on a cluster node live-migrates
+  its VMs and takes the CSV off that node (agent: root unavailable) **before** services get PRESHUTDOWN, so the agent's
+  shutdown pinning finds nothing to pin in a cluster with drain on.
+- **Host loss (owner VM host powered off):** the surviving node's CSV access paused for over 10 s while the CSV moved;
+  the failover cluster restarted the VM on the survivor only after ~4 min (the VM resiliency period,
+  `ResiliencyDefaultPeriod`, 240 s by default); it registered the VM there as Off for a moment before starting it, and
+  `RemoveResourceSettings` on it then returned 32775 (invalid state). The VM booted with its disks still in its
+  configuration; the guest's kubelet tried MountDevice before the HyperVolume node plugin had registered ("driver name
+  … not found"), then staged normally. The xfs volume kept every line written up to ~1 s before the power cut, with no
+  gap or repeat.
+- **Lease contention on a slow CSV:** with a busy iSCSI NAS, two agents touching the same lease file every cycle saw
+  sharing violations for longer than 5 retries over ~0.5 s every one to two minutes (the original read path took an
+  exclusive handle even to read).
 
 ## Kubernetes and the CSI driver
 

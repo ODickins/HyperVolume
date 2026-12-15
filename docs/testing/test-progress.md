@@ -163,8 +163,8 @@ stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 
       node by itself); `kubectl taint node setup2 node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` 06:56:03 →
       the pod was force-deleted, recreated on `setup`, attached and Running ~20 s later, continued from line 27 (the old
       pod's last synced line). The taint matters only for deleting the pod (no VolumeAttachments to clean up)
-- [ ] Host failure (failover cluster); transient CSV error (M2 §5; DaemonSet rollout during mkfs, agent stopped for 2
-      minutes and Gen1 / no SCSI controller: done on kubeadm)
+- [ ] Host failure (failover cluster): done 2026-12-15 (see §8b Host loss); transient CSV error still to do (M2 §5;
+      DaemonSet rollout during mkfs, agent stopped for 2 minutes and Gen1 / no SCSI controller: done on kubeadm)
 - [x] *kubeadm* **Gen1 VM, with and without a SCSI controller** (2026-12-05, `kadm-w3-g1`, OS disk on IDE): with Hyper-V
       Manager's default SCSI controller it registered with allocatable **63** (all 64 locations free, headroom 1; Gen2
       nodes show 61). Controller removed (VM off, `Remove-VMScsiController`): the driver refused NodeGetInfo ("no free
@@ -204,7 +204,14 @@ stop action ShutDown, checkpoints disabled; pool `k3s` (pattern `k3s-*`), chart 
       -VMName k3s-w1 -ControllerType SCSI -Path <writer .vhdx>` on TEST-NODE1 **succeeded** (attached at SCSI 0:2, removed
       again at once): Hyper-V holds no lock on a saved VM's disk across hosts either, so the pinned lease is the only
       guard (it refused the CSI path, see §8)
-- [ ] Across two hosts on the CSV: with a checkpoint on host A's VM
+- [x] **Across two hosts on the CSV: with a checkpoint on host A's VM** — PASS on 7a2e862 (2026-12-15): k3s-w1
+      (Running, TEST-NODE1) given a Standard checkpoint (`Set-VM -CheckpointType Standard`, `Checkpoint-VM` 18:02;
+      the writer's volume then ran on `pvc-…_2ED9EB3C-….avhdx`, `volume list` "k3s-w1 (Running) via checkpoints");
+      `Add-VMHardDiskDrive -VMName k3s-w2 … -Path <base .vhdx>` on TEST-NODE2 → "failed to open because of error: 'The
+      process cannot access the file because it is being used by another process.' (0x80070020)": the parent of a running
+      VM's chain is locked across hosts too. Merged (`Remove-VMCheckpoint`), back on the `.vhdx`, checkpoints disabled
+      again. Log noise found (fixed on `rc7-followups`, see §8e): a false "stale parent" Error on TEST-NODE1 in the window
+      before the VM switched to the `.avhdx`, and chain Warnings on TEST-NODE2, which can never read the other host's chain
 
 ## 4. Release v0.1.0-rc.1 (2026-12-03/04)
 - [x] Release workflow green; image, chart (OCI) and `SHA256SUMS` signatures verified with cosign against the
@@ -471,9 +478,14 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       20:25:14.905 "pinned by this host for VM k3s-w2, which is no longer on this host … release it with … release-lease"
       0.1 s before TEST-NODE1 took the lease over (a normal quick migration looks like a problem), and TEST-NODE1 logged
       nothing when it took the pinned lease over from TEST-NODE2
-- [ ] Host shutdown in a failover cluster (drain on shutdown live-migrates instead of saving): if the source pinned
-      first (`hostShutdownSave`), the destination unpins within one reconcile cycle ("back to the normal TTL"), takes
-      the host name, and no volume stays pinned; if the destination renewed first, the source's pin is skipped
+- [x] **Host shutdown in a failover cluster** (drain on shutdown live-migrates instead of saving) — PASS on 7a2e862
+      (2026-12-15): `Restart-Computer` on TEST-NODE1 (k3s-cp1 and the writer's k3s-w1 on it): the drain live-migrated
+      both to TEST-NODE2 (vsock connections dropped 18:10:19/18:10:40), the CSV left TEST-NODE1 at 18:10:45 (reconciler
+      paused, nothing released), then PRESHUTDOWN 18:11:35 "pinned 0 of 0 lease(s)": nothing left to pin. TEST-NODE2
+      renewed the lease under its own name (only at Debug: an Information line added on `rc7-followups`), nothing stayed
+      pinned, writer gapless (158034 lines). The "source pinned first (`hostShutdownSave`)" branch can't happen with
+      drain on shutdown: the VMs and the CSV leave before the agent's PRESHUTDOWN. TEST-NODE1's agent came back on
+      last-known-good settings (CSV not online yet), root available 18:11:59, shared cluster.json 18:12:14
 - [x] **`vmwp` kill with VMMS suspended, then `release-lease --force`** — PASS on 0.1.1-upgradetest (2026-12-04): VMMS
       suspended 21:58:32, Test VM 2's `vmwp` killed 21:58:37 (the guest's connection aborted); hold-only from 21:59:09,
       the dead VM's lease still renewed (21:58:54); `release-lease --confirm` refused (exit 1): "This host's VMs can't be
@@ -482,7 +494,12 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       lease … it is now no lease" and never recreated it (65 s, VMMS still suspended). VMMS resumed 22:01:39 → the
       reconciler saw the VM Off and removed the disk 22:01:39.7. **Hyper-V then started the VM again by itself** (guest
       boot 22:01:40, no `Start-VM`), and the CSI re-attached the volume 22:01:50 (lease generation 1, new)
-- [ ] Cross-host lock: leases lapsed, VM Running → Hyper-V refuses the attach on the other host as "in use"
+- [x] **Cross-host lock: leases lapsed, VM Running** — PASS on 7a2e862 (2026-12-15): TEST-NODE1's agent stopped
+      18:04:15 with k3s-w1 Running there; after 180 s TEST-NODE2's `volume list` showed "expired (k3s-w1 on
+      TEST-NODE1)" and `Add-VMHardDiskDrive -VMName k3s-w2 … -Path <.vhdx>` → "Failed to open attachment … Cannot get
+      information for attachment … being used by another process" (worded differently from the live-lease case). The
+      writer kept writing throughout (the agent isn't in the data path); on restart TEST-NODE1 logged "Renewed the lease
+      … which had lapsed for 109 s (… last renewed … by host TEST-NODE1)"
 - [x] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
 ## 8b. Physical failover cluster with an iSCSI-backed CSV (waiting for hardware)
@@ -495,15 +512,22 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
 Reviewer suggestion (2026-12-04). One pod appends a sequence number and fsyncs every record; the app logs each
 **acknowledged** write (number + time). Run each fault separately; on recovery check data integrity, not just
 Kubernetes events:
-- [ ] **Host loss** (power off the Hyper-V host holding the node VM mid-write): on recovery the volume holds a
-      **contiguous prefix** of the acknowledged writes (no gaps, no duplicates, nothing acknowledged missing);
-      correlate the last successful write with the lease transition (expiry/takeover in the agent logs and lease file
-      generation) and with the next attach on the surviving host
+- [x] **Host loss** (power off the Hyper-V host holding the node VM mid-write) — PASS on 7a2e862 (2026-12-15):
+      only k3s-w1 (writer) on TEST-NODE2 (a VM itself), `Stop-VM -TurnOff` on the outer host ~18:16:41–46. Timeline
+      (UTC): TEST-NODE2's last renewal 18:16:28.8 (expiry 18:18:28.8); last write seen 18:16:40 (158275; 158278 was the
+      last on disk); 18:16:54 TEST-NODE1's root check timed out while the CSV moved (cached pool key used, carried on);
+      18:18:28.8 lease expired; 18:20:54 the cluster started k3s-w1 on TEST-NODE1 (`Pending` → `Online` 18:20:59);
+      18:20:54.8 the reconciler saw it Off for a moment and tried to detach: `RemoveResourceSettings` 32775 (the VM was
+      starting), logged as an Error (fixed on `rc7-followups`); 18:21:04.7 TEST-NODE1 renewed the lapsed lease (156 s)
+      under its own name; the guest rebooted, kubelet's first MountDevice hit "driver name csi.hypervolume.io not found"
+      (the node plugin not registered yet), then staged; 18:21:39 first new write 158279. Volume: 158301 lines, no gap or
+      repeat. TEST-NODE2 back 18:22:26 (CSV 18:22:42) took no action on the volume. ~4 of the ~5 minutes were the
+      cluster's VM resiliency wait (`ResiliencyDefaultPeriod`, 240 s by default), not HyperVolume
 - [ ] **iSCSI path loss** (cut one host's storage path to the CSV; CSV redirected I/O or loss): same contiguous-prefix
       check; record whether the VM pauses (paused-critical), what the agent's root check and leases do, and when the
       volume is usable again
 - [ ] For both: timeline of last acknowledged write → lease expiry or release → attach elsewhere → first new write;
-      no window where two VMs could write
+      no window where two VMs could write (host loss: done, see above; iSCSI path loss still to do)
 - [x] **Lost attach response, single host** — PASS on rc.2 (2026-12-04): new 2 GiB PVC on `setup`, the driver
       container SIGKILLed the moment the disk appeared in the guest (21:35:48.957, 2.6 s after the pod, before mkfs:
       `blkid` exit 2); kubelet got `Unavailable` (EOF), the restarted driver's NodeStage at 21:35:50.669 got
@@ -643,23 +667,46 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       (20:14): `logs level debug --for 5m` on TEST-NODE1 then `support snapshot` within seconds → no out-of-sync Warning
       on TEST-NODE1; the 20:14:43 snapshot's summary: "PROBLEMS (0)", and "TEST-NODE2: live …, different (a change still
       applying) config hash, same storage ID"; TEST-NODE2's agent log (`--since 15m`) has no out-of-sync line either:
-      **PASS**. Still to verify (with the host-loss tests): a host kept on old settings
-      (agent stopped < 15 min while the other applies a change) is still reported after ~60 s
+      **PASS**. A host kept on old settings is still reported: PASS on 7a2e862 (2026-12-15): TEST-NODE1's agent
+      stopped 18:04:15, `logs level debug --for 15m` on TEST-NODE2 straight after → 18:05:48 TEST-NODE2 "Cluster
+      settings out of sync: this host applied acc4686f…, but TEST-NODE1 applied 75bbfe0f…"
 
-- [ ] **A quick migration of a Saved VM logs a false Warning on the source, and nothing on the destination**
+- [x] **A quick migration of a Saved VM logs a false Warning on the source, and nothing on the destination**
       (2026-12-13 20:25, see §8 quick migration): the source's "pinned by this host for VM …, which is no longer on this
       host" Warning (with the `release-lease` advice) fires on its first cycle after the VM leaves, before the
       destination's agent has had a chance to take the lease over; the destination's takeover of a pinned lease from
       another host is silent. **Fixed on `rc6-followups`**: the source warns only once its pinned lease still names it
       `VolumeReconciler.PinnedOwnerGoneGrace` (2 min) after it first saw the VM gone (Debug before that; the clock
       restarts if the VM comes back), and the destination logs Information "is saved and now on this host: took over the
-      lease on volume … from host X and kept it pinned". Unit-tested; to verify on the cluster: repeat the quick
-      migration of a saved VM → no Warning on the source, the Information line on the destination
+      lease on volume … from host X and kept it pinned". Unit-tested. **PASS on the cluster** with 7a2e862 (2026-12-15):
+      k3s-w1 saved on TEST-NODE2 17:51:49 (pinned 17:51:48.976), `Move-ClusterGroup` to TEST-NODE1 17:52:43; TEST-NODE1
+      17:52:54 "VM k3s-w1 … is saved and now on this host: took over the lease … from host TEST-NODE2 and kept it pinned
+      (… vmSaved, generation 1)"; TEST-NODE2 no Warning at 17:55:49 (3 min after); resumed → "back to the normal TTL"
+      17:56:52; writer gapless (157340 lines)
 
-- [ ] **`volume list [--pool]`** (rc7-followups, unit- and golden-tested): on the cluster, from each host: every pool
-      listed, default first; the writer's volume with its size (read from the file on the host that doesn't have it),
-      lease "k3s-w… on TEST-NODE…", and the VM in the "ON <HOST>" column only on the host whose VM has it; a saved VM's
-      volume shows ", pinned (VM saved)"; `--pool k3s` lists only that pool
+- [x] **`volume list [--pool]`** — PASS on 7a2e862 (2026-12-15), from both hosts throughout the day's tests: `_default`
+      then `k3s`, the writer's 2.00 GiB volume (size read from the file on the host without it), lease "k3s-w1 on
+      TEST-NODE…" and "k3s-w1 (Running|Saved)" only in the owning host's "ON <HOST>" column, ", pinned (VM saved)" while
+      saved, "expired (k3s-w1 on TEST-NODE1)" with the owner's agent stopped, "via checkpoints" with a checkpoint. Not
+      run: `--pool k3s` alone. Once "busy (try again)" (lease contention, below). Owner feedback: the LEASE column
+      repeated this host's name, so it is split into HELD BY / HOST / LEASE on `rc7-followups`
+
+- [ ] **Log noise and false alarms on a slow CSV** (2026-12-15, busy iSCSI NAS; all fixed on `rc7-followups`,
+      unit-tested; to verify on the cluster):
+      - lease reads contended every 1–2 minutes: `[WRN] … Problem reading the lease … contended (lease file stayed
+        locked after 5 attempts …)`, and `volume list` "busy (try again)": reads took the exclusive handle and retried
+        for < 1 s. Now shared reads, a longer retry, and a Warning only when it persists
+      - checkpoint creation: a false `[ERR] … has checkpoint differencing files that no VM on this host is using … stale
+        parent` on the owner host before the VM switched to the `.avhdx`, and "Cannot read the checkpoint chain" / "is
+        in a Hyper-V checkpoint chain" Warnings on the other host. Now a grace period, and Debug on a host whose VMs
+        don't have the volume
+      - `[WRN] ConnectionSession: … aborted by the software in your host machine` on every save, live migration and
+        checkpoint: now Information while no request is in flight
+      - a running VM's lease moving to this host (live migration, failover) logged only at Debug: now Information
+      - failover: `[ERR] Could not remove volume … from VM k3s-w1 …, which is off: … RemoveResourceSettings returned
+        32775` while the cluster was starting the VM: now Information when the VM is no longer Off
+      To verify: repeat a checkpoint, a live migration and a host loss on the slow CSV → none of the above lines at
+      Warning or Error; `volume list` never "busy"
 
 ## 9. Not yet tested (M2 and later stages)
 - [x] **ext4: create, online and offline expansion, read-only publish during expansion** — PASS on rc.3 (2026-12-05): a
