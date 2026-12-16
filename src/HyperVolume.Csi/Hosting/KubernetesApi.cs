@@ -9,11 +9,9 @@ using System.Text.Json.Serialization;
 namespace HyperVolume.Csi.Hosting;
 
 /// <summary>The fields of a core/v1 <c>Node</c> the driver reads (everything else is ignored).</summary>
-public sealed record KubernetesNode(KubernetesObjectMeta? Metadata, KubernetesNodeStatus? Status);
+public sealed record KubernetesNode(KubernetesObjectMeta? Metadata);
 
 public sealed record KubernetesObjectMeta(string? Name, string? Uid);
-
-public sealed record KubernetesNodeStatus(IReadOnlyList<string>? VolumesInUse);
 
 /// <summary>The fields of a core/v1 <c>PersistentVolume</c> the driver reads: who claims it.</summary>
 public sealed record KubernetesPersistentVolume(KubernetesObjectMeta? Metadata, KubernetesPersistentVolumeSpec? Spec);
@@ -75,7 +73,7 @@ public sealed partial class KubernetesJsonContext : JsonSerializerContext;
 
 /// <summary>
 /// The driver's own minimal Kubernetes API client (the official KubernetesClient isn't Native AOT compatible): the
-/// in-cluster config only, and only the calls the driver makes: <c>GET /api/v1/nodes/{name}</c> (orphan check, Node
+/// in-cluster config only, and only the calls the driver makes: <c>GET /api/v1/nodes/{name}</c> (Node
 /// events' UID), <c>GET /api/v1/persistentvolumes/{name}</c> (the PVC a refused expansion's event goes to) and
 /// <c>POST /api/v1/namespaces/{ns}/events</c>. The server certificate is validated
 /// against the service account's CA alone (never the system store). The bearer token is re-read from its file when the

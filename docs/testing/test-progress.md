@@ -85,21 +85,46 @@ node VMs `kadm-cp` (control plane), `kadm-w1` and `kadm-w2`, one SCSI controller
 MicroK8s keeps kubelet's `pods/`, `plugins/` and `plugins_registry/` under the snap's directory, so every kubelet host
 path moves (chart preset `values.microk8s.yaml`; `test/chart/check-chart.sh` checks the render has none left at
 `/var/lib/kubelet`). Environment to record when run: snap channel (≥ 1.35), node VMs, pool (own key).
-- [ ] Driver install with `microk8s helm … -f values.microk8s.yaml`: startup self-check passes (kubelet dir is a shared
+
+**Run 2026-12-16 on rc.8:** MicroK8s 1.37.4 (`1.37/stable`, classic), Ubuntu 26.04.1 (kernel 7.0.0-48), four node VMs
+kadm-cp (control plane, also runs pods), kadm-w1, kadm-w2 (2 vCPU, 3 GB) and kadm-w3-g1 (12 vCPU) on one Hyper-V host,
+storage a1417ca3-…, pool `kubeadm` (own key, pattern `kadm-*`); chart `oci://ghcr.io/odickins/charts/hypervolume-csi`
+0.1.0-rc.8 with `-f values.microk8s.yaml`. The two failures led to fixes on branch `fix/microk8s-kubelet-dir-orphan`
+(not yet on a host).
+- [x] Driver install with `microk8s helm … -f values.microk8s.yaml`: startup self-check passes (kubelet dir is a shared
       mount with `pods/` and `plugins/`); the registrar registers (`microk8s kubectl get csinode` shows the driver, node
-      ID = VM ID, topology key); `/readyz` ok
+      ID = VM ID, topology key); `/readyz` ok. PASS: "Startup self-check passed:
+      /var/snap/microk8s/common/var/lib/kubelet is shared and kubelet's"; every node's CSINode with node ID = its VM ID,
+      `csi.hypervolume.io/storage`, 61 slots (63 on the 12-vCPU VM); `/readyz` ok on all four
 - [ ] Negative: the chart defaults (`kubeletDir: /var/lib/kubelet`) on MicroK8s: the self-check refuses (not ready +
-      Node event), so a wrong preset is visible at once, not a stuck NodeStage
-- [ ] WaitForFirstConsumer PVC (xfs, then ext4) binds; staging and pod mounts appear under the snap's kubelet dir in
-      `findmnt --task 1`; the pod writes and reads
-- [ ] Pod moves to another node, data intact; PVC delete removes the VHDX
-- [ ] Online expand (xfs and ext4) grows the filesystem in the running pod
-- [ ] DaemonSet rollout (`helm upgrade` with a changed value) with a staged volume: stays mounted, pod keeps I/O
-      (Bidirectional propagation under `/var/snap`)
-- [ ] `sudo snap restart microk8s` (kubelet restart) with a mounted volume: the pod keeps running; after it, unstage and
-      re-stage work (kubelet reconstruction under the snap's kubelet dir)
-- [ ] Node VM reboot with a mounted volume: the pod comes back with its data
-- [ ] Orphan check names the volume by kubelet's `volumesInUse` (`kubernetes.io/csi/csi.hypervolume.io^…`) as on kubeadm
+      Node event), so a wrong preset is visible at once, not a stuck NodeStage. **FAILED on rc.8:** MicroK8s creates a
+      symlink `/var/lib/kubelet` → the snap's kubelet dir, so the self-check passed; a PVC's NodeStage then looped
+      (attach, `mount` exit 32 on `/var/snap/…/globalmount`, detach). Fix: the kubelet path check (NodeStage and
+      NodePublish refuse a path outside `--kubelet-dir` with `FailedPrecondition` before attaching; `/readyz` fails;
+      `KubeletDirMismatch` Node event). Re-run on the next rc: expect the refusal, nothing attached, the event, 3/4 Ready
+- [x] WaitForFirstConsumer PVC (xfs, then ext4) binds; staging and pod mounts appear under the snap's kubelet dir in
+      `findmnt --task 1`; the pod writes and reads. PASS: both bound (2Gi); `…/plugins/kubernetes.io/csi/csi.hypervolume.io/<hash>/globalmount`
+      and `…/pods/<uid>/volumes/kubernetes.io~csi/<pv>/mount` under `/var/snap/microk8s/common/var/lib/kubelet`, shared
+- [x] Pod moves to another node, data intact; PVC delete removes the VHDX. PASS: xfs pod kadm-w1 → kadm-w3-g1, Ready
+      4 s after the delete, the first 14 lines' md5 unchanged, nothing left mounted or attached on kadm-w1; both PVCs
+      deleted → "DeleteVolume …: deleted" (other nodes' provisioners "already gone"); `volume list` on the host shows
+      neither `.vhdx`
+- [x] Online expand (xfs and ext4) grows the filesystem in the running pod. PASS: 2Gi → 4Gi, ~75 s, `df` 3.9 GiB in both
+      pods, writers never stopped
+- [x] DaemonSet rollout (`helm upgrade` with a changed value) with a staged volume: stays mounted, pod keeps I/O
+      (Bidirectional propagation under `/var/snap`). PASS: `node.podAnnotations` change, all four node pods replaced,
+      no gap in either writer's 1 s ticks, new drivers "1 managed disk(s) attached"
+- [x] `sudo snap restart microk8s` (kubelet restart) with a mounted volume: the pod keeps running; after it, unstage and
+      re-stage work (kubelet reconstruction under the snap's kubelet dir). PASS on kadm-w2: no tick gap, kubelet's new
+      NodeStage "already staged"; pod deleted and recreated on kadm-w2: unpublished, unstaged, attached, staged, published
+- [x] Node VM reboot with a mounted volume: the pod comes back with its data. PASS: kadm-w2 rebooted, pod running again
+      after ~1 min 45 s ("already attached: True", identity confirmed), all files present
+- [ ] Orphan check names the volume by kubelet's `volumesInUse` (`kubernetes.io/csi/csi.hypervolume.io^…`) as on kubeadm.
+      **Premise wrong:** `volumesInUse` is always empty (`attachRequired: false`; kubelet lists only attachable volumes),
+      so it never named anything, on kubeadm either; the check dropped it. A disk attached by hand to kadm-w1 was
+      reported (Warning, `OrphanedVolume`, gauge 1). **False orphan found:** kadm-w3-g1 reported the xfs volume 29 s
+      after its pod was deleted (cached handshake from before the unstage). Fix: candidates confirmed by a fresh handshake.
+      Re-run on the next rc: the hand-attached orphan reported; deleting a pod just before a check reports nothing
 
 ## 1c. Two-host failover cluster, k3s (rc.6, 2026-12-13)
 Hyper-V hosts TEST-NODE1/TEST-NODE2 (Windows Server 2025, cluster `test-cluster1`, CSV `C:\ClusterStorage\Volume1`, agent
@@ -867,7 +892,7 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
 - [x] **Orphan event end to end** — PASS on rc.3 (2026-12-05): the free `stuck-test` volume attached to New Virtual Machine by
       hand (`Add-VMHardDiskDrive`) → the agent acquired a lease for the running VM within 3 s ("the volume had no
       lease"); the driver on `setup` raised `OrphanedVolume` ("attached to this node (SCSI 0:4) but nothing uses it: not
-      mounted, not locked, not in the Node's volumesInUse …"), `hypervolume_csi_orphan_volumes 1`; drive removed → lease
+      mounted, not locked, not in the Node's volumesInUse …" — the message before 2026-12-16), `hypervolume_csi_orphan_volumes 1`; drive removed → lease
       released within 30 s, gauge back to 0 on the next check (every 5 minutes)
 - [x] **Storage-ID change via `storage regenerate-id`, runbook §6, and restore** — PASS on rc.3 (2026-12-05): canary `sid-old`
       on `setup2`; `regenerate-id` without `--confirm` refused (exit 2); with it a1417ca3-… → 17869c92-… (07:06:34),
@@ -898,9 +923,17 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       the writer's PV `69c7e232-…/pvc-92335d71-…` with [69c7e232-…]; seg-b-writer read back "segment-b". The
       cross-segment pod (`writer` PVC, nodeSelector k3s-w2) stayed **Pending**: "0/3 nodes are available: 1 node(s)
       didn't match PersistentVolume's node affinity, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had
-      untolerated taint(s)". **Multi-segment: PASS.** Still to do for Stage 13: capacity tracking (not implemented yet)
-      and the e2e suite on k3s. Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
+      untolerated taint(s)". **Multi-segment: PASS.** Still to do for Stage 13: capacity tracking on a real cluster
+      (implemented for rc.9, below) and the e2e suite on k3s. Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
       key) and got `InvalidKey`; copy cluster.json before starting the agent next time
+- [ ] **Capacity tracking** (implemented 2026-12-16 for rc.9; on by default, `csiDriver.storageCapacity`): after
+      install, `kubectl -n hypervolume-system get csistoragecapacities` shows one object per StorageClass per node, topology
+      `csi.hypervolume.io/storage=<id>`, owner the node pod, `capacity` ≈ CSV free − reserve, `maximumVolumeSize` 64Ti;
+      `pool set <pool> --quota <GB>` → within a minute `capacity` and `maximumVolumeSize` = the quota left; a PVC larger
+      than the quota left → pod Pending "did not have enough free storage" (no CreateVolume attempt, no agent
+      `quotaExceeded`); quota raised → it schedules; `helm upgrade` from rc.8 switches the existing CSIDriver to
+      `storageCapacity: true`; `--set csiDriver.storageCapacity=false` → objects gone (owner pods replaced), no
+      `--enable-capacity`, provisioning works as before
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
 - [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):

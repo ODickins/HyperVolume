@@ -15,7 +15,7 @@ public sealed record PublishRequest(string VolumeId, string StagingPath, string 
 /// <c>SINGLE_NODE_SINGLE_WRITER</c> publishes at one target under <c>&lt;kubeletDir&gt;/pods</c> at a time
 /// (<see cref="NodePublishRules"/>).
 /// </summary>
-public sealed class NodePublisher(IMounter mounter, string kubeletDir, ILogger<NodePublisher> logger)
+public sealed class NodePublisher(IMounter mounter, string kubeletDir, ILogger<NodePublisher> logger, KubeletPathGuard? kubeletPaths = null)
 {
     public async Task<CsiStatus> PublishAsync(PublishRequest request, CancellationToken cancellationToken)
     {
@@ -37,6 +37,11 @@ public sealed class NodePublisher(IMounter mounter, string kubeletDir, ILogger<N
         if (!Path.IsPathRooted(request.StagingPath) || !Path.IsPathRooted(request.TargetPath))
         {
             return Invalid("staging_target_path and target_path must be absolute");
+        }
+
+        if ((kubeletPaths?.Check("staging_target_path", request.StagingPath) ?? kubeletPaths?.Check("target_path", request.TargetPath)) is { } outside)
+        {
+            return new CsiStatus(StatusCode.FailedPrecondition, outside);
         }
 
         SupportedCapability capability;

@@ -19,7 +19,9 @@ public static class StagingServiceCollectionExtensions
 
         services.AddSingleton(sp => new NodeInfoProvider(
             sp.GetRequiredService<AgentHandshakeCache>(), options.MaxVolumesHeadroom, sp.GetRequiredService<ILogger<NodeInfoProvider>>()));
-        services.AddSingleton(sp => new NodePublisher(sp.GetRequiredService<IMounter>(), options.KubeletDir, sp.GetRequiredService<ILogger<NodePublisher>>()));
+        services.AddSingleton(sp => new KubeletPathGuard(options.KubeletDir, sp.GetRequiredService<ILogger<KubeletPathGuard>>(), sp.GetRequiredService<NodeEvents>()));
+        services.AddSingleton(sp => new NodePublisher(
+            sp.GetRequiredService<IMounter>(), options.KubeletDir, sp.GetRequiredService<ILogger<NodePublisher>>(), sp.GetRequiredService<KubeletPathGuard>()));
         services.AddSingleton<DeviceTeardown>();
         services.TryAddSingleton(StageTimings.Default);
         services.AddSingleton(sp => new NodeStager(
@@ -36,7 +38,8 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<StageTimings>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<NodeStager>>(),
-            sp.GetRequiredService<NodeEvents>()));
+            sp.GetRequiredService<NodeEvents>(),
+            sp.GetRequiredService<KubeletPathGuard>()));
         services.AddSingleton(sp => new NodeUnstager(
             sp.GetRequiredService<IAgentClient>(),
             sp.GetRequiredService<IBlockDeviceLocator>(),
@@ -70,7 +73,7 @@ public static class StagingServiceCollectionExtensions
         // Startup self-check (design §3) and the orphan report (§12; report only).
         // Node events (design §12): throttled, sent in the background; the watcher turns handshakes into events.
         services.TryAddSingleton(NodeEventOptions.Default);
-        // One in-cluster API client (decided once at startup) for the events and the orphan check's Node reads.
+        // One in-cluster API client (decided once at startup) for the Node events (and their Node UID).
         services.TryAddSingleton(sp => KubernetesApi.InCluster(sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<INodeEventSink>(sp => new KubernetesNodeEvents(options.NodeName, sp.GetRequiredService<KubernetesApi>()));
         services.AddSingleton(sp => new NodeEvents(
@@ -88,14 +91,14 @@ public static class StagingServiceCollectionExtensions
             sp.GetRequiredService<StartupSelfCheck>(), options, sp.GetRequiredService<SelfCheckState>(), sp.GetRequiredService<ILogger<SelfCheckService>>(),
             sp.GetRequiredService<NodeEvents>()));
         services.AddSingleton(sp => new NodeReadiness(
-            sp.GetRequiredService<AgentHandshakeCache>(), sp.GetRequiredService<SelfCheckState>(), options.MaxVolumesHeadroom));
+            sp.GetRequiredService<AgentHandshakeCache>(), sp.GetRequiredService<SelfCheckState>(), options.MaxVolumesHeadroom,
+            sp.GetRequiredService<KubeletPathGuard>()));
         services.AddSingleton<IReadinessCheck>(sp => sp.GetRequiredService<NodeReadiness>());
         services.AddHostedService<NodeStateMetrics>();
         services.TryAddSingleton(OrphanCheckOptions.Default);
-        services.TryAddSingleton<INodeVolumesSource>(sp => new KubernetesNodeVolumes(options.NodeName, sp.GetRequiredService<KubernetesApi>()));
         services.AddSingleton(sp => new OrphanCheck(
             sp.GetRequiredService<AgentHandshakeCache>(),
-            sp.GetRequiredService<INodeVolumesSource>(),
+            sp.GetRequiredService<IAgentClient>(),
             sp.GetRequiredService<IBlockDeviceLocator>(),
             sp.GetRequiredService<IMounter>(),
             sp.GetRequiredService<VolumeLocks>(),

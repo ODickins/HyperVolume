@@ -37,6 +37,11 @@ public sealed record ValidateRequest(
 /// <summary>The volume exists: whether everything asked for is supported (CSI: an OK answer either way).</summary>
 public union ValidateVolumeResult(ValidationConfirmed, ValidationNotConfirmed, CsiStatus);
 
+/// <summary>A GetCapacity request, split out of the protobuf message (parameters aren't needed: capacity doesn't depend on them).</summary>
+public sealed record CapacityQuery(Topology? AccessibleTopology, IReadOnlyCollection<VolumeCapability> Capabilities);
+
+public union GetCapacityResult(CapacityAnswer, CsiStatus);
+
 /// <summary>
 /// The Controller service in node mode (distributed provisioning, design §1, §5, §6): external-provisioner
 /// <c>--node-deployment</c> on each node calls CreateVolume on the node the pod was scheduled to, and DeleteVolume on
@@ -132,6 +137,42 @@ public sealed class VolumeProvisioner(IAgentClient agent, AgentHandshakeCache ha
         logger.LogInformation(
             "CreateVolume {Name}: {Outcome}, {Size} bytes on storage {StorageId}", name, created ? "created" : "already existed", volume.SizeBytes, storageId);
         return new ProvisionedVolume(VolumeIds.Format(storageId, name), volume.SizeBytes, storageId, created);
+    }
+
+    /// <summary>
+    /// GetCapacity (capacity tracking, Stage 13; <see cref="CapacityRules"/>): this node's storage ID from the readiness
+    /// loop's handshake (not ready → <c>Unavailable</c>, so the provisioner retries and keeps the last published value)
+    /// → another segment or an unsupported capability → nothing available → agent <c>capacity</c> (the caller's pool)
+    /// → errors through <see cref="ErrorMapping"/>. Asked once a minute per StorageClass by each node's provisioner.
+    /// </summary>
+    public async Task<GetCapacityResult> GetCapacityAsync(CapacityQuery query, CancellationToken cancellationToken)
+    {
+        if (!handshake.IsReady || handshake.Current is not { StorageId: { } storageGuid })
+        {
+            return new CsiStatus(StatusCode.Unavailable, $"the agent isn't ready: {handshake.Readiness.Reason}");
+        }
+
+        var storageId = storageGuid.ToString("D");
+        if (CapacityRules.Scope(query.AccessibleTopology, query.Capabilities, storageId).Value is CapacityElsewhere elsewhere)
+        {
+            logger.LogDebug("GetCapacity: nothing available here: {Reason}", elsewhere.Reason);
+            return CapacityAnswer.None;
+        }
+
+        var result = await agent.CapacityAsync(cancellationToken).ConfigureAwait(false);
+        if (!ErrorMapping.TryGetReply(result, out var capacity, out var failure))
+        {
+            // Debug: the provisioner logs the failure and retries, and the readiness loop already reports an agent outage.
+            var status = ErrorMapping.Map(CsiRpc.GetCapacity, failure);
+            logger.LogDebug("GetCapacity failed: {Code} {Message}", status.Code, status.Message);
+            return status;
+        }
+
+        var answer = CapacityRules.Answer(capacity.AllocatableBytes, capacity.QuotaBytes, capacity.UsedVirtualBytes);
+        logger.LogDebug(
+            "GetCapacity on storage {StorageId}, pool {Pool}: {Available} bytes available, largest volume {Maximum} bytes",
+            storageId, capacity.Pool, answer.AvailableBytes, answer.MaximumVolumeBytes);
+        return answer;
     }
 
     /// <summary>

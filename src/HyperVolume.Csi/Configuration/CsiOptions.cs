@@ -55,7 +55,7 @@ public sealed record CsiOptions
 
     /// <summary>
     /// The Kubernetes node name (<c>--node-name</c>, else the <c>NODE_NAME</c> environment variable the DaemonSet sets
-    /// from the downward API): the orphan check reads this Node's <c>status.volumesInUse</c>. Null → orphan check disabled.
+    /// from the downward API): the Node that Node events are posted for. Null → Node events aren't sent.
     /// </summary>
     public string? NodeName { get; init; }
 

@@ -44,7 +44,8 @@ public sealed class NodeStager(
     StageTimings timings,
     TimeProvider time,
     ILogger<NodeStager> logger,
-    NodeEvents? events = null)
+    NodeEvents? events = null,
+    KubeletPathGuard? kubeletPaths = null)
 {
     public const string Operation = "NodeStage";
 
@@ -58,6 +59,11 @@ public sealed class NodeStager(
         if (string.IsNullOrEmpty(request.StagingPath) || !Path.IsPathRooted(request.StagingPath))
         {
             return Refuse(PreAttachFailure.MissingField, "staging_target_path is missing or not absolute");
+        }
+
+        if (kubeletPaths?.Check("staging_target_path", request.StagingPath) is { } outside)
+        {
+            return Refuse(PreAttachFailure.KubeletDirMismatch, outside);
         }
 
         SupportedCapability capability;

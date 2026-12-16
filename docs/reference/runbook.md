@@ -166,6 +166,7 @@ The driver log (JSON lines) should show, in order: `starting in Node mode`, `Sta
 | Log / symptom | Cause | Fix |
 |---|---|---|
 | `Startup self-check` Error: kubelet dir not shared / no `pods/` | wrong kubelet root directory, or no Bidirectional propagation | chart: `kubeletDir`; plain YAML: deploy README, "Other kubelet root directories" |
+| `Kubelet directory mismatch` Error, NodeStage `FailedPrecondition` "isn't under the driver's kubelet directory" | the chart's `kubeletDir` isn't kubelet's root directory (MicroK8s with the defaults passes the self-check through its `/var/lib/kubelet` symlink) | chart: the distribution's preset or `kubeletDir`; plain YAML: deploy README, "Other kubelet root directories" |
 | `Can't connect to the agent at vsock:2:54810` | agent not running on this VM's host, or vsock blocked from the pod network namespace | `Get-Service HyperVolumeAgent` on the host; then the `hostNetwork` note in the deploy README (chart: `node.hostNetwork=true`) |
 | `invalidKey` / `missingKey` | Secret missing, wrong or from another pool | redo step 2 (`--pool` must match the VMs' pool) |
 | `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `pool resolve --vm <name>` on the host says why; `cluster.json` (`pool` commands); the agent log names the VM and reason (`& $agent logs --level wrn --grep <vm>`) |
@@ -225,7 +226,7 @@ Never delete a `.lease` file or the `.vhdx` by hand: `volume release-lease` is t
 
 ## 3. Orphaned volume
 The driver checks every 5 minutes (first after 1 minute) for disks the agent says are attached to its VM that nothing
-uses, and logs a Warning, emits an `OrphanedVolume` Node event (once per volume per 30 minutes; §8) and counts it in
+uses (not mounted, no lock held, and still attached when it asks the agent again), and logs a Warning, emits an `OrphanedVolume` Node event (once per volume per 30 minutes; §8) and counts it in
 `hypervolume_csi_orphan_volumes` (report only, nothing is changed):
 
 ```bash
@@ -370,9 +371,10 @@ PVC (`kubectl describe pvc <pvc>`; at most one per volume and cause per 30 min) 
 
 ## 8. Readiness, metrics and events
 **Readiness.** The node pod's driver container is Ready when `/readyz` (port 9811) answers `ok`: the agent answered the
-last handshake (inventory ready, a storage ID), the startup self-check passed, the node's storage ID hasn't changed
-since the driver started, and the VM has a free SCSI slot for registration. Otherwise it answers 503 with one reason per
-line (`agent: …`, `self-check: …`, `storage ID changed from … to …`, `node registration: NodeGetInfo refuses it: no free
+last handshake (inventory ready, a storage ID), the startup self-check passed, kubelet hasn't sent a path outside the
+driver's kubelet directory, the node's storage ID hasn't changed since the driver started, and the VM has a free SCSI
+slot for registration. Otherwise it answers 503 with one reason per line (`agent: …`, `self-check: …`, `kubelet
+directory: …`, `storage ID changed from … to …`, `node registration: NodeGetInfo refuses it: no free
 SCSI slots …; add a SCSI controller`). Liveness stays process-only: a not-ready driver is never restarted, and it keeps
 serving unpublish/unstage. A DaemonSet rollout waits for each new pod to be Ready.
 
@@ -415,11 +417,27 @@ kubectl get events -n default --field-selector involvedObject.kind=Node,source=c
 | `CheckpointWarning` | the node VM can take, or has, checkpoints | §1 step 4 table |
 | `AgentWarning` | the agent reports another host with a different `cluster.json` or storage ID, Hyper-V on this node's host not answering (`hyperVUnavailable`), or this node VM saving at a host shutdown (`vmAutomaticStopSaves`) | the agent log (`& $agent logs --level wrn` on the host); `config validate` / `storage show` on each host; §11; §12 |
 | `SelfCheckFailed` | the startup self-check failed (kubelet dir, propagation, host `/dev`) | §1 step 4 table; deploy README |
+| `KubeletDirMismatch` | kubelet asked to stage or publish at a path outside the driver's kubelet directory: the chart's `kubeletDir` doesn't match kubelet's root directory (MicroK8s needs `-f values.microk8s.yaml`, k3s `-f values.k3s.yaml`); nothing is attached | `helm upgrade` with the right preset or `kubeletDir`; the DaemonSet rollout fixes it |
 | `NoFreeScsiSlots` | the node VM has no free SCSI location: new volumes can't attach | add a SCSI controller to the VM |
 
 One more reason goes on the **PVC**, not the Node (`kubectl describe pvc <pvc>`, in the PVC's namespace): `ExpansionRefused`, a
 NodeExpand the agent refused for the pool's quota, per-volume cap or volume count, the CSV's free space, or a suspended
 pool (§7). If the PV can't be read, it goes on the PV in `default` instead.
+
+**Capacity tracking** (on by default: `csiDriver.storageCapacity`). Each node's provisioner publishes one
+`CSIStorageCapacity` per StorageClass for its node's storage, refreshed every minute and owned by the node pod (a pod
+replaced by a rollout takes its objects with it; the new pod publishes again):
+
+```bash
+kubectl -n "$NS" get csistoragecapacities -o custom-columns=NAME:.metadata.name,CLASS:.storageClassName,CAPACITY:.capacity,MAXVOLUME:.maximumVolumeSize,TOPOLOGY:.nodeTopology.matchLabels
+```
+
+`CAPACITY` is what the pool can still allocate (its quota left, and the CSV's space beyond `Capacity:ReservePercent`);
+`MAXVOLUME` is the largest claim that schedules: 64 Ti with no quota (VHDXs are dynamic, so a claim may exceed the free
+space while any space beyond the reserve is left), the quota left with one, **0 when nothing is left**. A pod whose new
+claim doesn't fit stays Pending with `node(s) did not have enough free storage`: free space on the CSV, raise the
+pool's quota (`pool set <name> --quota <GB>` on a host), or delete volumes. Turn it off with
+`--set csiDriver.storageCapacity=false` (the CSIDriver field, the provisioner flags and the Role go together).
 
 **More detail from the agent (Debug for an hour).** From any host, elevated: `& $agent logs level debug` turns on
 Debug on every host; `--host <name>` limits it to one host, `--source HyperVolume.Agent.Leases` (a namespace or type) to

@@ -2,56 +2,11 @@ using HyperVolume.Csi.Agent;
 using HyperVolume.Csi.Devices;
 using HyperVolume.Csi.Hosting;
 using HyperVolume.Csi.Rules;
-using HyperVolume.Csi.Services;
+using HyperVolume.Protocol;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace HyperVolume.Csi.Staging;
-
-/// <summary>The Node's <c>status.volumesInUse</c> (kubelet's unique volume names).</summary>
-public sealed record VolumesInUse(IReadOnlySet<string> Names);
-
-/// <summary>Not running in a Kubernetes pod (no service account): the orphan check can't run.</summary>
-public sealed record NotInCluster(string Reason);
-
-/// <summary>The Node couldn't be read this time.</summary>
-public sealed record NodeLookupFailed(string Reason);
-
-public union NodeVolumesResult(VolumesInUse, NotInCluster, NodeLookupFailed);
-
-/// <summary>Reads this node's <c>status.volumesInUse</c>. A seam: tests fake the Kubernetes API.</summary>
-public interface INodeVolumesSource
-{
-    Task<NodeVolumesResult> GetVolumesInUseAsync(CancellationToken cancellationToken);
-}
-
-/// <summary>
-/// <see cref="INodeVolumesSource"/> through the driver's own in-cluster client (<see cref="KubernetesApi"/>: the pod's
-/// service account; RBAC <c>nodes get</c>, already in the node ServiceAccount's union, design §8). <c>NODE_NAME</c> comes
-/// from the downward API (<c>--node-name</c> / <c>NODE_NAME</c>).
-/// </summary>
-public sealed class KubernetesNodeVolumes(string? nodeName, KubernetesApi api) : INodeVolumesSource
-{
-    public async Task<NodeVolumesResult> GetVolumesInUseAsync(CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(nodeName))
-        {
-            return new NotInCluster("no node name (set NODE_NAME from the downward API, or --node-name)");
-        }
-
-        if (api.NotInClusterReason is { } notInCluster)
-        {
-            return new NotInCluster(notInCluster);
-        }
-
-        return (await api.GetNodeAsync(nodeName, cancellationToken).ConfigureAwait(false)).Value switch
-        {
-            KubernetesNode node => new VolumesInUse((node.Status?.VolumesInUse ?? []).ToHashSet(StringComparer.Ordinal)),
-            KubernetesApiFailure failure => new NodeLookupFailed($"reading Node {nodeName} failed: {failure.Reason}"),
-            _ => throw new InvalidOperationException(),
-        };
-    }
-}
 
 /// <summary>Timing of the orphan check: after <see cref="InitialDelay"/>, then every <see cref="Interval"/>.</summary>
 public sealed record OrphanCheckOptions(TimeSpan InitialDelay, TimeSpan Interval)
@@ -61,14 +16,16 @@ public sealed record OrphanCheckOptions(TimeSpan InitialDelay, TimeSpan Interval
 
 /// <summary>
 /// Node mode: the orphan report (design §7 "forgotten uncertain stages", §12; report only, owner decision). From the
-/// readiness loop's cached handshake, every volume attached to this VM whose device isn't mounted anywhere, whose
-/// lock isn't held and that the Node's <c>status.volumesInUse</c> doesn't list is logged at Warning with the runbook
-/// and counted (<see cref="CsiMetrics"/>). Never unstages or detaches anything. Outside a cluster it logs once that it is
-/// disabled.
+/// readiness loop's cached handshake, every volume attached to this VM whose device isn't mounted anywhere and whose
+/// lock isn't held is a candidate; candidates are confirmed by a fresh <c>handshake</c> taken after the mount and lock
+/// were looked at, and only those it still lists as attached are logged at Warning with the runbook, counted
+/// (<see cref="CsiMetrics"/>) and raised as a Node event. The confirmation exists because the cached handshake can be
+/// up to 30 s old: a volume unstaged and detached since then is no longer mounted or locked, yet still listed (a false
+/// orphan right after a pod was deleted, on a real cluster, 2026-12-16). Never unstages or detaches anything.
 /// </summary>
 public sealed class OrphanCheck(
     AgentHandshakeCache handshakes,
-    INodeVolumesSource nodeVolumes,
+    IAgentClient agent,
     IBlockDeviceLocator locator,
     IMounter mounter,
     VolumeLocks locks,
@@ -79,11 +36,6 @@ public sealed class OrphanCheck(
     ILogger<OrphanCheck> logger,
     NodeEvents? events = null) : BackgroundService
 {
-    private bool _lookupFailing;
-
-    /// <summary>Whether the check gave up for good (not in a cluster).</summary>
-    public bool Disabled { get; private set; }
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -92,11 +44,6 @@ public sealed class OrphanCheck(
             while (!stoppingToken.IsCancellationRequested)
             {
                 await RunOnceAsync(stoppingToken).ConfigureAwait(false);
-                if (Disabled)
-                {
-                    return;
-                }
-
                 await Task.Delay(options.Interval, time, stoppingToken).ConfigureAwait(false);
             }
         }
@@ -114,37 +61,9 @@ public sealed class OrphanCheck(
             return null;
         }
 
-        IReadOnlySet<string> inUse;
-        switch ((await nodeVolumes.GetVolumesInUseAsync(cancellationToken).ConfigureAwait(false)).Value)
-        {
-            case VolumesInUse found:
-                inUse = found.Names;
-                if (_lookupFailing)
-                {
-                    logger.LogInformation("Orphan check: the Node can be read again");
-                    _lookupFailing = false;
-                }
-
-                break;
-            case NotInCluster notInCluster:
-                Disabled = true;
-                logger.LogInformation("Orphan check disabled: {Reason}", notInCluster.Reason);
-                return null;
-            case NodeLookupFailed failed:
-                if (!_lookupFailing)
-                {
-                    logger.LogWarning("Orphan check skipped: {Reason} (needs RBAC nodes get); retrying every {Interval}", failed.Reason, options.Interval);
-                    _lookupFailing = true;
-                }
-
-                return null;
-            default:
-                throw new InvalidOperationException();
-        }
-
         MountTable? table = (await mounter.ReadHostMountsAsync(cancellationToken).ConfigureAwait(false)).Value as MountTable;
         var storageId = storageGuid.ToString("D");
-        var orphans = new List<string>();
+        var candidates = new List<(string VolumeId, OrphanFacts Facts)>();
         foreach (var disk in current.AttachedDisks)
         {
             if (!AgentNames.IsValid(disk.Name) || disk.Name.Length > VolumeIds.MaxNameLength)
@@ -159,24 +78,51 @@ public sealed class OrphanCheck(
                 mounted = locator.Locate(vmbus, disk.ControllerLocation).Value is BlockDevice device && table.Of(device.Number).Count > 0;
             }
 
-            var facts = new OrphanFacts(
-                mounted,
-                operations.IsRunning(volumeId) || locks.IsHeld(volumeId),
-                inUse.Contains(OrphanRules.VolumesInUseName(PluginInfo.Name, volumeId)));
-            if (OrphanRules.IsOrphan(facts))
+            var facts = new OrphanFacts(mounted, operations.IsRunning(volumeId) || locks.IsHeld(volumeId), StillAttached: null);
+            if (OrphanRules.IsCandidate(facts))
             {
-                orphans.Add(volumeId);
-                metrics.OrphansReported.Add(1);
-                events?.Report(NodeEventReasons.OrphanedVolume, volumeId,
-                    $"HyperVolume: volume {volumeId} is attached to this node (SCSI {disk.ControllerNumber}:{disk.ControllerLocation}) but nothing uses it: not mounted, not locked, not in the Node's volumesInUse. Probably a stage kubelet forgot. Runbook 'Orphaned volume': confirm no pod uses it, then unstage it by hand and detach it on the host.");
-                logger.LogWarning(
-                    "Volume {VolumeId} is attached to this VM (SCSI {Controller}:{Location}) but nothing uses it: not mounted, not locked, not in the Node's volumesInUse. Probably a stage kubelet forgot (pod deleted while kubelet was down). Runbook: confirm no pod uses it, then unstage it by hand (umount, blockdev --flushbufs, echo 1 > device/delete) and detach it on the host; nothing is done automatically",
-                    volumeId, disk.ControllerNumber, disk.ControllerLocation);
+                candidates.Add((volumeId, facts));
             }
         }
 
+        if (candidates.Count == 0)
+        {
+            metrics.SetOrphans(0);
+            logger.LogDebug("Orphan check: {Attached} attached, none orphaned", current.AttachedDisks.Count);
+            return [];
+        }
+
+        // Confirm with a handshake taken now, after the mounts and locks were looked at.
+        if ((await agent.HandshakeAsync(cancellationToken).ConfigureAwait(false)).Value is not HandshakeResponse { InventoryReady: true, StorageId: { } freshStorage } fresh)
+        {
+            logger.LogDebug("Orphan check skipped: the confirming handshake failed; {Count} candidate(s) are checked again next time", candidates.Count);
+            return null;
+        }
+
+        var stillAttached = freshStorage == storageGuid
+            ? fresh.AttachedDisks.Where(d => AgentNames.IsValid(d.Name)).Select(d => VolumeIds.Format(storageId, d.Name)).ToHashSet(StringComparer.Ordinal)
+            : [];
+        var orphans = new List<string>();
+        foreach (var (volumeId, facts) in candidates)
+        {
+            if (!OrphanRules.IsOrphan(facts with { StillAttached = stillAttached.Contains(volumeId) }))
+            {
+                logger.LogDebug("Orphan check: volume {VolumeId} was detached since the cached handshake; not an orphan", volumeId);
+                continue;
+            }
+
+            var disk = fresh.AttachedDisks.First(d => AgentNames.IsValid(d.Name) && VolumeIds.Format(storageId, d.Name) == volumeId);
+            orphans.Add(volumeId);
+            metrics.OrphansReported.Add(1);
+            events?.Report(NodeEventReasons.OrphanedVolume, volumeId,
+                $"HyperVolume: volume {volumeId} is attached to this node (SCSI {disk.ControllerNumber}:{disk.ControllerLocation}) but nothing uses it: not mounted and not locked. Probably a stage kubelet forgot. Runbook 'Orphaned volume': confirm no pod uses it, then unstage it by hand and detach it on the host.");
+            logger.LogWarning(
+                "Volume {VolumeId} is attached to this VM (SCSI {Controller}:{Location}) but nothing uses it: not mounted and not locked. Probably a stage kubelet forgot (pod deleted while kubelet was down), or a disk attached on the host by hand. Runbook: confirm no pod uses it, then unstage it by hand (umount, blockdev --flushbufs, echo 1 > device/delete) and detach it on the host; nothing is done automatically",
+                volumeId, disk.ControllerNumber, disk.ControllerLocation);
+        }
+
         metrics.SetOrphans(orphans.Count);
-        logger.LogDebug("Orphan check: {Attached} attached, {Orphans} orphaned", current.AttachedDisks.Count, orphans.Count);
+        logger.LogDebug("Orphan check: {Attached} attached, {Orphans} orphaned", fresh.AttachedDisks.Count, orphans.Count);
         return orphans;
     }
 }

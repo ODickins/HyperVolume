@@ -90,6 +90,17 @@ public sealed class ErrorMappingTests
         }
     }
 
+    [Theory]
+    [MemberData(nameof(Table))]
+    public void GetCapacity_MapsAsNodeGetInfo(
+        string result, StatusCode create, StatusCode delete, StatusCode validate, StatusCode stage, StatusCode unstage,
+        StatusCode expand, StatusCode info, string why)
+    {
+        _ = (create, delete, validate, stage, unstage, expand);
+        var status = ErrorMapping.Map(CsiRpc.GetCapacity, Failure(result));
+        Assert.True(info == status.Code, $"{result} at GetCapacity: expected {info} (as NodeGetInfo), got {status.Code} ({why})");
+    }
+
     [Fact]
     public void Table_HasARowForEveryAgentErrorCode()
     {

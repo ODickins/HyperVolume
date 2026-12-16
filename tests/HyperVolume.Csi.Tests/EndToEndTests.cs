@@ -32,7 +32,11 @@ public sealed class EndToEndTests : IDisposable
 
         var controller = await new Controller.ControllerClient(driver.Channel).ControllerGetCapabilitiesAsync(new ControllerGetCapabilitiesRequest());
         Assert.Equal(
-            [ControllerServiceCapability.Types.RPC.Types.Type.CreateDeleteVolume, ControllerServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],
+            [
+                ControllerServiceCapability.Types.RPC.Types.Type.CreateDeleteVolume,
+                ControllerServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter,
+                ControllerServiceCapability.Types.RPC.Types.Type.GetCapacity,
+            ],
             controller.Capabilities.Select(c => c.Rpc.Type));
 
         var node = await new Node.NodeClient(driver.Channel).NodeGetCapabilitiesAsync(new NodeGetCapabilitiesRequest());
@@ -106,7 +110,6 @@ public sealed class EndToEndTests : IDisposable
 
         await AssertUnimplemented(controller.ControllerPublishVolumeAsync(new ControllerPublishVolumeRequest { VolumeId = "s/v", NodeId = "n" }).ResponseAsync);
         await AssertUnimplemented(controller.ListVolumesAsync(new ListVolumesRequest()).ResponseAsync);
-        await AssertUnimplemented(controller.GetCapacityAsync(new GetCapacityRequest()).ResponseAsync);
         await AssertUnimplemented(controller.ControllerExpandVolumeAsync(new ControllerExpandVolumeRequest { VolumeId = "s/v" }).ResponseAsync);
         await AssertUnimplemented(controller.CreateSnapshotAsync(new CreateSnapshotRequest { Name = "s", SourceVolumeId = "s/v" }).ResponseAsync);
     }

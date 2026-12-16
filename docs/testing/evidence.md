@@ -176,6 +176,26 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
 - A pod with `spec.nodeName` set bypasses the scheduler, so a WaitForFirstConsumer PVC is never given a selected node
   and stays Pending; pin test pods with a `kubernetes.io/hostname` nodeSelector instead (2026-12-05)
 
+### MicroK8s (2026-12-16, MicroK8s 1.37.4 `1.37/stable` classic snap, Ubuntu 26.04, rc.8)
+- Installing the snap creates a **symlink `/var/lib/kubelet` → `/var/snap/microk8s/common/var/lib/kubelet`**
+  (`run-kubelite-with-args` checks for it), while kubelet runs with `--root-dir=${SNAP_COMMON}/var/lib/kubelet`. A
+  hostPath of `/var/lib/kubelet` therefore reaches kubelet's real directory: the chart defaults passed the startup
+  self-check (`pods/` and `plugins/` present, shared), but kubelet sent staging paths under `/var/snap/…`, which don't
+  exist inside the container. NodeStage attached the disk, `mount` exited 32, the disk was detached, and kubelet retried
+  in a loop. The driver now refuses any staging or target path outside `--kubelet-dir` before attaching.
+- **`status.volumesInUse` stays empty** on every node, even with volumes staged and published: kubelet reports only
+  attachable volumes there, and the CSIDriver has `attachRequired: false`. The orphan check no longer reads it.
+- **The orphan check raised a false `OrphanedVolume`** 29 s after a pod delete: the readiness loop's handshake at
+  08:44:43.2 still listed the volume, NodeUnstage unmounted and detached it at 08:44:43.98, and the check at 08:45:13
+  used the cached handshake (not mounted, not locked, still "attached"). Candidates are now confirmed by a fresh handshake.
+- A disk attached on the host by hand (`Add-VMHardDiskDrive`) was reported 1 min after the driver started
+  (`OrphanedVolume`, `hypervolume_csi_orphan_volumes 1`).
+- `sudo snap restart microk8s` restarts kubelet (kubelite) with volumes mounted: the pods keep running, and the new
+  kubelet calls NodeStage again for each staged volume ("already staged").
+- Timings (2 vCPU / 3 GB node VMs): a pod moved to another node was Ready 4 s after its delete; online expansion (both
+  file systems) took ~75 s from the PVC patch to `FileSystemResizeSuccessful`; a node VM reboot took ~1 min 45 s until
+  the pod ran again with its data (a short `FailedMount` "driver name … not found" until the registrar re-registered).
+
 ## Windows CI runner facts
 - NTFS updates a file's **directory-listing size lazily** while another process holds it open for writing: the size
   from `EnumerateFiles` was **0** for a log file being written (Windows CI, 2026-12-04). The `logs` command sizes files
