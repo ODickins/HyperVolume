@@ -11,6 +11,7 @@ Features that have been considered for HyperVolume but aren't in the first relea
 | [Shared volumes (ReadWriteMany)](#shared-volumes-readwritemany) | Waiting for demand |
 | [Volume snapshots](#volume-snapshots) | On the roadmap, not in the first release |
 | [Orphaned VHDX detection](#orphaned-vhdx-detection) | Nice to have, can be done by hand today |
+| [Moving the VHDX root to new storage](#moving-the-vhdx-root-to-new-storage) | Planned |
 
 ## Shared volumes (ReadWriteMany)
 
@@ -54,3 +55,28 @@ kubectl get pv
 A VHDX with no lease and no matching PersistentVolume may no longer be needed. Compare with `kubectl get pv` rather than `kubectl get pvc`: a PersistentVolume kept by the `Retain` policy has no PVC, but may still hold data you want. If several clusters share the storage, compare each pool with its own cluster (`volume list --pool <name>`).
 
 Don't delete the VHDX file by hand. The runbook explains how to check for one and [remove it safely](reference/runbook.md#a-vhdx-with-no-pv).
+
+## Moving the VHDX root to new storage
+
+Moving every volume to a new VHDX root, for example onto a new SAN, with no downtime.
+
+Today each host has a single VHDX root, set in its `agent.json`. That's fine until the storage underneath needs replacing. Moving the files by hand means stopping the workloads, and changing the root means editing and restarting every agent.
+
+Hyper-V can already move a running VM's virtual hard disks to other storage while the VM keeps running (live storage migration, as `Move-VMStorage` does). The idea is to build on that:
+
+1. **Start the move from one agent:** an administrator runs a command naming the new root. It's recorded in the shared `cluster.json`, so every agent sees the same move.
+2. **Prepare the new root:** it must be reachable from every host, with the same path on each, and have room for every volume plus the reserve.
+3. **Move the volumes:**
+   - An attached volume is moved by the agent on the host running its VM, through a live storage migration, while it holds the lease.
+   - A detached volume is copied by one agent while it holds the lease, so nothing can attach it halfway through.
+   - The lease files move with them.
+4. **Re-point every agent:** while the move is running, agents look for each volume in both roots. Once every volume has moved, every agent switches to the new root without a restart.
+5. **Clean up:** the old root is removed only after every host confirms it has switched and nothing on the old root is still in use.
+
+Some things need deciding first:
+
+- **Volume IDs:** every PersistentVolume's ID includes the storage ID, and so does its node topology, and Kubernetes doesn't let either change. The new root would therefore carry the old root's storage ID. It's the same storage moved to a new place, not a copy, so this has to be done carefully alongside the duplicate-storage checks.
+- **Checkpoints:** a volume in a checkpoint chain can't be moved safely. The move would wait for it or skip it, and report it.
+- **Interruptions:** a host failure, failover or agent restart partway through must leave each volume complete in exactly one root, and the move must be able to carry on afterwards.
+- **Limits:** how many volumes move at once, so the storage traffic doesn't slow the workloads.
+- **Quotas and pools:** these stay the same on the new root, but its space must be checked before anything moves.
