@@ -17,11 +17,14 @@ public sealed record OrphanCheckOptions(TimeSpan InitialDelay, TimeSpan Interval
 /// <summary>
 /// Node mode: the orphan report (design §7 "forgotten uncertain stages", §12; report only, owner decision). From the
 /// readiness loop's cached handshake, every volume attached to this VM whose device isn't mounted anywhere and whose
-/// lock isn't held is a candidate; candidates are confirmed by a fresh <c>handshake</c> taken after the mount and lock
-/// were looked at, and only those it still lists as attached are logged at Warning with the runbook, counted
-/// (<see cref="CsiMetrics"/>) and raised as a Node event. The confirmation exists because the cached handshake can be
-/// up to 30 s old: a volume unstaged and detached since then is no longer mounted or locked, yet still listed (a false
-/// orphan right after a pod was deleted, on a real cluster, 2026-12-16). Never unstages or detaches anything.
+/// lock isn't held is a candidate; each candidate is confirmed with <c>getVolume</c> asked after its mount and lock were
+/// looked at (the agent answers <c>attachedToCaller</c> from a live VM listing), and only those still attached are
+/// logged at Warning with the runbook, counted (<see cref="CsiMetrics"/>) and raised as a Node event. The confirmation
+/// exists because the cached handshake can be up to 30 s old, and the agent's handshake itself up to its reconciler
+/// interval (its attachedDisks come from the inventory): a volume unstaged and detached since then is no longer mounted
+/// or locked, yet still listed (false orphans right after a pod was deleted, MicroK8s, rc.8 and rc.9, 2026-12-16).
+/// A candidate the agent can't answer for skips the cycle (nothing reported, the gauge keeps its value). Never unstages
+/// or detaches anything.
 /// </summary>
 public sealed class OrphanCheck(
     AgentHandshakeCache handshakes,
@@ -92,26 +95,41 @@ public sealed class OrphanCheck(
             return [];
         }
 
-        // Confirm with a handshake taken now, after the mounts and locks were looked at.
-        if ((await agent.HandshakeAsync(cancellationToken).ConfigureAwait(false)).Value is not HandshakeResponse { InventoryReady: true, StorageId: { } freshStorage } fresh)
-        {
-            logger.LogDebug("Orphan check skipped: the confirming handshake failed; {Count} candidate(s) are checked again next time", candidates.Count);
-            return null;
-        }
-
-        var stillAttached = freshStorage == storageGuid
-            ? fresh.AttachedDisks.Where(d => AgentNames.IsValid(d.Name)).Select(d => VolumeIds.Format(storageId, d.Name)).ToHashSet(StringComparer.Ordinal)
-            : [];
-        var orphans = new List<string>();
+        // Confirm each candidate with getVolume, asked now, after its mount and lock were looked at: the agent answers
+        // attachedToCaller from a live VM listing. A handshake won't do: its attachedDisks come from the agent's
+        // inventory, refreshed every Reconciler:IntervalSeconds (10 s), and still listed a volume detached 7 s earlier
+        // (rc.9 on MicroK8s, 2026-12-16).
+        var confirmed = new List<(string VolumeId, AttachedDisk Disk, OrphanFacts Facts)>();
         foreach (var (volumeId, facts) in candidates)
         {
-            if (!OrphanRules.IsOrphan(facts with { StillAttached = stillAttached.Contains(volumeId) }))
+            var disk = current.AttachedDisks.First(d => VolumeIds.Format(storageId, d.Name) == volumeId);
+            var result = await agent.GetVolumeAsync(disk.Name, storageId, cancellationToken).ConfigureAwait(false);
+            bool stillAttached;
+            switch (result.Value)
             {
-                logger.LogDebug("Orphan check: volume {VolumeId} was detached since the cached handshake; not an orphan", volumeId);
+                case VolumeInfoResponse info:
+                    stillAttached = info.AttachedToCaller;
+                    break;
+                case AgentError { Code: ErrorCode.NotFound }:
+                    stillAttached = false;
+                    break;
+                default:
+                    logger.LogDebug("Orphan check skipped: volume {VolumeId} couldn't be confirmed ({Result}); checked again next time", volumeId, result.Value?.GetType().Name);
+                    return null;
+            }
+
+            if (!OrphanRules.IsOrphan(facts with { StillAttached = stillAttached }))
+            {
+                logger.LogDebug("Orphan check: volume {VolumeId} is no longer attached to this VM; not an orphan", volumeId);
                 continue;
             }
 
-            var disk = fresh.AttachedDisks.First(d => AgentNames.IsValid(d.Name) && VolumeIds.Format(storageId, d.Name) == volumeId);
+            confirmed.Add((volumeId, disk, facts));
+        }
+
+        var orphans = new List<string>();
+        foreach (var (volumeId, disk, _) in confirmed)
+        {
             orphans.Add(volumeId);
             metrics.OrphansReported.Add(1);
             events?.Report(NodeEventReasons.OrphanedVolume, volumeId,
@@ -122,7 +140,7 @@ public sealed class OrphanCheck(
         }
 
         metrics.SetOrphans(orphans.Count);
-        logger.LogDebug("Orphan check: {Attached} attached, {Orphans} orphaned", fresh.AttachedDisks.Count, orphans.Count);
+        logger.LogDebug("Orphan check: {Attached} attached, {Orphans} orphaned", current.AttachedDisks.Count, orphans.Count);
         return orphans;
     }
 }
