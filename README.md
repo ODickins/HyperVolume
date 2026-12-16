@@ -7,9 +7,6 @@
 
 <p align="center">An open-source Kubernetes CSI driver that gives pods persistent volumes as Hyper-V VHDX disks on native Windows volumes, from a standalone Hyper-V host to a failover cluster.</p>
 
-> [!WARNING]
-> HyperVolume is in active development and not yet ready for production use. Expect breaking changes between pre-releases, and don't trust it with data you can't afford to lose.
-
 ## Documentation
 
 - [Installing and getting started](docs/getting-started.md)
