@@ -143,10 +143,10 @@ public sealed class OrphanCheckTests : IAsyncLifetime
     }
 
     [LinuxFact]
-    public async Task ConfirmingHandshakeFails_ReportsNothing_AndKeepsTheLastCount()
+    public async Task ConfirmationFails_ReportsNothing_AndKeepsTheLastCount()
     {
         Assert.Equal([Id], await Run());
-        _h.Agent.Server.Faults.FailNextWith(HandshakeRequest.TypeName, ErrorCode.NotReady);
+        _h.Agent.Server.Faults.FailNextWith(GetVolumeRequest.TypeName, ErrorCode.NotReady);
 
         Assert.Null(await Run());
 
@@ -154,15 +154,31 @@ public sealed class OrphanCheckTests : IAsyncLifetime
     }
 
     [LinuxFact]
-    public async Task NothingToConfirm_SendsNoHandshake()
+    public async Task NothingToConfirm_AsksTheAgentNothing()
     {
         _h.Guest.Locate(_h.Model.Vms[VmA].ControllerVmbusId(0), _h.Model.Volume(PoolName, "pvc-a")!.ControllerLocation);
         _h.Mounter.Add("/var/lib/kubelet/plugins/kubernetes.io/csi/x/globalmount", _h.Guest.NumberOf("pvc-a"));
-        var before = _h.Agent.Received(HandshakeRequest.TypeName).Count;
-
         Assert.Empty((await Run())!);
 
-        Assert.Equal(before, _h.Agent.Received(HandshakeRequest.TypeName).Count);
+        Assert.Empty(_h.Agent.Received(GetVolumeRequest.TypeName));
+    }
+
+    [LinuxFact]
+    public async Task DeletedSinceTheCachedHandshake_IsNotAnOrphan()
+    {
+        _h.Model.Volume(PoolName, "pvc-a")!.AttachedTo = null;
+        _h.Model.Volumes.Remove((PoolName, "pvc-a"));
+
+        Assert.Empty((await Run())!);
+        Assert.Equal(0, _metrics.CurrentOrphans);
+    }
+
+    [LinuxFact]
+    public async Task EachCandidate_IsConfirmedWithALiveGetVolume()
+    {
+        Assert.Equal([Id], await Run());
+
+        Assert.Equal("volumeInfo", Assert.Single(_h.Agent.Received(GetVolumeRequest.TypeName)).Reply);
     }
 
 }

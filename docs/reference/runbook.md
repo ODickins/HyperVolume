@@ -226,7 +226,7 @@ Never delete a `.lease` file or the `.vhdx` by hand: `volume release-lease` is t
 
 ## 3. Orphaned volume
 The driver checks every 5 minutes (first after 1 minute) for disks the agent says are attached to its VM that nothing
-uses (not mounted, no lock held, and still attached when it asks the agent again), and logs a Warning, emits an `OrphanedVolume` Node event (once per volume per 30 minutes; §8) and counts it in
+uses (not mounted, no lock held, and still attached when it asks the agent about that volume), and logs a Warning, emits an `OrphanedVolume` Node event (once per volume per 30 minutes; §8) and counts it in
 `hypervolume_csi_orphan_volumes` (report only, nothing is changed):
 
 ```bash

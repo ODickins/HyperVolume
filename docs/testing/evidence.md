@@ -187,7 +187,10 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
   attachable volumes there, and the CSIDriver has `attachRequired: false`. The orphan check no longer reads it.
 - **The orphan check raised a false `OrphanedVolume`** 29 s after a pod delete: the readiness loop's handshake at
   08:44:43.2 still listed the volume, NodeUnstage unmounted and detached it at 08:44:43.98, and the check at 08:45:13
-  used the cached handshake (not mounted, not locked, still "attached"). Candidates are now confirmed by a fresh handshake.
+  used the cached handshake (not mounted, not locked, still "attached"). rc.9 confirmed candidates with a fresh
+  handshake and **still** reported a volume detached 7 s earlier: the agent's handshake `attachedDisks` come from its
+  inventory, refreshed every `Reconciler:IntervalSeconds` (10 s), not from a live listing. `getVolume` answers
+  `attachedToCaller` from a live listing: with it the same race (unstage 5 s before the check, twice) reported nothing.
 - A disk attached on the host by hand (`Add-VMHardDiskDrive`) was reported 1 min after the driver started
   (`OrphanedVolume`, `hypervolume_csi_orphan_volumes 1`).
 - `sudo snap restart microk8s` restarts kubelet (kubelite) with volumes mounted: the pods keep running, and the new
