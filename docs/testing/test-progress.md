@@ -4,6 +4,11 @@ Real-host and release testing for HyperVolume: what has been run, what passed, a
 were run and passed on the environment below unless a note says otherwise. Evidence collected along the way (exact
 outputs, identifiers, timings) is in [evidence.md](evidence.md).
 
+**Status: v0.1.0 released (2026-12-16)** from the rc.11 commit, after every required real-host test passed, and the
+rc.11 → v0.1.0 upgrade passed on MicroK8s. Optional: the Kubernetes external storage e2e suite on k3s (it passed on
+kubeadm). Deferred until requested (owner decisions, not release blockers): snapshots,
+ReadWriteMany (OCFS2), the VHDX-without-PV report; MSI signing (owner, 2026-12-15).
+
 **Test environment** (unless noted): one Hyper-V host `VDGL-CZC40479MP` (Windows Server, VHDX root
 `C:\ClusterStorage\Volume1\HyperVolume` on a CSV), k3s v1.37.2+k3s1 on Ubuntu 26.04 (kernel 7.0) in two node VMs:
 `setup` (control plane, VM "New Virtual Machine", ID `94daa7f0-…`) and `setup2` (agent, VM "Test VM 2", ID
@@ -89,8 +94,13 @@ path moves (chart preset `values.microk8s.yaml`; `test/chart/check-chart.sh` che
 **Run 2026-12-16 on rc.8:** MicroK8s 1.37.4 (`1.37/stable`, classic), Ubuntu 26.04.1 (kernel 7.0.0-48), four node VMs
 kadm-cp (control plane, also runs pods), kadm-w1, kadm-w2 (2 vCPU, 3 GB) and kadm-w3-g1 (12 vCPU) on one Hyper-V host,
 storage a1417ca3-…, pool `kubeadm` (own key, pattern `kadm-*`); chart `oci://ghcr.io/odickins/charts/hypervolume-csi`
-0.1.0-rc.8 with `-f values.microk8s.yaml`. The two failures led to fixes on branch `fix/microk8s-kubelet-dir-orphan`
-(not yet on a host).
+0.1.0-rc.8 with `-f values.microk8s.yaml`. The two failures led to fixes in rc.9 and rc.10, re-run below (all nine pass).
+**Later runs (2026-12-16):** each rc installed over the previous (host MSI uninstalled first, same ProductVersion;
+`microk8s helm upgrade` for the driver): rc.9 (capacity tracking, kubelet path check), rc.10 (orphan check confirmed
+with `getVolume`), **rc.11** (protocol version check): all four node pods 4/4 on `0.1.0-rc.11`, `/readyz` ok and "The
+agent is ready" on every node (the protocol check accepted the rc.11 agent), 8 `CSIStorageCapacity` objects (64Ti),
+an xfs and an ext4 claim provisioned, mounted (`/dev/sdb`, `/dev/sdc` on kadm-w3-g1), written and deleted (0 PVs
+left), no Warning or Error in any driver log.
 - [x] Driver install with `microk8s helm … -f values.microk8s.yaml`: startup self-check passes (kubelet dir is a shared
       mount with `pods/` and `plugins/`); the registrar registers (`microk8s kubectl get csinode` shows the driver, node
       ID = VM ID, topology key); `/readyz` ok. PASS: "Startup self-check passed:
@@ -909,8 +919,9 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       agent Warning "Storage ID … changed from 17869c92-… to a1417ca3-…", nodes relabelled back, plugin pods restarted,
       the old canary PVC deleted through the normal path. Cosmetic: the regenerate-id audit line quotes the new ID but
       not the old
-- [ ] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
-      storage e2e suite on kubeadm and k3s. **kubeadm done (2026-12-05, rc.4, e2e.test v1.37.3):** xfs default set 29/30
+- [x] Stage 13: two storage IDs (multi-segment); `GET_CAPACITY` with `storageCapacity: true`; Kubernetes external
+      storage e2e suite on kubeadm (k3s: optional, the next item). **Done:** multi-segment (below), capacity tracking
+      (next but one), e2e on kubeadm. **kubeadm done (2026-12-05, rc.4, e2e.test v1.37.3):** xfs default set 29/30
       (the one failure is `Dynamic PV (immediate binding)` topology: by design, Immediate binding is never provisioned,
       `--node-deployment-immediate-binding=false`); ext4 incl. `[Slow]`, immediate binding skipped: 51/51; xfs `[Serial]`:
       volume limits and "any volume data source" passed (the two scale tests skip: no performance options, no block).
@@ -927,8 +938,11 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       cross-segment pod (`writer` PVC, nodeSelector k3s-w2) stayed **Pending**: "0/3 nodes are available: 1 node(s)
       didn't match PersistentVolume's node affinity, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had
       untolerated taint(s)". **Multi-segment: PASS.** Still to do for Stage 13: capacity tracking on a real cluster
-      (implemented for rc.9, below) and the e2e suite on k3s. Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
+      (implemented for rc.9, below; PASS) and the e2e suite on k3s (optional). Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
       key) and got `InvalidKey`; copy cluster.json before starting the agent next time
+- [ ] *Optional (not a release blocker)*: the Kubernetes external storage e2e suite on k3s (`e2e.test`, the same driver
+      configs as kubeadm: `docs/testing/e2e-testdriver-xfs.yaml` / `-ext4.yaml`). k3s itself was tested by hand
+      throughout (sections 1–8, the failover cluster)
 - [x] **Capacity tracking** (implemented 2026-12-16 for rc.9; on by default, `csiDriver.storageCapacity`): after
       install, `kubectl -n hypervolume-system get csistoragecapacities` shows one object per StorageClass per node, topology
       `csi.hypervolume.io/storage=<id>`, owner the node pod, `capacity` ≈ CSV free − reserve, `maximumVolumeSize` 64Ti;
@@ -945,10 +959,26 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       (one node's objects still read 3Gi until its next refresh; the scheduler used a node whose figure was fresh);
       `--set csiDriver.storageCapacity=false` → CSIDriver false, 0 objects, Role gone, no `--enable-capacity`, a new
       ext4 claim provisioned and mounted; back to true → 8 objects. **PASS**
-- [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew
-      (protocol version check, from v0.1.0: implemented on `v0.1.0-prep`, unit-tested with a fake agent on protocol 2;
-      a real mismatch can only happen after a future protocol bump); v0.1.0. The VHDX-without-PV report is deferred until requested (owner,
-      2026-12-16, with snapshots and RWX); the runbook covers finding and removing one by hand
+- [x] Stage 14: upgrade and uninstall procedures; CSI ↔ agent version skew; v0.1.0. **Done:** version skew both ways
+      and uninstall/reinstall with a volume mounted (kubeadm, the next two items); the MSI's uninstall and major upgrade
+      (failover cluster, section 8f); rc → rc upgrades at every rc since rc.8 (MicroK8s, section 1b); the driver's
+      protocol version check (rc.11: unit-tested against a fake agent on protocol 2; a real mismatch needs a future
+      protocol bump; rc.11's own agent was accepted). The VHDX-without-PV report is deferred until requested (owner,
+      2026-12-16, with snapshots and RWX); runbook §3 covers finding and removing one by hand. The rc.11 → v0.1.0
+      upgrade and the tag: the next two items
+- [x] rc.11 → v0.1.0 on MicroK8s, once v0.1.0 is released: uninstall the rc.11 MSI on the host (an rc has the same
+      ProductVersion), install `HyperVolume.Agent-0.1.0.msi`, `microk8s helm upgrade … --version 0.1.0 -f
+      values.microk8s.yaml`; expect every node pod 4/4 on `0.1.0` with `/readyz` ok, the capacity objects back, an xfs
+      and an ext4 claim provisioned, mounted and deleted, no Warning or Error. **PASS (2026-12-16):** rc.11 MSI
+      uninstalled, 0.1.0 installed; chart revision 15 on `ghcr.io/odickins/hypervolume-csi:0.1.0`, four node pods 4/4 and
+      the resizer 2/2, `/readyz` ok and "The agent is ready" on every node, 8 capacity objects (64Ti); `v010-xfs` and
+      `v010-ext4` provisioned, mounted (`/dev/sdb`, `/dev/sdc` on kadm-w3-g1), written and deleted (0 PVs left); no
+      Warning or Error in any driver log
+- [x] Tag `v0.1.0` (releasing.md: `Version` is already `0.1.0`, no commit needed): the release run green, SHA256SUMS
+      bundle, image signature + SBOM + provenance attestations and chart signature verified; `:latest` moved; a normal
+      (not pre-) release. **PASS (2026-12-16 11:00):** tag on `4410c36` (the rc.11 commit), release run 49780102388 green,
+      SHA256SUMS bundle Verified OK, 6 checksums OK, image `sha256:e66372bd…` signed with SBOM and provenance
+      attestations, chart signed, `:latest` = that digest, GitHub "Latest" (not a pre-release)
 - [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):
       **old driver, new agent**: `helm upgrade` rc.4 → rc.3 chart: all node pods on the rc.3 image and `/readyz` ok; a new
       volume created, staged, grown online 1 → 2 GiB and deleted cleanly (side effect: rc.3's chart has ext4 off by
