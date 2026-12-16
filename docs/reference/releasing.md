@@ -75,7 +75,8 @@ version** (the notes of a pre-release say so).
 Everything else runs with `contents: read`. Concurrency: one run per tag, never cancelled. Actions are pinned by commit
 SHA; downloaded tools (helm, kubeconform, oras, actionlint) by sha256; images by digest.
 
-**Dry runs.** CI's `Release dry run` job runs `release-build.yml` on every push to a branch (version
+**Dry runs.** CI's `Release dry run` job runs `release-build.yml` on every push to a branch, except a push or pull request
+that changes only `docs/**` and `README.md` (`paths-ignore` in `ci.yml`: CI doesn't run at all then) (version
 `<Version>-dev.<CI run number>`) and keeps the artifacts for 7 days: `release-assets` (everything a release would
 attach, plus `release-notes.md`), `release-image-oci` (the image layout), and the per-job `release-image-assets`,
 `release-chart`, `release-msi`. Once `release.yml` is on the default branch, **Actions → Release → Run workflow** with

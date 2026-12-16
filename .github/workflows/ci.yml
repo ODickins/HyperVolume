@@ -1,8 +1,16 @@
 name: CI
 
+# A push or pull request that changes only the docs (docs/**, README.md) runs nothing: nothing in the build reads them.
+# A change that also touches any other file runs everything as usual.
 on:
   push:
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
 
 permissions:
   contents: read
