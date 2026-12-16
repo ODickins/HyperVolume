@@ -4,14 +4,14 @@ The node plugin and the resizer from plain YAML (kustomize-friendly). The Helm c
 [`charts/hypervolume-csi`](../../charts/hypervolume-csi/README.md) is the **source of truth** and the recommended install;
 these files are the same objects for `kubectl apply -k`. Change the chart first, then these files: CI's chart job fails
 when the chart's default render and these files differ (`test/chart/check-equivalence.sh`; the only allowed differences
-are Helm's own labels and `helm.sh/resource-policy: keep` on the CSIDriver).
+are Helm's own labels and `helm.sh/resource-policy: keep` on the CSIDriver and Namespace).
 Installation, verification and recovery procedures: [`docs/reference/runbook.md`](../../docs/reference/runbook.md).
 
 | File | What |
 |---|---|
 | `namespace.yaml` | `hypervolume-system`, Pod Security Admission `privileged` |
-| `csidriver.yaml` | `CSIDriver csi.hypervolume.io`: `attachRequired: false`, `podInfoOnMount: false`, `fsGroupPolicy: File`, `storageCapacity: false`, `Persistent` only |
-| `rbac-node.yaml` | ServiceAccount `hypervolume-csi-node`, ClusterRole + binding (the union for every container in the node pod; the file's header lists each difference from the provisioner's upstream `rbac.yaml`) |
+| `csidriver.yaml` | `CSIDriver csi.hypervolume.io`: `attachRequired: false`, `podInfoOnMount: false`, `fsGroupPolicy: File`, `storageCapacity: true`, `Persistent` only |
+| `rbac-node.yaml` | ServiceAccount `hypervolume-csi-node`, ClusterRole + binding (the union for every container in the node pod; the file's header lists each difference from the provisioner's upstream `rbac.yaml`), and the Role + binding `hypervolume-csi-node-capacity` for capacity tracking |
 | `daemonset-node.yaml` | the node DaemonSet: driver + external-provisioner (`--node-deployment`) + node-driver-registrar + livenessprobe |
 | `rbac-resizer.yaml` | ServiceAccount `hypervolume-csi-resizer`, ClusterRole + binding, leader-election Role + binding (the header compares it with external-resizer's upstream `rbac.yaml`) |
 | `deployment-resizer.yaml` | the resizer Deployment: driver `--mode resizer` (key-less) + external-resizer in trivial mode, both non-root |
@@ -39,7 +39,7 @@ kubectl apply -k deploy/kubernetes
 
 ## Versions
 - Kubernetes **1.35 or later** (the oldest upstream-supported minor on 2026-12-03; 1.37 is the latest). Linux nodes
-  only; kubeadm and k3s.
+  only; kubeadm, k3s and MicroK8s (kubelet directory: below).
 - Sidecars, pinned by tag **and** digest (multi-arch index) in `daemonset-node.yaml`:
 
 | Sidecar | Version | Digest |
@@ -107,8 +107,8 @@ on k3s `sudo k3s ctr images import -`).
   resizer 10m, 32Mi / 256Mi.
 - `priorityClassName: system-node-critical`, tolerations `operator: Exists` (runs on every Linux node, tainted or not),
   `RollingUpdate` with `maxUnavailable: 1`, `terminationGracePeriodSeconds: 120`.
-- vsock from the pod network namespace is expected to work (vsock isn't network-namespaced on current kernels) but
-  is **unverified**; if the driver logs `Can't connect to the agent` on a node where `socat - VSOCK-CONNECT:2:54810`
+- vsock works from the pod network namespace (vsock isn't network-namespaced on current kernels; verified on k3s
+  without `hostNetwork`). If the driver still logs `Can't connect to the agent` on a node where `socat - VSOCK-CONNECT:2:54810`
   works from the host, add `hostNetwork: true` and `dnsPolicy: ClusterFirstWithHostNet` to the pod spec (and pick
   ports free on the host).
 

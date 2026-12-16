@@ -51,7 +51,7 @@ The agent runs as the `HyperVolumeAgent` service. Its main parts:
 - **Leases** (`LeaseStore`): a `<name>.lease` file beside each disk records which VM holds it. Leases are how hosts that share storage stay coordinated.
 - **Reconciler** (`VolumeReconciler`): every few seconds it reads the host's VMs, renews leases for running VMs, detaches disks from VMs that are off, cleans up expired leases, and publishes an inventory snapshot.
 - **Configuration** (`Cluster/`, `Configuration/`): per-host `agent.json` plus a shared `cluster.json` on the storage, polled and applied live.
-- **Command line** (`Cli/` and each area's `*Command`): `configure`, `config`, `storage`, `pool`, `auth`, `volume`, `logs`, `support`.
+- **Command line** (`Cli/` and each area's `*Command`): `configure`, `config`, `storage`, `defender`, `pool`, `auth`, `volume`, `logs`, `support`, and `shell` (the interactive console).
 
 ### The storage is the database
 
@@ -84,7 +84,7 @@ Its main parts:
 - **Rules** (`Rules/`): every safety decision as a pure function with no I/O, tested with tables. Change a rule and its table together.
 - **Devices** (`Devices/`): finding the disk in sysfs by VMBus controller ID and LUN, inspecting it, mkfs, mount and per-volume locks.
 - **Staging** (`Staging/`): NodeStage, NodeUnstage, publish, expand, stats, the orphan check, readiness, metrics and Node events.
-- **Provisioning** (`Provisioning/`): CreateVolume, DeleteVolume, ValidateVolumeCapabilities.
+- **Provisioning** (`Provisioning/`): CreateVolume, DeleteVolume, ValidateVolumeCapabilities, GetCapacity.
 
 The volume ID is `<storage ID>/<name>`, and the node's topology key `csi.hypervolume.io/storage` is the storage ID, so volumes only schedule where their storage is reachable.
 
@@ -103,7 +103,7 @@ Until v0.1.0 final the protocol changes freely at version 1: no back-compat code
 - Checkpoint differencing disks (`.avhdx`) are never removed, merged, deleted or detached.
 - A pool is the trust boundary. No operation crosses pools.
 - Every request except `ping` needs both the VM's identity and its pool's key. A key, or any part of it, is never logged.
-- Replies to a VM never include host paths, the host's full name, other pools' or hosts' details, or raw Hyper-V error text.
+- Replies to a VM never include host paths, the host's full name, other pools' or hosts' details (apart from the short names of the VM and host holding a volume in the caller's own pool), or raw Hyper-V error text.
 - Nothing is created under the root while the root is unavailable.
 - Volume names are validated, never sanitised.
 

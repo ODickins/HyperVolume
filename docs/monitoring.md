@@ -12,6 +12,8 @@ The CSI driver on each node is **Ready** only when all of these are true:
 
 - the host's agent answered its last check-in and knows about this VM;
 - the driver's startup self-check passed (the kubelet folder, mount propagation and the host's `/dev`);
+- kubelet hasn't used a folder outside the chart's `kubeletDir`;
+- the node can register: the VM has a free SCSI slot, or already has HyperVolume disks attached;
 - the storage the node can reach hasn't changed since the driver started.
 
 ```powershell
@@ -38,17 +40,18 @@ Every driver pod serves Prometheus metrics at `/metrics` on port 9811. Labels ne
 | `hypervolume_csi_agent_request_duration_seconds` | `request`, `result` | Every request to the agent: `ok`, the agent's error code, or a connection problem |
 | `hypervolume_csi_handshake_warnings` | `code` | Warnings from the agent (`checkpointsEnabled`, `hasCheckpoints`, `configOutOfSync`, `storageIdMismatch`, `hyperVUnavailable`, `vmAutomaticStopSaves`) |
 | `hypervolume_csi_orphan_volumes` | | Volumes attached to the node that nothing uses |
+| `hypervolume_csi_orphan_volumes_reported_total` | | Times an unused attached volume was reported (one per volume per check) |
 | `hypervolume_csi_scsi_free_slots`, `hypervolume_csi_volumes_attached`, `hypervolume_csi_volumes_max` | | The VM's free SCSI slots, and attached and maximum volumes |
 | `hypervolume_csi_pool_quota_bytes`, `hypervolume_csi_pool_used_virtual_bytes` | | The pool's quota (if it has one) and how much is allocated |
 | `hypervolume_csi_agent_connections`, `hypervolume_csi_agent_waiting` | | Connections to the agent, and requests waiting for one |
-| `hypervolume_csi_node_events_total` | `reason` | Node events raised (see below) |
+| `hypervolume_csi_node_events_total` | `reason` | Kubernetes events raised, on the Node or a PVC (see below) |
 
 ### Prometheus Operator
 
 If your cluster runs the Prometheus Operator, the chart can add a `PodMonitor` that scrapes the drivers and a `PrometheusRule` with the alerts below:
 
 ```powershell
-helm upgrade hypervolume oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system --reuse-values --set metrics.podMonitor.enabled=true --set metrics.prometheusRule.enabled=true
+helm upgrade hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system --reset-then-reuse-values --set metrics.podMonitor.enabled=true --set metrics.prometheusRule.enabled=true
 ```
 
 Both are only created when the operator's resource types exist in the cluster. If your Prometheus picks up monitors by label, add that label under `metrics.podMonitor` (see the chart's README).
@@ -80,6 +83,7 @@ kubectl get events -n default --field-selector involvedObject.kind=Node,source=c
 | `AgentWarning` | Another Hyper-V host has a different configuration or storage ID (see the agent log), Hyper-V on the node's host isn't answering, or the node VM is set to be saved at a host shutdown. The event's message says which, and what to do |
 | `SelfCheckFailed` | The startup self-check failed: the kubelet folder, mount propagation or the host's `/dev` |
 | `NoFreeScsiSlots` | The node VM has no free SCSI slot, so new volumes can't attach |
+| `KubeletDirMismatch` | Kubelet uses a different folder from the chart's `kubeletDir`, so the driver refuses to attach or mount volumes. Set `kubeletDir` to kubelet's folder (on MicroK8s, use `values.microk8s.yaml`) |
 
 A refused resize is reported on the PVC instead, as `ExpansionRefused`: the pool's quota or limits, free space on the storage, or a suspended pool. See it with `kubectl describe pvc <name>`.
 

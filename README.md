@@ -18,6 +18,7 @@
 - [Security and key management](docs/security.md)
 - [Monitoring](docs/monitoring.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [Future enhancements](docs/future-enhancements.md)
 - [Changelog](CHANGELOG.md)
 
 ## Why
@@ -39,7 +40,7 @@ The main goal is that HyperVolume never touches a VHDX file whose state it doesn
 - **Seamless volumes:** create, delete, move and resize as smoothly as on any cloud provider.
 - **Secure by design:** nothing is exposed on the network, and anything that must be exposed (such as the Hyper-V socket between VM and host) is authenticated.
 
-Volume snapshots and shared (ReadWriteMany) volumes are deferred until there is demand for them: building and testing them would take a lot of time for little benefit today, and shared volumes would also need fencing (STONITH) decisions, where a fault could affect neighbouring workloads.
+Volume snapshots and shared (ReadWriteMany) volumes are not in the first release. Snapshots are on the roadmap; shared volumes are deferred until there is demand for them, because they would need fencing (STONITH) decisions, where a fault could affect neighbouring workloads. See [Future enhancements](docs/future-enhancements.md).
 
 ## How it works
 
@@ -80,7 +81,7 @@ The guest and host communicate over **Hyper-V sockets** (AF_VSOCK in the guest, 
 A pool is the trust boundary: one pool per Kubernetes cluster, each with its own folder of VHDX files. Nothing a VM asks for ever crosses into another pool, which keeps, for example, development, UAT and production apart.
 
 - **Keyed authentication:** every pool has its own key, which can be rotated with no downtime (the old key keeps working for a grace period while the cluster picks up the new one).
-- **Quotas:** a size limit per pool, so clusters can't overcommit the shared storage.
+- **Quotas:** a limit per pool on the total maximum size of its volumes, so one cluster can't take all the shared storage.
 - **Pattern-based assignment:** VMs join a pool by name pattern (for example `prod-k3s-*`), so a cluster's nodes stay together without per-VM setup.
 
 ## Command line
@@ -102,7 +103,7 @@ These are the expected requirements and may be refined as development progresses
 - Helm, to install the chart
 
 **Kubernetes nodes**
-- Generation 2 Linux VMs running on those hosts
+- Linux VMs with a SCSI controller running on those hosts (Generation 2 recommended)
 - Linux kernel 5.10 or later, with the `hv_sock` module available (included in most modern distributions)
 
 ## Building from source
@@ -125,7 +126,7 @@ This builds `ghcr.io/odickins/hypervolume-csi:<version>` locally. Nothing is pus
 
 ## Contributing
 
-Contributions are very welcome, whether that's code, testing on different Hyper-V and Kubernetes setups, documentation, or ideas. Open an issue to discuss a change, or send a pull request. The [architecture guide](docs/architecture.md) explains how the pieces fit together.
+Contributions are very welcome, whether that's code, testing on different Hyper-V and Kubernetes setups, documentation, or ideas. Open an issue to discuss a change, or send a pull request. Before requesting a feature, check [Future enhancements](docs/future-enhancements.md) first. The [architecture guide](docs/architecture.md) explains how the pieces fit together.
 
 If you run Kubernetes on Hyper-V and have opinions about how storage should work, I'd love to hear them.
 

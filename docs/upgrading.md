@@ -35,8 +35,10 @@ Always upgrade the agents first, then the Helm chart.
 2. Once every host is on the new version, upgrade the chart to the same version:
 
    ```powershell
-   helm upgrade hypervolume oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system --reuse-values
+   helm upgrade hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system --reset-then-reuse-values
    ```
+
+   `--reset-then-reuse-values` keeps the values you set before and picks up the new chart's defaults for everything else. `hypervolume-csi` is the release name from the installation guide; if you used another, `helm list -n hypervolume-system` shows it.
 
    The driver pods are replaced one node at a time. Check they're all running again:
 
@@ -49,11 +51,11 @@ Always upgrade the agents first, then the Helm chart.
 1. Uninstall the CSI driver from the cluster with Helm:
 
    ```powershell
-   helm uninstall hypervolume --namespace hypervolume-system
+   helm uninstall hypervolume-csi --namespace hypervolume-system
    ```
 
 2. On every Hyper-V host, uninstall **HyperVolume Agent** from Control Panel, under **Programs and Features**.
 
 Uninstalling a version that has the `defender` command also removes the Microsoft Defender exclusion HyperVolume added for the VHDX folder (never one you added yourself).
 
-Uninstalling never deletes your data. The VHDX folder, with its volumes, pool keys and shared configuration, stays on the storage, along with each host's `agent.json` and logs. The `hypervolume-system` namespace and its Secret stay in the cluster too. Delete them yourself if you no longer need them.
+Uninstalling never deletes your data. The VHDX folder, with its volumes, pool keys and shared configuration, stays on the storage, along with each host's `agent.json` and logs. The `hypervolume-system` namespace, its Secret and the CSIDriver object (`csi.hypervolume.io`) stay in the cluster too. Delete them yourself if you no longer need them, but the CSIDriver only once no HyperVolume PersistentVolume remains.

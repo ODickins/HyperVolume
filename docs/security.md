@@ -38,7 +38,7 @@ To make sure no VM gets disks until you've assigned it to a pool, turn off the d
 - It only creates, attaches and deletes VHDX files inside its configured VHDX folder, and only for VMs on its allow-list.
 - It only deletes a volume when asked to explicitly, and only when no VM has it attached and no lease holds it.
 - It never touches a checkpoint's differencing disk (`.avhdx`), so it can't lose data written since a checkpoint.
-- Its replies to a VM never include host paths, the host's full name, or details of other pools or hosts. The full detail goes into the agent's log on the host.
+- Its replies to a VM never include host paths, the host's full name, or details of other pools or hosts, apart from the short names of the VM and host holding a volume in the caller's own pool. The full detail goes into the agent's log on the host.
 
 ## Pool keys
 
@@ -104,7 +104,7 @@ Never delete a key file to "reset" it. The agent won't silently create a new key
 
 - **Administrators are trusted.** Anyone with administrator rights on a Hyper-V host can read every pool's key and change any configuration. Keep that group small.
 - **Agent settings.** The installer restricts `C:\ProgramData\HyperVolume`, which holds `agent.json`, to SYSTEM and Administrators (Users can read it). `agent.json` decides which folder the agent manages.
-- **The VHDX folder.** The folders HyperVolume creates (pool folders, `_keys`, `_config`, `_hosts`, `_support`) are restricted to SYSTEM and Administrators. Don't loosen them.
+- **The VHDX folder.** The folders HyperVolume creates (pool folders, `_keys`, `_config`, `_hosts`, `_support`) are restricted to SYSTEM and Administrators when they're created. Hyper-V adds its own entries to a pool folder when it first attaches a disk from it, which is expected; nothing secret is kept there. Don't loosen any of them yourself.
 - **Clocks.** Leases expire by wall-clock time across hosts, so keep every host's clock in sync (domain time or NTP).
 - **Antivirus.** The installer adds a Microsoft Defender Antivirus exclusion for the VHDX folder, through the agent's `defender add` command (`DEFENDEREXCLUSION=0` opts out). Only the installer and the `defender` command change Defender's settings; the agent service never does. What HyperVolume added is recorded in `defender.json` beside `agent.json`, every change is written to the audit log, and `defender remove` (run at uninstall) removes only those entries, never an exclusion an administrator added.
 - **Support snapshots.** Snapshots and packs mask secrets and scrub pool keys, but they still contain the host's configuration and logs. They're readable only by administrators. Check what you send.

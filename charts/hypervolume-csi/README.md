@@ -6,7 +6,7 @@ external-resizer in trivial mode), the `CSIDriver`, RBAC and StorageClasses. Des
 operations: [`docs/reference/runbook.md`](../../docs/reference/runbook.md).
 
 - Chart `version` and `appVersion` = the product `Version` in `Directory.Build.props` (CI checks it).
-- Kubernetes **≥ 1.35**, Linux nodes that are Hyper-V VMs, kubeadm or k3s. One release per cluster (cluster-scoped
+- Kubernetes **≥ 1.35**, Linux nodes that are Hyper-V VMs, kubeadm, k3s or MicroK8s. One release per cluster (cluster-scoped
   objects with fixed names), installed into `hypervolume-system`.
 - The chart is the **source of truth** for the deployment; [`deploy/kubernetes`](../../deploy/kubernetes) is the same
   thing as plain YAML for `kubectl apply -k`, and CI fails when the two differ (`test/chart/check-equivalence.sh`).
@@ -245,7 +245,7 @@ provisions an `Immediate` claim) and `parameters` (only `csi.storage.k8s.io/fsty
 
 ## Development
 - `test/chart/check-chart.sh [<out dir>]` runs every static check CI runs (version, `helm lint --strict` for the
-  default, k3s and `ci/all-on-values.yaml` values, `helm template` + `kubeconform -strict` for 1.35.0 and 1.37.0, the
+  default, k3s, MicroK8s and `ci/all-on-values.yaml` values, `helm template` + `kubeconform -strict` for 1.35.0 and 1.37.0, the
   render guards, the equivalence check, the RBAC diff); `test/resizer/run-resizer-startup.sh --chart <out dir>/kubeadm.yaml`
   starts the pinned external-resizer with the chart's resizer arguments.
 - A change to the deployment goes into the chart first, then into `deploy/kubernetes`; `test/chart/check-equivalence.sh`

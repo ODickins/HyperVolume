@@ -8,7 +8,7 @@ Everything we write is C#. Go, Helm and the other CLIs below are **tools only**:
 | Tool | Version | Needed for | Windows | Linux |
 |---|---|---|---|---|
 | .NET SDK | **11.0.100** (pinned in `global.json`, `rollForward: latestFeature`) | building everything | required | required |
-| PowerShell | 7.x | `build.ps1` | built in (`pwsh` recommended) | required for `build.ps1` |
+| PowerShell | 7.x | `build.ps1` (Windows only), `build-csi.ps1` | required (install it: Windows ships only 5.1, which both scripts refuse) | only for `build-csi.ps1` |
 | Git | any recent | source control | required | required |
 | GitHub CLI (`gh`) | any recent | PRs and releases | optional | optional |
 | WiX Toolset SDK | 7.0.1 (`global.json` `msbuild-sdks`) | the agent MSI | restored automatically by the build; no install. WiX v7's Open Source Maintenance Fee EULA (https://docs.firegiant.com/wix/osmf/) is accepted in `installer/HyperVolume.Installer/HyperVolume.Installer.wixproj` (`<AcceptEula>wix7</AcceptEula>`; without it the build stops with `WIX7015`). The fee applies to whoever *builds* with WiX as part of revenue-generating activity with ≥ US$10,000 annual revenue, not to those who install the MSI: build releases in the project's CI. CI builds the MSI and uploads it as an artifact | n/a (MSI builds on Windows only) |
@@ -102,7 +102,7 @@ tar -xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint && mv actionlint ~/.loc
 #   shellcheck-v0.11.0.linux.x86_64.tar.xz, sha256 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198.
 actionlint                                             # from the repo root: every workflow
 
-# PowerShell 7 for build.ps1 (snap or packages.microsoft.com)
+# PowerShell 7 for build-csi.ps1 (snap or packages.microsoft.com)
 sudo snap install powershell --classic
 
 # kubectl: https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/
@@ -159,4 +159,4 @@ bash capture-sysfs.sh            # writes ./hypervolume-sysfs-capture.tar.gz
 
 ## Runtime requirements (not development tools)
 - **Hyper-V hosts (agent):** Windows Server with the Hyper-V role; the VHDX root on a Cluster Shared Volume (or a local folder on a standalone host); host clocks in sync (domain time or NTP). The MSI installs the service and registers the Hyper-V socket service GUID.
-- **Kubernetes node VMs (CSI):** Linux VMs on those hosts, with at least one SCSI controller and checkpoints disabled (`Set-VM -CheckpointType Disabled`). Supported distributions: kubeadm and k3s. Kubernetes ≥ 1.35 (above); guest kernel ≥ 5.10. The CSI image carries its own `xfsprogs` (7.0.1; the options need ≥ 6.13), `e2fsprogs` (1.47.4) and `util-linux` (2.42.3). The pinned mkfs options need guest kernel ≥ 5.10 (xfs `bigtime`/`inobtcount`); every newer default-on feature is pinned off (xfs `rmapbt`, `nrext64` 5.19, `exchange` 6.10, `parent` 6.12, `metadir` 6.13; ext4 `orphan_file` 5.15, `metadata_csum_seed`), and the on-disk features were compared identical to bookworm's xfsprogs 6.1 / e2fsprogs 1.47.0 output (2026-12-03). Not yet mounted on a real 5.10 kernel: the feature flags are all ones 5.10 supports.
+- **Kubernetes node VMs (CSI):** Linux VMs on those hosts, with at least one SCSI controller and checkpoints disabled (`Set-VM -CheckpointType Disabled`). Supported distributions: kubeadm, k3s and MicroK8s. Kubernetes ≥ 1.35 (above); guest kernel ≥ 5.10. The CSI image carries its own `xfsprogs` (7.0.1; the options need ≥ 6.13), `e2fsprogs` (1.47.4) and `util-linux` (2.42.3). The pinned mkfs options need guest kernel ≥ 5.10 (xfs `bigtime`/`inobtcount`); every newer default-on feature is pinned off (xfs `rmapbt`, `nrext64` 5.19, `exchange` 6.10, `parent` 6.12, `metadir` 6.13; ext4 `orphan_file` 5.15, `metadata_csum_seed`), and the on-disk features were compared identical to bookworm's xfsprogs 6.1 / e2fsprogs 1.47.0 output (2026-12-03). Not yet mounted on a real 5.10 kernel: the feature flags are all ones 5.10 supports.

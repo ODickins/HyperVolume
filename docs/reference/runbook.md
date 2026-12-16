@@ -27,7 +27,7 @@ volume ID (`kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'`) is `<st
 ## 1. Install
 
 ### Prerequisites
-- Kubernetes **≥ 1.35** (kubeadm or k3s), Linux nodes that are Hyper-V VMs, guest kernel ≥ 5.10, each VM with a SCSI
+- Kubernetes **≥ 1.35** (kubeadm, k3s or MicroK8s), Linux nodes that are Hyper-V VMs, guest kernel ≥ 5.10, each VM with a SCSI
   controller (Gen 2 VMs have one) and **checkpoints disabled**:
   ```powershell
   Get-VM <node-vm> | Set-VM -CheckpointType Disabled
@@ -62,7 +62,7 @@ Get-Service HyperVolumeAgent        # Running
 The MSI also adds a Microsoft Defender Antivirus exclusion for the VHDX root (`& $agent defender show` checks it; opt out
 with `DEFENDEREXCLUSION=0`, and with another antivirus product exclude the root there: §13).
 
-Pools: one pool per Kubernetes cluster (README "Configuration", `cluster.json`). The default pool is used unless the
+Pools: one pool per Kubernetes cluster (README "Pools"; configured in `cluster.json`). The default pool is used unless the
 cluster's VMs are matched by a pool override; `Reconciler.AllowedVmNamePatterns` must include the node VMs. Manage pools
 with `& $agent pool list|add|set|add-pattern|…` rather than editing the file (`& $agent pool --help`), and check where a
 node VM lands with `& $agent pool resolve --vm <name>`.
@@ -171,7 +171,7 @@ The driver log (JSON lines) should show, in order: `starting in Node mode`, `Sta
 | `invalidKey` / `missingKey` | Secret missing, wrong or from another pool | redo step 2 (`--pool` must match the VMs' pool) |
 | `handshakeRefused` (`noPool`, `vmNotAllowed`, …) | VM not assigned a pool or not on the allow-list | `pool resolve --vm <name>` on the host says why; `cluster.json` (`pool` commands); the agent log names the VM and reason (`& $agent logs --level wrn --grep <vm>`) |
 | provisioner container restarting, log `Failed to get node info` | agent not ready within 60 s of start (e.g. a brand-new VM the agent hasn't inventoried yet) | wait; it settles once the agent's inventory includes the VM |
-| `checkpointsEnabled` / `hasCheckpoints` warnings (and a `CheckpointWarning` Node event) | node VM can take checkpoints | `Set-VM -CheckpointType Disabled`; remove existing checkpoints (README "Backups and checkpoints") |
+| `checkpointsEnabled` / `hasCheckpoints` warnings (and a `CheckpointWarning` Node event) | node VM can take checkpoints | `Set-VM -CheckpointType Disabled`; remove existing checkpoints (README "Live migration and backups") |
 | `vmAutomaticStopSaves` warning (and an `AgentWarning` Node event) | the node VM's automatic stop action is Save | `Set-VM -AutomaticStopAction ShutDown` (§12) |
 | node pod 3/4 Ready: the driver container isn't Ready | `/readyz` failing: agent not ready, self-check failed, storage ID changed, or no free SCSI slots (no controller) | read the reasons (`readyz` above, or the driver log); §8 |
 
@@ -410,7 +410,7 @@ PVC (`kubectl describe pvc <pvc>`; at most one per volume and cause per 30 min) 
 |---|---|---|
 | `OutOfRange`: `agent: quotaExceeded: …` or `insufficientSpace` — *"the PVC stays FileSystemResizePending and kubelet retries"* | the pool's quota or per-volume cap (`MaxVolumeGB`; the message says which), or the CSV's free space (beyond the reserve), doesn't allow the increase | raise the limit (`pool set <name> --quota <GB>` / `--max-volume <GB>`, see `pool list`) or free space on the CSV; kubelet retries by itself. The PV already shows the new size (trivial mode) and a PVC can't be lowered, so fix the space |
 | `Unavailable`: `agent: poolSuspended` | an administrator suspended the pool (`pool list` shows SUSPENDED) | `pool set <name> --resume` (omit the name for the default pool) when the maintenance is over; kubelet retries |
-| `Unavailable`: `agent: inCheckpointChain` | a checkpoint chains the disk | merge or delete the checkpoint (README "Backups and checkpoints") |
+| `Unavailable`: `agent: inCheckpointChain` | a checkpoint chains the disk | merge or delete the checkpoint (README "Live migration and backups") |
 | `Aborted`: *"… still shows N bytes … after a capacity rescan"* | the guest didn't see the grown disk yet | retried automatically; if it persists, `echo 1 > /sys/class/block/sdX/device/rescan` on the node and check `dmesg` |
 | `FailedPrecondition`: *"every mount of the volume is read-only"* | the filesystem was remounted read-only after errors | check the node's kernel log; the volume needs repair (its health shows `FilesystemReadOnly`) |
 | `Internal`: *"growing the xfs/ext4 filesystem … failed"* | `xfs_growfs`/`resize2fs` failed | the driver log has the tool's output |
@@ -603,8 +603,8 @@ host's VMs can't be listed, when the lease's host is live (release it there), or
 VM resource for that VM. It also refuses without `--force` when the failover cluster can't be asked or the lease host's status file exists but
 can't be read. It deletes the lease only if it is still exactly what it checked.
 
-A Warning "pinned by host X, which has had no live status for over an hour" (from any host's agent; also in
-`volume show`, with that host's last heartbeat) means a pinned lease's host is down: if that host won't come back,
+A Warning "The lease on volume V is pinned for VM … by host X, which has had no live status since T" (from any host's
+agent, once that has lasted an hour; `volume show` also gives that host's last heartbeat) means a pinned lease's host is down: if that host won't come back,
 release the lease as above.
 
 A saved VM can be quick-migrated (`Move-ClusterVirtualMachineRole … -MigrationType Quick`, or its role moved): the

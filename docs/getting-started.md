@@ -42,7 +42,14 @@ msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="C:\ClusterStorage\Volume1\Hy
 
 Without `VHDROOT`, the folder defaults to `C:\ClusterStorage\Volume1\HyperVolume`. The installer creates the folder if it's missing, but its parent (the Cluster Shared Volume or disk) must already exist.
 
-The installer also adds a Microsoft Defender Antivirus exclusion for the VHDX folder, so neither real-time nor scheduled scans read the volumes, leases, keys and settings there. To leave Defender alone, add `DEFENDEREXCLUSION=0` to the `msiexec` command. If you use another antivirus product, exclude the VHDX folder from its on-access and scheduled scans yourself. Check the exclusion with `.\HyperVolume.Agent.exe defender show` (see [Command line](command-line.md#defender)).
+> [!NOTE]
+> **By default, the MSI adds a Microsoft Defender Antivirus exclusion for the `VHDROOT` folder**, so neither real-time nor scheduled scans read the volumes, leases, keys and settings there. To install without the exclusion, pass `DEFENDEREXCLUSION=0`:
+>
+> ```powershell
+> msiexec /i HyperVolume.Agent-<version>.msi VHDROOT="C:\ClusterStorage\Volume1\HyperVolume" DEFENDEREXCLUSION=0 /qn
+> ```
+>
+> Pass it again on every upgrade or repair, otherwise the exclusion is added then. If you use another antivirus product, exclude the folder from its on-access and scheduled scans yourself. Check the exclusion with `.\HyperVolume.Agent.exe defender show` (see [Command line](command-line.md#defender)).
 
 Check the service is running:
 
@@ -105,15 +112,22 @@ Delete `hypervolume-setup.yaml` afterwards, because it contains the key. Anyone 
 ### Install the chart
 
 ```powershell
-helm install hypervolume oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system
+helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system
 ```
 
 Replace `<version>` with the release you want, for example `0.1.0`. The chart installs the CSI driver on every node and two StorageClasses: `hypervolume-xfs` and `hypervolume-ext4`. A PVC picks the filesystem it wants with `storageClassName`. To leave one of them out, add `--set storageClasses.ext4.enabled=false` (or `xfs`).
 
+> [!IMPORTANT]
+> **MicroK8s:** the snap keeps kubelet's folder at `/var/snap/microk8s/common/var/lib/kubelet` instead of `/var/lib/kubelet`, so the chart's default doesn't work there. The chart ships the right setting in [`values.microk8s.yaml`](../charts/hypervolume-csi/values.microk8s.yaml). Download that file and add `-f values.microk8s.yaml` to the `helm install` command, or set the same value directly:
+>
+> ```powershell
+> helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system --set kubeletDir=/var/snap/microk8s/common/var/lib/kubelet
+> ```
+
 To make HyperVolume the cluster's default storage, so that a PVC without a `storageClassName` gets a HyperVolume disk, make one of the two classes the default, for example with `--set storageClasses.xfs.isDefault=true` (or `storageClasses.ext4.isDefault=true`; only one can be the default):
 
 ```powershell
-helm install hypervolume oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system --set storageClasses.xfs.isDefault=true
+helm install hypervolume-csi oci://ghcr.io/odickins/charts/hypervolume-csi --version <version> --namespace hypervolume-system --set storageClasses.xfs.isDefault=true
 ```
 
 Only one StorageClass should be the default. If another one already is (k3s ships `local-path` as its default), remove its default flag:

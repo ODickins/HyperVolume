@@ -576,7 +576,7 @@ and running; `logs list` and `logs --since 30m --level wrn --no-pager` on the ho
       … which had lapsed for 109 s (… last renewed … by host TEST-NODE1)"
 - [x] Windows-only tests pass in CI (`PreshutdownTests`, `CimOptions_CarryTheTimeoutAndTheToken`)
 
-## 8b. Physical failover cluster with an iSCSI-backed CSV (waiting for hardware)
+## 8b. Physical failover cluster with an iSCSI-backed CSV
 - [x] **Every host points at the same storage** — PASS on rc.6 (2026-12-13, owner): both cluster hosts show the same
       `VHDX root` and `Storage ID`. Check (first, before any fault test): on each host run `HyperVolume.Agent.exe
       storage show` (no elevation needed; also from the console). The `VHDX root` path and the `Storage ID` must be
