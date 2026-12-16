@@ -5,7 +5,7 @@
 #   kept      persistentvolumes get/list/watch/create/patch/delete, persistentvolumeclaims get/list/watch/update,
 #             storageclasses get/list/watch, events list/watch/create/update/patch: the provisioner's core loop.
 #   kept      csinodes and nodes get/list/watch: the provisioner uses static Node/CSINode objects in
-#             --node-deployment mode, but the driver reads its own Node (orphan check: nodes get) and the
+#             --node-deployment mode, but the driver reads its own Node (its UID for Node events: nodes get) and the
 #             design's union keeps the provisioner's non-node-deployment needs, so a flag change can't break it.
 #   omitted   volumesnapshots / volumesnapshotcontents: no snapshot support; the orphan-finalizer sweep is
 #             disabled with --snapshot-orphan-sweep-interval=0, and a PVC with a snapshot dataSource fails anyway.

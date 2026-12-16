@@ -20,6 +20,12 @@ public enum PreAttachFailure
 
     /// <summary>The host mount table (<c>findmnt --task 1</c>) couldn't be read, so the staging path can't be looked at: <c>Unavailable</c>.</summary>
     MountTableUnavailable,
+
+    /// <summary>
+    /// The staging path isn't under the driver's <c>--kubelet-dir</c> (<see cref="KubeletPathRules"/>: the DaemonSet's
+    /// kubeletDir doesn't match kubelet's root directory): <c>FailedPrecondition</c>, before anything is attached.
+    /// </summary>
+    KubeletDirMismatch,
 }
 
 /// <summary>Where NodeStage stopped after <c>attachVolume</c> succeeded (<c>alreadyAttached</c> true or false).</summary>
@@ -175,6 +181,7 @@ public static class NodeStageRules
         PreAttachFailure.UnsupportedCapability => StatusCode.InvalidArgument,
         PreAttachFailure.VolumeBusy => StatusCode.Aborted,
         PreAttachFailure.MountTableUnavailable => StatusCode.Unavailable,
+        PreAttachFailure.KubeletDirMismatch => StatusCode.FailedPrecondition,
         _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, null),
     };
 

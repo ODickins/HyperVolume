@@ -18,6 +18,7 @@ public static class NodeEventReasons
     public const string AgentWarning = "AgentWarning";
     public const string SelfCheckFailed = "SelfCheckFailed";
     public const string NoFreeScsiSlots = "NoFreeScsiSlots";
+    public const string KubeletDirMismatch = "KubeletDirMismatch";
 
     /// <summary>NodeExpand refused by the pool's limits or a suspension: on the volume's PVC, not the Node.</summary>
     public const string ExpansionRefused = "ExpansionRefused";

@@ -91,7 +91,7 @@ spec:
             - --plugin-dir={{ $pluginDir }}
             {{- end }}
           env:
-            # The orphan check reads this Node's status.volumesInUse.
+            # Node events (the orphan report, storage-ID changes, ...) name this Node.
             - name: NODE_NAME
               valueFrom:
                 fieldRef:

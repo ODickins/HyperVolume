@@ -87,11 +87,12 @@ on k3s `sudo k3s ctr images import -`).
   text format; names in the runbook's "Metrics"). In the resizer pod: driver `9811`, external-resizer `9812`
   (`/metrics`, `/healthz/leader-election`, its liveness probe).
 - **Readiness** of the node pod = the driver's `/readyz`: the agent answers a handshake (inventory ready, a storage ID),
-  the startup self-check passed, and the node's storage ID hasn't changed since the driver started. A not-ready node
+  the startup self-check passed, kubelet hasn't sent a path outside `--kubelet-dir`, and the node's storage ID hasn't
+  changed since the driver started. A not-ready node
   pod is never restarted (liveness is process health only), but a DaemonSet rollout waits on it. Read the reasons
   with `kubectl get --raw /api/v1/namespaces/hypervolume-system/pods/<pod>:9811/proxy/readyz` (or the driver's log).
 - **Node events**: the driver emits Warning events on its own Node (namespace `default`; reasons `OrphanedVolume`,
-  `StorageIdChanged`, `CheckpointWarning`, `AgentWarning`, `SelfCheckFailed`, `NoFreeScsiSlots`), at most one per
+  `StorageIdChanged`, `CheckpointWarning`, `AgentWarning`, `SelfCheckFailed`, `KubeletDirMismatch`, `NoFreeScsiSlots`), at most one per
   condition per 30 minutes: `kubectl get events -n default --field-selector involvedObject.kind=Node,source=csi.hypervolume.io`.
   A refused expansion (pool quota, per-volume cap, volume count, CSV space, suspended pool) is an `ExpansionRefused`
   Warning on the PVC instead (`kubectl describe pvc`).
@@ -122,7 +123,9 @@ default): use the Helm chart with `values.microk8s.yaml`, or move every path bel
 If kubelet uses another directory, every host path that contains `/var/lib/kubelet` must change together: the
 driver's `--kubelet-dir`, the `kubelet-dir`, `plugin-dir` and `registration-dir` volumes, and the registrar's
 `--kubelet-registration-path`. The driver's startup self-check logs an Error if `--kubelet-dir` isn't kubelet's
-(no `pods/` and `plugins/`, or the mount isn't shared). A kustomize overlay, e.g. `overlays/custom-kubelet/kustomization.yaml`:
+(no `pods/` and `plugins/`, or the mount isn't shared), and NodeStage and NodePublish refuse (`FailedPrecondition`,
+nothing attached, `KubeletDirMismatch` Node event) any path kubelet sends outside `--kubelet-dir`, which also catches
+a symlinked `/var/lib/kubelet` the self-check can't (MicroK8s creates one). A kustomize overlay, e.g. `overlays/custom-kubelet/kustomization.yaml`:
 
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1

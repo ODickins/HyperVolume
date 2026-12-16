@@ -17,7 +17,8 @@ namespace HyperVolume.Csi.Staging;
 /// The registration check was added after a real host (2026-12-05): a Gen1 node VM with no SCSI controller had
 /// NodeGetInfo refused and its registrar restarting, while <c>/readyz</c> still answered ok because the agent was fine.
 /// </remarks>
-public sealed class NodeReadiness(AgentHandshakeCache handshakes, SelfCheckState selfCheck, int maxVolumesHeadroom = Rules.NodeInfoRules.DefaultHeadroom)
+public sealed class NodeReadiness(
+    AgentHandshakeCache handshakes, SelfCheckState selfCheck, int maxVolumesHeadroom = Rules.NodeInfoRules.DefaultHeadroom, KubeletPathGuard? kubeletPaths = null)
     : IReadinessCheck
 {
     public ReadinessReport Check()
@@ -44,6 +45,11 @@ public sealed class NodeReadiness(AgentHandshakeCache handshakes, SelfCheckState
             && Rules.NodeInfoRules.MaxVolumesPerNode(max, current.ManagedAttachedCount ?? 0, maxVolumesHeadroom).Value is Rules.RegistrationRefused refused)
         {
             reasons.Add($"node registration: NodeGetInfo refuses it: {refused.Status.Message}");
+        }
+
+        if (kubeletPaths?.Mismatch is { } mismatch)
+        {
+            reasons.Add($"kubelet directory: {mismatch}");
         }
 
         if (handshakes.StorageIdChange is { } change)

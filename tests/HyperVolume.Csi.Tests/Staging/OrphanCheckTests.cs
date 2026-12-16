@@ -9,24 +9,13 @@ using static HyperVolume.Csi.Tests.AgentHarness;
 
 namespace HyperVolume.Csi.Tests.Staging;
 
-public sealed class FakeNodeVolumes : INodeVolumesSource
-{
-    public NodeVolumesResult Answer { get; set; } = new VolumesInUse(new HashSet<string>());
-
-    public int Calls { get; private set; }
-
-    public Task<NodeVolumesResult> GetVolumesInUseAsync(CancellationToken cancellationToken)
-    {
-        Calls++;
-        return Task.FromResult(Answer);
-    }
-}
-
-/// <summary>The orphan report: attached per the agent, not mounted, not locked, not in volumesInUse → Warning + metric; nothing else.</summary>
+/// <summary>
+/// The orphan report: attached per the cached handshake, not mounted, not locked, and still attached per a fresh handshake
+/// → Warning + metric + Node event; nothing else.
+/// </summary>
 public sealed class OrphanCheckTests : IAsyncLifetime
 {
     private StagingHarness _h = null!;
-    private FakeNodeVolumes _node = null!;
     private CsiMetrics _metrics = null!;
     private OrphanCheck _check = null!;
     private readonly FakeEventSink _sink = new();
@@ -35,12 +24,11 @@ public sealed class OrphanCheckTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _h = StagingHarness.Start();
-        _node = new FakeNodeVolumes();
         _metrics = new CsiMetrics();
         _events = new NodeEvents(_sink, _metrics, NodeEventOptions.Default, TimeProvider.System, _h.Logger<NodeEvents>());
         await _events.StartAsync(CancellationToken.None);
         _check = new OrphanCheck(
-            _h.Cache, _node, _h.Guest, _h.Mounter, _h.Locks, _h.Operations, _metrics, OrphanCheckOptions.Default, TimeProvider.System,
+            _h.Cache, _h.Agent.Client, _h.Guest, _h.Mounter, _h.Locks, _h.Operations, _metrics, OrphanCheckOptions.Default, TimeProvider.System,
             _h.Logger<OrphanCheck>(), _events);
         _h.AddVolume("pvc-a");
         _h.Model.AttachDirectly(_h.Model.Volume(PoolName, "pvc-a")!, VmA);
@@ -89,14 +77,6 @@ public sealed class OrphanCheckTests : IAsyncLifetime
     }
 
     [LinuxFact]
-    public async Task InVolumesInUse_IsNotAnOrphan()
-    {
-        _node.Answer = new VolumesInUse(new HashSet<string> { OrphanRules.VolumesInUseName("csi.hypervolume.io", Id) });
-
-        Assert.Empty((await Run())!);
-    }
-
-    [LinuxFact]
     public async Task LockHeldByAnotherProcess_IsNotAnOrphan()
     {
         var other = new VolumeLocks(_h.PluginDir, TimeProvider.System);
@@ -138,42 +118,51 @@ public sealed class OrphanCheckTests : IAsyncLifetime
     }
 
     [LinuxFact]
-    public async Task NodeUnreadable_SkipsTheCycle_WarningOnce()
-    {
-        _node.Answer = new NodeLookupFailed("403 Forbidden");
-
-        Assert.Null(await Run());
-        Assert.Null(await Run());
-
-        Assert.Single(_h.Logs.Entries, e => e.StartsWith("Warning", StringComparison.Ordinal) && e.Contains("403", StringComparison.Ordinal));
-        Assert.False(_check.Disabled);
-    }
-
-    [LinuxFact]
-    public async Task NotInACluster_DisablesTheCheck()
-    {
-        _node.Answer = new NotInCluster("no service account");
-
-        Assert.Null(await Run());
-
-        Assert.True(_check.Disabled);
-        Assert.Contains(_h.Logs.Entries, e => e.Contains("Orphan check disabled", StringComparison.Ordinal));
-    }
-
-    [LinuxFact]
-    public async Task AgentNotReady_Skips_WithoutAskingKubernetes()
+    public async Task AgentNotReady_Skips_WithoutAHandshake()
     {
         _h.Cache.Record(new driver::HyperVolume.Csi.Agent.AgentTransportFailure(driver::HyperVolume.Csi.Agent.AgentTransportFailureKind.Unreachable, "down"), DateTimeOffset.UtcNow);
+        var before = _h.Agent.Received(HandshakeRequest.TypeName).Count;
 
         Assert.Null(await Run());
-        Assert.Equal(0, _node.Calls);
+        Assert.Equal(before, _h.Agent.Received(HandshakeRequest.TypeName).Count);
     }
 
     [LinuxFact]
-    public async Task OutsideACluster_TheKubernetesSourceSaysSo()
+    public async Task DetachedSinceTheCachedHandshake_IsNotAnOrphan()
     {
-        using var api = KubernetesApi.InCluster(null, null, "/nonexistent/token", "/nonexistent/ca.crt", TimeProvider.System);
-        Assert.IsType<NotInCluster>((await new KubernetesNodeVolumes(null, api).GetVolumesInUseAsync(CancellationToken.None)).Value);
-        Assert.IsType<NotInCluster>((await new KubernetesNodeVolumes("node-1", api).GetVolumesInUseAsync(CancellationToken.None)).Value);
+        // The cached handshake (up to 30 s old) still lists pvc-a; it was unstaged and detached since: no longer
+        // mounted or locked, yet no orphan (a false OrphanedVolume event on a real cluster, 2026-12-16).
+        _h.Model.Volume(PoolName, "pvc-a")!.AttachedTo = null;
+
+        Assert.Empty((await Run())!);
+
+        Assert.Equal(0, _metrics.CurrentOrphans);
+        await Task.Delay(50);
+        Assert.Empty(_sink.Events);
+        Assert.DoesNotContain(_h.Logs.Entries, e => e.StartsWith("Warning", StringComparison.Ordinal));
     }
+
+    [LinuxFact]
+    public async Task ConfirmingHandshakeFails_ReportsNothing_AndKeepsTheLastCount()
+    {
+        Assert.Equal([Id], await Run());
+        _h.Agent.Server.Faults.FailNextWith(HandshakeRequest.TypeName, ErrorCode.NotReady);
+
+        Assert.Null(await Run());
+
+        Assert.Equal(1, _metrics.CurrentOrphans);
+    }
+
+    [LinuxFact]
+    public async Task NothingToConfirm_SendsNoHandshake()
+    {
+        _h.Guest.Locate(_h.Model.Vms[VmA].ControllerVmbusId(0), _h.Model.Volume(PoolName, "pvc-a")!.ControllerLocation);
+        _h.Mounter.Add("/var/lib/kubelet/plugins/kubernetes.io/csi/x/globalmount", _h.Guest.NumberOf("pvc-a"));
+        var before = _h.Agent.Received(HandshakeRequest.TypeName).Count;
+
+        Assert.Empty((await Run())!);
+
+        Assert.Equal(before, _h.Agent.Received(HandshakeRequest.TypeName).Count);
+    }
+
 }

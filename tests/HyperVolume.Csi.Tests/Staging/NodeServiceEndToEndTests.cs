@@ -53,7 +53,8 @@ public sealed class NodeServiceEndToEndTests : IAsyncLifetime
                 services.AddSingleton<IDiskIdentityProbe>(new FakeIdentityProbe(_guest));
                 services.AddSingleton(StagingHarness.FastTimings);
             },
-            "--key-file", keyFile, "--plugin-dir", Directory.CreateDirectory(_folder.File("plugin")).FullName, "--disk-identity", "strict");
+            "--key-file", keyFile, "--plugin-dir", Directory.CreateDirectory(_folder.File("plugin")).FullName, "--disk-identity", "strict",
+            "--kubelet-dir", _folder.Path); // staging and target paths below lie in it, as kubelet's do
     }
 
     public async Task DisposeAsync()

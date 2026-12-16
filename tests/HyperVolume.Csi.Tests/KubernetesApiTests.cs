@@ -154,7 +154,7 @@ public sealed class KubernetesApiTests : IDisposable
     // --- nodes get ---
 
     [LinuxFact]
-    public async Task GetNode_SendsTheToken_ReadsNameUidAndVolumesInUse()
+    public async Task GetNode_SendsTheToken_ReadsNameAndUid()
     {
         _handler.Answer = (_, _) => Task.FromResult(FakeKubernetesHandler.Json(HttpStatusCode.OK, NodeJson));
         using var api = Api();
@@ -162,31 +162,8 @@ public sealed class KubernetesApiTests : IDisposable
         var node = Assert.IsType<KubernetesNode>((await api.GetNodeAsync("node-1", CancellationToken.None)).Value);
 
         Assert.Equal(("node-1", "0b6f6a8e-uid"), (node.Metadata!.Name, node.Metadata.Uid));
-        Assert.Equal(["kubernetes.io/csi/csi.hypervolume.io^s/pvc-a"], node.Status!.VolumesInUse);
         var sent = Assert.Single(_handler.Requests);
         Assert.Equal(("GET", "/api/v1/nodes/node-1", "Bearer " + TokenA, null), (sent.Method, sent.Path, sent.Authorization, sent.Body));
-    }
-
-    [LinuxFact]
-    public async Task GetNode_NoVolumesInUse_IsEmpty()
-    {
-        _handler.Answer = (_, _) => Task.FromResult(FakeKubernetesHandler.Json(HttpStatusCode.OK, """{"metadata":{"name":"node-1","uid":"u"},"status":{}}"""));
-        using var api = Api();
-
-        var result = await new KubernetesNodeVolumes("node-1", api).GetVolumesInUseAsync(CancellationToken.None);
-
-        Assert.Empty(Assert.IsType<VolumesInUse>(result.Value).Names);
-    }
-
-    [LinuxFact]
-    public async Task TheOrphanSource_ReturnsTheNodesVolumesInUse()
-    {
-        _handler.Answer = (_, _) => Task.FromResult(FakeKubernetesHandler.Json(HttpStatusCode.OK, NodeJson));
-        using var api = Api();
-
-        var result = await new KubernetesNodeVolumes("node-1", api).GetVolumesInUseAsync(CancellationToken.None);
-
-        Assert.Contains("kubernetes.io/csi/csi.hypervolume.io^s/pvc-a", Assert.IsType<VolumesInUse>(result.Value).Names);
     }
 
     // --- the token ---
@@ -322,10 +299,8 @@ public sealed class KubernetesApiTests : IDisposable
         _handler.Answer = (_, _) => Task.FromResult(FakeKubernetesHandler.Json(HttpStatusCode.NotFound, """{"kind":"Status","message":"nodes \"node-9\" not found","reason":"NotFound","code":404}"""));
         using var api = Api();
 
-        var result = await new KubernetesNodeVolumes("node-9", api).GetVolumesInUseAsync(CancellationToken.None);
-
-        var failed = Assert.IsType<NodeLookupFailed>(result.Value);
-        Assert.Equal("""reading Node node-9 failed: GET /api/v1/nodes/node-9: HTTP 404 (NotFound): nodes "node-9" not found""", failed.Reason);
+        var failed = Assert.IsType<KubernetesApiFailure>((await api.GetNodeAsync("node-9", CancellationToken.None)).Value);
+        Assert.Equal("""GET /api/v1/nodes/node-9: HTTP 404 (NotFound): nodes "node-9" not found""", failed.Reason);
     }
 
     [LinuxFact]
@@ -412,11 +387,6 @@ public sealed class KubernetesApiTests : IDisposable
                 {
                     reasons.Add(failure.Reason);
                 }
-
-                if ((await new KubernetesNodeVolumes("node-1", api).GetVolumesInUseAsync(CancellationToken.None)).Value is NodeLookupFailed lookup)
-                {
-                    reasons.Add(lookup.Reason);
-                }
             }
 
             _handler.Answer = (_, _) => Task.FromResult(FakeKubernetesHandler.Json(HttpStatusCode.Forbidden, """{"message":"forbidden"}"""));
@@ -429,7 +399,7 @@ public sealed class KubernetesApiTests : IDisposable
             events.Dispose();
         }
 
-        Assert.Equal(10, reasons.Count);
+        Assert.Equal(5, reasons.Count);
         Assert.All(reasons, r => Assert.DoesNotContain("TOKEN-", r, StringComparison.Ordinal));
         Assert.DoesNotContain("TOKEN-", logs.Everything, StringComparison.Ordinal);
         Assert.DoesNotContain("eyJ", logs.Everything, StringComparison.Ordinal);

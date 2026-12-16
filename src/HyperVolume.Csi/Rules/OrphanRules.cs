@@ -3,20 +3,29 @@ namespace HyperVolume.Csi.Rules;
 /// <summary>What the orphan check knows about one volume the agent says is attached to this VM.</summary>
 /// <param name="DeviceMounted">Its guest device is mounted somewhere in the host namespace; null = can't tell.</param>
 /// <param name="LockHeld">Its per-volume flock is held, or an operation on it runs in this process (a stage in flight).</param>
-/// <param name="InVolumesInUse">The Node's <c>status.volumesInUse</c> lists it (kubelet still tracks it); null = can't tell.</param>
-public sealed record OrphanFacts(bool? DeviceMounted, bool LockHeld, bool? InVolumesInUse);
+/// <param name="StillAttached">
+/// A handshake taken <b>after</b> the mount and lock were looked at still lists it as attached to this VM; null = no such
+/// handshake yet. The cached handshake can be up to 30 s old: a volume unstaged and detached since then is no longer
+/// mounted or locked, yet still listed (a false orphan on a real cluster, 2026-12-16).
+/// </param>
+public sealed record OrphanFacts(bool? DeviceMounted, bool LockHeld, bool? StillAttached);
 
 /// <summary>
 /// Design §7 "forgotten uncertain stages" / §12 orphan report: a volume attached to this VM per the agent, with no
-/// staging mount (its device isn't mounted anywhere), no held flock, and absent from the Node's
-/// <c>status.volumesInUse</c>. Report only (owner decision): never an automatic unstage. Anything unknown is not an
+/// staging mount (its device isn't mounted anywhere) and no held flock, confirmed still attached by a handshake taken
+/// after those were looked at. Report only (owner decision): never an automatic unstage. Anything unknown is not an
 /// orphan: the report must not cry wolf.
 /// </summary>
+/// <remarks>
+/// The Node's <c>status.volumesInUse</c> isn't used: kubelet lists only attachable volumes there, and this driver's
+/// CSIDriver has <c>attachRequired: false</c>, so it is always empty (seen on MicroK8s 1.37, 2026-12-16).
+/// </remarks>
 public static class OrphanRules
 {
-    /// <summary>kubelet's unique volume name for a CSI volume, as it appears in <c>status.volumesInUse</c>.</summary>
-    public static string VolumesInUseName(string driverName, string volumeId) => $"kubernetes.io/csi/{driverName}^{volumeId}";
+    /// <summary>Worth confirming with a fresh handshake: not mounted and not locked.</summary>
+    public static bool IsCandidate(OrphanFacts facts) =>
+        facts is { DeviceMounted: false, LockHeld: false };
 
     public static bool IsOrphan(OrphanFacts facts) =>
-        facts is { DeviceMounted: false, LockHeld: false, InVolumesInUse: false };
+        facts is { DeviceMounted: false, LockHeld: false, StillAttached: true };
 }
