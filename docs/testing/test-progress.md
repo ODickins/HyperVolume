@@ -929,7 +929,7 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       untolerated taint(s)". **Multi-segment: PASS.** Still to do for Stage 13: capacity tracking on a real cluster
       (implemented for rc.9, below) and the e2e suite on k3s. Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
       key) and got `InvalidKey`; copy cluster.json before starting the agent next time
-- [ ] **Capacity tracking** (implemented 2026-12-16 for rc.9; on by default, `csiDriver.storageCapacity`): after
+- [x] **Capacity tracking** (implemented 2026-12-16 for rc.9; on by default, `csiDriver.storageCapacity`): after
       install, `kubectl -n hypervolume-system get csistoragecapacities` shows one object per StorageClass per node, topology
       `csi.hypervolume.io/storage=<id>`, owner the node pod, `capacity` ≈ CSV free − reserve, `maximumVolumeSize` 64Ti;
       `pool set <pool> --quota <GB>` → within a minute `capacity` and `maximumVolumeSize` = the quota left; a PVC larger
@@ -941,7 +941,10 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       8 objects (2 classes × 4 nodes), topology `csi.hypervolume.io/storage=a1417ca3-…`, owner the node pod, capacity
       ~71 GiB, `maximumVolumeSize` 64Ti; a 2Gi claim provisioned normally; `pool set kubeadm --quota 5` → within a
       minute every object 3Gi / 3Gi; a 4Gi claim → Pending "0/4 nodes are available: 4 node(s) did not have enough
-      free storage", no provisioner activity. Still to run: quota raised → schedules; `storageCapacity=false`
+      free storage", no provisioner activity; `pool set kubeadm --quota none` → it scheduled and bound within a minute
+      (one node's objects still read 3Gi until its next refresh; the scheduler used a node whose figure was fresh);
+      `--set csiDriver.storageCapacity=false` → CSIDriver false, 0 objects, Role gone, no `--enable-capacity`, a new
+      ext4 claim provisioned and mounted; back to true → 8 objects. **PASS**
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
 - [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):
