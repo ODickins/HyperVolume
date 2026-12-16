@@ -20,7 +20,7 @@ Status: `src/HyperVolume.Csi` is an empty .NET Worker template (references Proto
 | Quota / space exhausted | Final error (`OutOfRange`) + event; no reschedule. Capacity reporting makes it rare (§5). |
 | Capacity tracking | M1: off (`storageCapacity: false`). M3: on, owner-ref **level 0** (pod-owned). Implemented (Stage 13, rc.9): on by default (`csiDriver.storageCapacity`, opt-out). |
 | Storage ID change on a node | **No automatic taint.** Event + metric + `/readyz` failing + `VolumeCondition`; admin cordons/relabels per runbook (§12). |
-| CSI↔agent versions | Pre-release: free protocol changes; each CSI image documents its minimum agent version and logs `agentVersion`. From the first tag: refuse a different `protocolVersion`. |
+| CSI↔agent versions | Pre-release: free protocol changes; each CSI image documents its minimum agent version and logs `agentVersion`. From the first tag: refuse a different `protocolVersion`. Implemented for v0.1.0: the driver's connection pool refuses an agent whose first `handshake` reply has another `protocolVersion` (connection closed, nothing sent, readiness shows "Install the agent and the driver from the same release"). |
 | Checkpoints / VM-level backups of node VMs | Unsupported; detected and surfaced. |
 | ListVolumes | Not in v1. |
 | Interrupted mkfs | Manual recovery for v1 (event + runbook to wipe a never-used volume); no format marker. |

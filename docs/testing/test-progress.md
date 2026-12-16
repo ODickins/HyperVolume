@@ -946,7 +946,8 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       `--set csiDriver.storageCapacity=false` → CSIDriver false, 0 objects, Role gone, no `--enable-capacity`, a new
       ext4 claim provisioned and mounted; back to true → 8 objects. **PASS**
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew
-      (protocol version check, from v0.1.0); v0.1.0. The VHDX-without-PV report is deferred until requested (owner,
+      (protocol version check, from v0.1.0: implemented on `v0.1.0-prep`, unit-tested with a fake agent on protocol 2;
+      a real mismatch can only happen after a future protocol bump); v0.1.0. The VHDX-without-PV report is deferred until requested (owner,
       2026-12-16, with snapshots and RWX); the runbook covers finding and removing one by hand
 - [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):
       **old driver, new agent**: `helm upgrade` rc.4 → rc.3 chart: all node pods on the rc.3 image and `/readyz` ok; a new
