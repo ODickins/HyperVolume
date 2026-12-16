@@ -4,9 +4,9 @@ Real-host and release testing for HyperVolume: what has been run, what passed, a
 were run and passed on the environment below unless a note says otherwise. Evidence collected along the way (exact
 outputs, identifiers, timings) is in [evidence.md](evidence.md).
 
-**Status for v0.1.0 (2026-12-16):** every required real-host test has passed. Left: the rc.11 → v0.1.0 upgrade on
-MicroK8s, which needs the v0.1.0 release (§9, Stage 14), and the tag itself. Optional: the Kubernetes external storage
-e2e suite on k3s (it passed on kubeadm). Deferred until requested (owner decisions, not release blockers): snapshots,
+**Status: v0.1.0 released (2026-12-16)** from the rc.11 commit, after every required real-host test passed, and the
+rc.11 → v0.1.0 upgrade passed on MicroK8s. Optional: the Kubernetes external storage e2e suite on k3s (it passed on
+kubeadm). Deferred until requested (owner decisions, not release blockers): snapshots,
 ReadWriteMany (OCFS2), the VHDX-without-PV report; MSI signing (owner, 2026-12-15).
 
 **Test environment** (unless noted): one Hyper-V host `VDGL-CZC40479MP` (Windows Server, VHDX root
@@ -964,15 +964,21 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       (failover cluster, section 8f); rc → rc upgrades at every rc since rc.8 (MicroK8s, section 1b); the driver's
       protocol version check (rc.11: unit-tested against a fake agent on protocol 2; a real mismatch needs a future
       protocol bump; rc.11's own agent was accepted). The VHDX-without-PV report is deferred until requested (owner,
-      2026-12-16, with snapshots and RWX); runbook §3 covers finding and removing one by hand. Left: the next two
-      unticked items
-- [ ] rc.11 → v0.1.0 on MicroK8s, once v0.1.0 is released: uninstall the rc.11 MSI on the host (an rc has the same
+      2026-12-16, with snapshots and RWX); runbook §3 covers finding and removing one by hand. The rc.11 → v0.1.0
+      upgrade and the tag: the next two items
+- [x] rc.11 → v0.1.0 on MicroK8s, once v0.1.0 is released: uninstall the rc.11 MSI on the host (an rc has the same
       ProductVersion), install `HyperVolume.Agent-0.1.0.msi`, `microk8s helm upgrade … --version 0.1.0 -f
       values.microk8s.yaml`; expect every node pod 4/4 on `0.1.0` with `/readyz` ok, the capacity objects back, an xfs
-      and an ext4 claim provisioned, mounted and deleted, no Warning or Error
-- [ ] Tag `v0.1.0` (releasing.md: `Version` is already `0.1.0`, no commit needed): the release run green, SHA256SUMS
+      and an ext4 claim provisioned, mounted and deleted, no Warning or Error. **PASS (2026-12-16):** rc.11 MSI
+      uninstalled, 0.1.0 installed; chart revision 15 on `ghcr.io/odickins/hypervolume-csi:0.1.0`, four node pods 4/4 and
+      the resizer 2/2, `/readyz` ok and "The agent is ready" on every node, 8 capacity objects (64Ti); `v010-xfs` and
+      `v010-ext4` provisioned, mounted (`/dev/sdb`, `/dev/sdc` on kadm-w3-g1), written and deleted (0 PVs left); no
+      Warning or Error in any driver log
+- [x] Tag `v0.1.0` (releasing.md: `Version` is already `0.1.0`, no commit needed): the release run green, SHA256SUMS
       bundle, image signature + SBOM + provenance attestations and chart signature verified; `:latest` moved; a normal
-      (not pre-) release
+      (not pre-) release. **PASS (2026-12-16 11:00):** tag on `4410c36` (the rc.11 commit), release run 49780102388 green,
+      SHA256SUMS bundle Verified OK, 6 checksums OK, image `sha256:e66372bd…` signed with SBOM and provenance
+      attestations, chart signed, `:latest` = that digest, GitHub "Latest" (not a pre-release)
 - [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):
       **old driver, new agent**: `helm upgrade` rc.4 → rc.3 chart: all node pods on the rc.3 image and `/readyz` ok; a new
       volume created, staged, grown online 1 → 2 GiB and deleted cleanly (side effect: rc.3's chart has ext4 off by
