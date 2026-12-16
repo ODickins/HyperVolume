@@ -150,7 +150,7 @@ under `auth`).
 | `auth.existingSecret` | `hypervolume-auth` | The Secret with the pool key, created by you (install step 2). Mounted as a directory (`defaultMode: 0400`) in the driver container only. |
 | `auth.secretKey` | `authKey` | The key in that Secret; the driver reads `/etc/hypervolume/auth/<secretKey>`. |
 | — | | **There is no value for the key itself.** `auth.key`, `auth.authKey` or anything else under `auth` fails the render with an explanation. |
-| `csiDriver.storageCapacity` | `false` | Leave off until capacity tracking (Stage 13). The CSIDriver always has `helm.sh/resource-policy: keep`. |
+| `csiDriver.storageCapacity` | `true` | Capacity tracking (opt-out): the CSIDriver's `storageCapacity`, the provisioner's `--enable-capacity --capacity-ownerref-level=0` and the `hypervolume-csi-node-capacity` Role, all together. Each node publishes a `CSIStorageCapacity` per StorageClass, so the scheduler won't place a pod whose new volume can't be created (no CSV space beyond the reserve, or bigger than the pool's quota left). The CSIDriver always has `helm.sh/resource-policy: keep`. |
 
 ### Driver options (rendered as explicit arguments)
 | Value | Default | Driver option |

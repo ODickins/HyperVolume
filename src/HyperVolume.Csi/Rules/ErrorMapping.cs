@@ -24,6 +24,9 @@ public enum CsiRpc
 
     /// <summary>NodeGetInfo / readiness (<c>handshake</c>).</summary>
     NodeGetInfo,
+
+    /// <summary>GetCapacity's <c>capacity</c> call (capacity tracking): like NodeGetInfo, never OK.</summary>
+    GetCapacity,
 }
 
 /// <summary>Any agent call's answer other than the expected reply.</summary>
@@ -72,8 +75,8 @@ public enum FailureClass
 /// Design §11: agent result × RPC → gRPC status. The message always starts with the agent code
 /// (<c>agent: volumeInUse: …</c>): node-RPC errors reach the pod as kubelet events through it. §11's "—" cells (results an
 /// RPC isn't expected to see) map as <see cref="FailureClass.Other"/>. Two columns aren't in §11 and are derived:
-/// ValidateVolumeCapabilities (§5: <c>notFound</c> → NotFound, otherwise as CreateVolume) and NodeGetInfo (handshake:
-/// as CreateVolume, never OK).
+/// ValidateVolumeCapabilities (§5: <c>notFound</c> → NotFound, otherwise as CreateVolume), NodeGetInfo (handshake:
+/// as CreateVolume, never OK) and GetCapacity (as NodeGetInfo).
 /// </summary>
 public static class ErrorMapping
 {
@@ -100,22 +103,22 @@ public static class ErrorMapping
     /// </remarks>
     private static readonly FrozenDictionary<FailureClass, StatusCode[]> Table = new Dictionary<FailureClass, StatusCode[]>
     {
-        //                                  Create        Delete        Validate      NodeStage  NodeUnstage   NodeExpand    NodeGetInfo
-        [FailureClass.Transient] =       [Unavailable,  Unavailable,  Unavailable,  Unavailable, Unavailable, Unavailable,  Unavailable],
-        [FailureClass.Timeout] =         [Deadline,     Deadline,     Deadline,     Deadline,  Deadline,      Deadline,     Deadline],
-        [FailureClass.QuotaOrSpace] =    [Range,        Internal,     Internal,     Aborted,   Internal,      Range,        Internal],
-        [FailureClass.AlreadyExists] =   [Exists,       Internal,     Internal,     Aborted,   Internal,      Internal,     Internal],
-        [FailureClass.InvalidArgument] = [Invalid,      Invalid,      Invalid,      Aborted,   Invalid,       Invalid,      Internal],
-        [FailureClass.NotFound] =        [Internal,     Ok,           NotFound,     NotFound,  Ok,            NotFound,     Internal],
-        [FailureClass.VolumeInUse] =     [Internal,     Precondition, Internal,     Precondition, Internal,   Unavailable,  Internal],
-        [FailureClass.LeaseConflict] =   [Internal,     Internal,     Internal,     Aborted,   Internal,      Aborted,      Internal],
-        [FailureClass.NoFreeSlot] =      [Internal,     Internal,     Internal,     Exhausted, Internal,      Internal,     Internal],
-        [FailureClass.StorageIdMismatch] = [Precondition, Precondition, Precondition, Aborted, Aborted,       Precondition, Internal],
-        [FailureClass.Checkpoints] =     [Internal,     Precondition, Internal,     Aborted,   Precondition,  Unavailable,  Internal],
-        [FailureClass.PoolSuspended] =   [Precondition, Internal,     Internal,     Aborted,   Internal,      Unavailable,  Internal],
-        [FailureClass.Unauthorized] =    [Unauthenticated, Unauthenticated, Unauthenticated, Aborted, Unauthenticated, Unauthenticated, Unauthenticated],
-        [FailureClass.PoolRefused] =     [Precondition, Precondition, Precondition, Aborted,   Precondition,  Precondition, Precondition],
-        [FailureClass.Other] =           [Internal,     Internal,     Internal,     Aborted,   Internal,      Internal,     Internal],
+        //                                  Create        Delete        Validate      NodeStage  NodeUnstage   NodeExpand    NodeGetInfo  GetCapacity
+        [FailureClass.Transient] =       [Unavailable,  Unavailable,  Unavailable,  Unavailable, Unavailable, Unavailable,  Unavailable, Unavailable],
+        [FailureClass.Timeout] =         [Deadline,     Deadline,     Deadline,     Deadline,  Deadline,      Deadline,     Deadline, Deadline],
+        [FailureClass.QuotaOrSpace] =    [Range,        Internal,     Internal,     Aborted,   Internal,      Range,        Internal, Internal],
+        [FailureClass.AlreadyExists] =   [Exists,       Internal,     Internal,     Aborted,   Internal,      Internal,     Internal, Internal],
+        [FailureClass.InvalidArgument] = [Invalid,      Invalid,      Invalid,      Aborted,   Invalid,       Invalid,      Internal, Internal],
+        [FailureClass.NotFound] =        [Internal,     Ok,           NotFound,     NotFound,  Ok,            NotFound,     Internal, Internal],
+        [FailureClass.VolumeInUse] =     [Internal,     Precondition, Internal,     Precondition, Internal,   Unavailable,  Internal, Internal],
+        [FailureClass.LeaseConflict] =   [Internal,     Internal,     Internal,     Aborted,   Internal,      Aborted,      Internal, Internal],
+        [FailureClass.NoFreeSlot] =      [Internal,     Internal,     Internal,     Exhausted, Internal,      Internal,     Internal, Internal],
+        [FailureClass.StorageIdMismatch] = [Precondition, Precondition, Precondition, Aborted, Aborted,       Precondition, Internal, Internal],
+        [FailureClass.Checkpoints] =     [Internal,     Precondition, Internal,     Aborted,   Precondition,  Unavailable,  Internal, Internal],
+        [FailureClass.PoolSuspended] =   [Precondition, Internal,     Internal,     Aborted,   Internal,      Unavailable,  Internal, Internal],
+        [FailureClass.Unauthorized] =    [Unauthenticated, Unauthenticated, Unauthenticated, Aborted, Unauthenticated, Unauthenticated, Unauthenticated, Unauthenticated],
+        [FailureClass.PoolRefused] =     [Precondition, Precondition, Precondition, Aborted,   Precondition,  Precondition, Precondition, Precondition],
+        [FailureClass.Other] =           [Internal,     Internal,     Internal,     Aborted,   Internal,      Internal,     Internal, Internal],
     }.ToFrozenDictionary();
 
     /// <summary>The gRPC code for a failure class at an RPC (the table, as data).</summary>

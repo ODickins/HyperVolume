@@ -923,9 +923,17 @@ Unit-tested only; WiX and the Windows console behaviour need a real host. Instal
       the writer's PV `69c7e232-…/pvc-92335d71-…` with [69c7e232-…]; seg-b-writer read back "segment-b". The
       cross-segment pod (`writer` PVC, nodeSelector k3s-w2) stayed **Pending**: "0/3 nodes are available: 1 node(s)
       didn't match PersistentVolume's node affinity, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had
-      untolerated taint(s)". **Multi-segment: PASS.** Still to do for Stage 13: capacity tracking (not implemented yet)
-      and the e2e suite on k3s. Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
+      untolerated taint(s)". **Multi-segment: PASS.** Still to do for Stage 13: capacity tracking on a real cluster
+      (implemented for rc.9, below) and the e2e suite on k3s. Setup note: in the ~20 s before cluster.json was copied, k3s-w2 was in the new root's `_default` pool (its fresh
       key) and got `InvalidKey`; copy cluster.json before starting the agent next time
+- [ ] **Capacity tracking** (implemented 2026-12-16 for rc.9; on by default, `csiDriver.storageCapacity`): after
+      install, `kubectl -n hypervolume-system get csistoragecapacities` shows one object per StorageClass per node, topology
+      `csi.hypervolume.io/storage=<id>`, owner the node pod, `capacity` ≈ CSV free − reserve, `maximumVolumeSize` 64Ti;
+      `pool set <pool> --quota <GB>` → within a minute `capacity` and `maximumVolumeSize` = the quota left; a PVC larger
+      than the quota left → pod Pending "did not have enough free storage" (no CreateVolume attempt, no agent
+      `quotaExceeded`); quota raised → it schedules; `helm upgrade` from rc.8 switches the existing CSIDriver to
+      `storageCapacity: true`; `--set csiDriver.storageCapacity=false` → objects gone (owner pods replaced), no
+      `--enable-capacity`, provisioning works as before
 - [ ] Stage 14: upgrade and uninstall procedures (rc → final needs uninstall first); CSI ↔ agent version skew;
       VHDX-without-PV report; v0.1.0
 - [x] *kubeadm* (2026-12-05, agent = `rc4-followups` build, writer on kadm-w2 throughout, counter gapless in each step):

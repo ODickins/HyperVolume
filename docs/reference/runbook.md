@@ -424,6 +424,21 @@ One more reason goes on the **PVC**, not the Node (`kubectl describe pvc <pvc>`,
 NodeExpand the agent refused for the pool's quota, per-volume cap or volume count, the CSV's free space, or a suspended
 pool (§7). If the PV can't be read, it goes on the PV in `default` instead.
 
+**Capacity tracking** (on by default: `csiDriver.storageCapacity`). Each node's provisioner publishes one
+`CSIStorageCapacity` per StorageClass for its node's storage, refreshed every minute and owned by the node pod (a pod
+replaced by a rollout takes its objects with it; the new pod publishes again):
+
+```bash
+kubectl -n "$NS" get csistoragecapacities -o custom-columns=NAME:.metadata.name,CLASS:.storageClassName,CAPACITY:.capacity,MAXVOLUME:.maximumVolumeSize,TOPOLOGY:.nodeTopology.matchLabels
+```
+
+`CAPACITY` is what the pool can still allocate (its quota left, and the CSV's space beyond `Capacity:ReservePercent`);
+`MAXVOLUME` is the largest claim that schedules: 64 Ti with no quota (VHDXs are dynamic, so a claim may exceed the free
+space while any space beyond the reserve is left), the quota left with one, **0 when nothing is left**. A pod whose new
+claim doesn't fit stays Pending with `node(s) did not have enough free storage`: free space on the CSV, raise the
+pool's quota (`pool set <name> --quota <GB>` on a host), or delete volumes. Turn it off with
+`--set csiDriver.storageCapacity=false` (the CSIDriver field, the provisioner flags and the Role go together).
+
 **More detail from the agent (Debug for an hour).** From any host, elevated: `& $agent logs level debug` turns on
 Debug on every host; `--host <name>` limits it to one host, `--source HyperVolume.Agent.Leases` (a namespace or type) to
 one component, `--for 4h` makes it last longer. It is stored in the shared `cluster.json` (`LogLevels`), so every agent

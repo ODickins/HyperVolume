@@ -83,5 +83,18 @@ public sealed class ControllerService(VolumeProvisioner provisioner) : Controlle
         }
     }
 
+    public override async Task<GetCapacityResponse> GetCapacity(GetCapacityRequest request, ServerCallContext context)
+    {
+        switch ((await provisioner.GetCapacityAsync(new CapacityQuery(request.AccessibleTopology, [.. request.VolumeCapabilities]), context.CancellationToken).ConfigureAwait(false)).Value)
+        {
+            case CapacityAnswer answer:
+                return new GetCapacityResponse { AvailableCapacity = answer.AvailableBytes, MaximumVolumeSize = answer.MaximumVolumeBytes };
+            case CsiStatus status:
+                throw Failed(status);
+            default:
+                throw new InvalidOperationException();
+        }
+    }
+
     private static RpcException Failed(CsiStatus status) => new(new Status(status.Code, status.Message));
 }

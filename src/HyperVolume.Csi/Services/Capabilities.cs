@@ -36,6 +36,7 @@ public static class Capabilities
         {
             response.Capabilities.Add(Rpc(ControllerServiceCapability.Types.RPC.Types.Type.CreateDeleteVolume));
             response.Capabilities.Add(Rpc(ControllerServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter));
+            response.Capabilities.Add(Rpc(ControllerServiceCapability.Types.RPC.Types.Type.GetCapacity));
         }
 
         return response;

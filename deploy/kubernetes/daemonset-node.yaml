@@ -144,6 +144,9 @@ spec:
             - --timeout=120s
             # No snapshot support: no orphaned-finalizer sweep (and no snapshot RBAC).
             - --snapshot-orphan-sweep-interval=0
+            # Capacity tracking: one CSIStorageCapacity per StorageClass for this node's storage, owned by this pod.
+            - --enable-capacity
+            - --capacity-ownerref-level=0
             - --http-endpoint=:9810
           env:
             - name: NODE_NAME

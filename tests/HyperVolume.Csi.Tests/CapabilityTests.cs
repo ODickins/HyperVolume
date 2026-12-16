@@ -57,13 +57,17 @@ public sealed class CapabilityTests
     }
 
     [LinuxFact]
-    public async Task NodeMode_Controller_IsCreateDeleteAndSingleNodeMultiWriter()
+    public async Task NodeMode_Controller_IsCreateDelete_SingleNodeMultiWriter_AndGetCapacity()
     {
         var controller = (ControllerService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ControllerService)); // no dependencies needed
         var response = await controller.ControllerGetCapabilities(new V1.ControllerGetCapabilitiesRequest(), null!);
 
         Assert.Equal(
-            [V1.ControllerServiceCapability.Types.RPC.Types.Type.CreateDeleteVolume, V1.ControllerServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter],
+            [
+                V1.ControllerServiceCapability.Types.RPC.Types.Type.CreateDeleteVolume,
+                V1.ControllerServiceCapability.Types.RPC.Types.Type.SingleNodeMultiWriter,
+                V1.ControllerServiceCapability.Types.RPC.Types.Type.GetCapacity,
+            ],
             response.Capabilities.Select(c => c.Rpc.Type));
     }
 

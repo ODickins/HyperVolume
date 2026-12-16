@@ -52,10 +52,12 @@ auth:
   secretKey: authKey
 
 csiDriver:
-  # -- CSIDriver spec.storageCapacity. Leave false: capacity tracking comes with Stage 13 (the provisioner isn't
-  # started with --enable-capacity, so true would make the scheduler wait for CSIStorageCapacity objects that never
-  # appear). The CSIDriver carries helm.sh/resource-policy: keep (uninstall leaves it: kubelet needs it to unmount).
-  storageCapacity: false
+  # -- Capacity tracking: CSIDriver spec.storageCapacity, and every node's external-provisioner runs with
+  # --enable-capacity --capacity-ownerref-level=0, publishing one CSIStorageCapacity per StorageClass for its node's
+  # storage (owned by the node pod; a Role in the release namespace). The scheduler then won't place a pod whose new
+  # volume can't be created: no space beyond the CSV reserve, or larger than the pool's quota left. false turns both
+  # off together. The CSIDriver carries helm.sh/resource-policy: keep (uninstall leaves it: kubelet needs it to unmount).
+  storageCapacity: true
 
 # Options of the hypervolume-csi binary (CLAUDE.md "CSI driver", Options). Rendered as explicit arguments.
 driver:

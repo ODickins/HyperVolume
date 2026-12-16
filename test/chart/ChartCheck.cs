@@ -133,7 +133,7 @@ static int Rbac(string chartPath, string provisionerPath, string resizerPath)
     var problems = new List<string>();
     var checks = new[]
     {
-        (Sidecar: "external-provisioner", Upstream: provisionerPath, Roles: new[] { "ClusterRole//hypervolume-csi-node" }),
+        (Sidecar: "external-provisioner", Upstream: provisionerPath, Roles: new[] { "ClusterRole//hypervolume-csi-node", "Role/*/hypervolume-csi-node-capacity" }),
         (Sidecar: "external-resizer", Upstream: resizerPath, Roles: new[] { "ClusterRole//hypervolume-csi-resizer", "Role/*/hypervolume-csi-resizer-leader-election" }),
     };
 
@@ -414,7 +414,7 @@ internal static class ExpectedOmissions
     private const string Snapshots = "no snapshot support; --snapshot-orphan-sweep-interval=0";
     private const string Attachments = "attachRequired: false (no PUBLISH_UNPUBLISH_VOLUME)";
     private const string LeaderElection = "no leader election in --node-deployment mode";
-    private const string Capacity = "capacity tracking is Stage 13 (no --enable-capacity)";
+    private const string OwnerIsThePod = "--capacity-ownerref-level=0: the CSIStorageCapacity owner is the node pod itself, so no ReplicaSet lookup";
 
     private static readonly Dictionary<string, string> Provisioner = new(StringComparer.Ordinal)
     {
@@ -433,15 +433,7 @@ internal static class ExpectedOmissions
         ["coordination.k8s.io/leases delete"] = LeaderElection,
         ["coordination.k8s.io/leases update"] = LeaderElection,
         ["coordination.k8s.io/leases create"] = LeaderElection,
-        ["storage.k8s.io/csistoragecapacities get"] = Capacity,
-        ["storage.k8s.io/csistoragecapacities list"] = Capacity,
-        ["storage.k8s.io/csistoragecapacities watch"] = Capacity,
-        ["storage.k8s.io/csistoragecapacities create"] = Capacity,
-        ["storage.k8s.io/csistoragecapacities update"] = Capacity,
-        ["storage.k8s.io/csistoragecapacities patch"] = Capacity,
-        ["storage.k8s.io/csistoragecapacities delete"] = Capacity,
-        ["core/pods get"] = Capacity + " (owner reference lookup)",
-        ["apps/replicasets get"] = Capacity + " (owner reference lookup)",
+        ["apps/replicasets get"] = OwnerIsThePod,
     };
 
     private static readonly Dictionary<string, string> Resizer = new(StringComparer.Ordinal);

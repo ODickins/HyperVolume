@@ -10,8 +10,9 @@
 #   omitted   volumesnapshots / volumesnapshotcontents: no snapshot support; the orphan-finalizer sweep is
 #             disabled with --snapshot-orphan-sweep-interval=0, and a PVC with a snapshot dataSource fails anyway.
 #   omitted   volumeattachments: only watched when the driver has PUBLISH_UNPUBLISH_VOLUME (attachRequired: false).
-#   omitted   the external-provisioner-cfg Role: leases (no --leader-election: one provisioner per node),
-#             csistoragecapacities, pods get, replicasets get (capacity tracking, Stage 13).
+#   added     csistoragecapacities and pods get, as a Role in hypervolume-system (capacity tracking, below).
+#   omitted   the rest of the external-provisioner-cfg Role: leases (no --leader-election: one provisioner per node)
+#             and replicasets get (--capacity-ownerref-level=0: the owner is the pod itself).
 #   shared    the driver also uses persistentvolumes get and events create (an ExpansionRefused event on the PVC of a
 #             refused NodeExpand, found through the PV's claimRef): already held for the provisioner, nothing added.
 #   never     nodes patch (no driver-side topology relabelling; see the storage-ID runbook), secrets.
@@ -63,3 +64,38 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: hypervolume-csi-node
+---
+# Capacity tracking: each node's external-provisioner publishes CSIStorageCapacity objects in hypervolume-system,
+# owned by its own pod (--capacity-ownerref-level=0, so pods get is the whole owner lookup).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hypervolume-csi-node-capacity
+  namespace: hypervolume-system
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: node
+rules:
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["csistoragecapacities"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hypervolume-csi-node-capacity
+  namespace: hypervolume-system
+  labels:
+    app.kubernetes.io/part-of: hypervolume
+    app.kubernetes.io/component: node
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-csi-node
+    namespace: hypervolume-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hypervolume-csi-node-capacity

@@ -10,8 +10,9 @@
 #   shared    the driver also uses persistentvolumes get and events create (an ExpansionRefused event on the PVC of a
 #             refused NodeExpand, found through the PV's claimRef): already held for the provisioner, nothing added.
 #   omitted   volumesnapshots / volumesnapshotcontents (no snapshots; --snapshot-orphan-sweep-interval=0),
-#             volumeattachments (attachRequired: false), the external-provisioner-cfg Role (no leader election in
-#             --node-deployment mode; capacity tracking comes with Stage 13).
+#             volumeattachments (attachRequired: false), and from the external-provisioner-cfg Role leases (no leader
+#             election in --node-deployment mode) and replicasets get (--capacity-ownerref-level=0: the owner is the pod).
+#   added     csistoragecapacities and pods get, as a Role in the release namespace (capacity tracking, at the end).
 #   never     nodes patch, secrets.
 apiVersion: v1
 kind: ServiceAccount
@@ -58,3 +59,39 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: hypervolume-csi-node
+{{- if .Values.csiDriver.storageCapacity }}
+---
+# Capacity tracking (csiDriver.storageCapacity): each node's external-provisioner publishes CSIStorageCapacity objects
+# in the release namespace, owned by its own pod (--capacity-ownerref-level=0, so pods get is the whole owner lookup).
+# Upstream's external-provisioner-cfg Role, less leases (no leader election) and replicasets get.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hypervolume-csi-node-capacity
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["csistoragecapacities"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hypervolume-csi-node-capacity
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: hypervolume-csi-node
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hypervolume-csi-node-capacity
+{{- end }}
