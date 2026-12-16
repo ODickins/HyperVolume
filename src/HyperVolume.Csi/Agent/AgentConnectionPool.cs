@@ -452,6 +452,15 @@ public sealed class AgentConnectionPool : IAsyncDisposable
             var started = _time.GetTimestamp();
             connection = new AgentConnection(Interlocked.Increment(ref _nextId), stream, started);
             var result = await connection.ExchangeAsync(new HandshakeRequest { AuthKey = key }, deadline.Token).ConfigureAwait(false);
+            if (result.Value is AgentResponse { Value: HandshakeResponse { ProtocolVersion: var agentProtocol } } && agentProtocol != ProtocolInfo.Version)
+            {
+                // Design §2 "CSI↔agent versions": from v0.1.0 a different wire protocol is refused, never guessed at.
+                connection.Dispose();
+                var mismatch = ProtocolMismatchMessage(agentProtocol);
+                OpenFailed(new AgentTransportFailure(AgentTransportFailureKind.BadReply, mismatch), mismatch, backOff: true);
+                return;
+            }
+
             if (result.Value is AgentResponse response)
             {
                 bool recovered;
@@ -722,6 +731,10 @@ public sealed class AgentConnectionPool : IAsyncDisposable
         ListVolumesRequest => ListVolumesRequest.TypeName,
         GetVolumeRequest => GetVolumeRequest.TypeName,
     };
+
+    /// <summary>Why a connection to an agent speaking another wire protocol is refused (readiness shows it).</summary>
+    internal static string ProtocolMismatchMessage(int agentProtocol) =>
+        $"The agent speaks wire protocol {agentProtocol}; this driver speaks protocol {ProtocolInfo.Version}. Install the agent and the driver from the same release.";
 
     private static AgentTransportFailure Unreachable(string reason) => new(AgentTransportFailureKind.Unreachable, $"Can't connect to the agent: {reason}.");
 

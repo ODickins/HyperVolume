@@ -122,6 +122,9 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
 
     public long CsvFreeBytes { get; set; } = 512L * 1024 * MiB;
 
+    /// <summary>The <c>protocolVersion</c> the handshake reply carries (tests of the driver's protocol check).</summary>
+    public int HandshakeProtocolVersion { get; set; } = ProtocolInfo.Version;
+
     public long ReserveBytes { get; set; } = 10L * 1024 * MiB;
 
     public Dictionary<string, FakePool> Pools { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -281,6 +284,7 @@ public sealed partial class FakeAgentModel(TimeProvider timeProvider)
 
         return new HandshakeResponse
         {
+            ProtocolVersion = HandshakeProtocolVersion,
             AgentVersion = AgentVersion,
             HostName = HostName,
             CallerVmId = vm.VmId,

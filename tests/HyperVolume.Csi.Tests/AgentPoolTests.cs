@@ -40,6 +40,19 @@ public sealed class AgentPoolTests : IAsyncLifetime
     }
 
     [LinuxFact]
+    public async Task AnAgentOnAnotherProtocol_IsRefused_NothingElseIsSent()
+    {
+        _h.Model.HandshakeProtocolVersion = HyperVolume.Protocol.ProtocolInfo.Version + 1;
+
+        var failure = Assert.IsType<driver::HyperVolume.Csi.Agent.AgentTransportFailure>((await _h.Client.CapacityAsync()).Value);
+
+        Assert.Contains($"wire protocol {HyperVolume.Protocol.ProtocolInfo.Version + 1}", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("same release", failure.Message, StringComparison.Ordinal);
+        Assert.Empty(_h.Received(CapacityRequest.TypeName));
+        await Eventually(() => _h.Pool.Status is { Idle: 0, Busy: 0 }, "the refused connection to be closed");
+    }
+
+    [LinuxFact]
     public async Task KeepAlive_Is20sAfterTheLastReply_AndKeepsTheConnectionOpen()
     {
         AgentClientTests.Ok(await _h.Client.CapacityAsync());

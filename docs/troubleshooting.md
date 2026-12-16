@@ -42,26 +42,7 @@ Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber
 
 `BuildNumber` should be `14393` (Windows Server 2016) or higher.
 
-### 3. Is Guest Services turned on for the VM?
-
-Each Kubernetes node VM needs the **Guest Service Interface** integration service turned on.
-
-In Hyper-V Manager, open the VM's **Settings**, select **Integration Services**, and tick **Guest services**.
-
-Or, in PowerShell on the host (replace `k8s-node-1` with the VM's name):
-
-```powershell
-Get-VMIntegrationService -VMName k8s-node-1 -Name "Guest Service Interface"
-Enable-VMIntegrationService -VMName k8s-node-1 -Name "Guest Service Interface"
-```
-
-To turn it on for every node VM at once, for example all VMs whose names start with `k3s-prod-`:
-
-```powershell
-Get-VM -Name "k3s-prod-*" | Enable-VMIntegrationService -Name "Guest Service Interface"
-```
-
-### 4. Is the agent's port still registered with Hyper-V?
+### 3. Is the agent's port still registered with Hyper-V?
 
 The node VMs reach the agent on port 54810. Hyper-V only lets guests use that port while it's registered on the host, and the installer registers it with this registry key:
 
@@ -83,7 +64,7 @@ Restart-Service HyperVolumeAgent
 
 If you changed the agent's port in `agent.json`, the key name must match the new port: its first eight characters are the port number in hexadecimal (`'{0:x8}' -f 54810` gives `0000d61a`).
 
-### 5. Does the node VM's kernel support Hyper-V sockets?
+### 4. Does the node VM's kernel support Hyper-V sockets?
 
 The node VM needs Linux kernel **5.10 or later** with the `hv_sock` module, which gives the guest its side of Hyper-V sockets (vsock). On each Ubuntu node, check the kernel version:
 
@@ -112,7 +93,7 @@ sudo apt install linux-modules-extra-$(uname -r)
 sudo modprobe hv_sock
 ```
 
-### 6. Can the VM reach the agent?
+### 5. Can the VM reach the agent?
 
 Send the agent a `ping` from the node VM. A ping doesn't need the pool key, so it only tests the connection. Install `socat` on the node:
 
@@ -132,9 +113,9 @@ The agent answers with a `pong`, for example:
 {"type":"pong","protocolVersion":1,"agentVersion":"0.1.0","authRequired":true}
 ```
 
-If you get a `pong`, the host and VM can talk, and any remaining problem is elsewhere (the pool, the key or the storage). If you get no answer or `Connection refused`, go back through steps 1 to 5 on this VM's host. Make sure you test the host the VM is actually running on: after a live migration, that's the new one.
+If you get a `pong`, the host and VM can talk, and any remaining problem is elsewhere (the pool, the key or the storage). If you get no answer or `Connection refused`, go back through steps 1 to 4 on this VM's host. Make sure you test the host the VM is actually running on: after a live migration, that's the new one.
 
-### 7. Is the CSI driver deployed and running?
+### 6. Is the CSI driver deployed and running?
 
 From a machine with `kubectl` and `helm` access to the cluster, check the chart is installed:
 
@@ -164,7 +145,7 @@ kubectl get --raw "/api/v1/namespaces/hypervolume-system/pods/<node pod>:9811/pr
 
 `/readyz` gives the reason in one line per problem, for example `agent: …` when the driver can't reach the agent or its key was refused. If the key was refused, check the `hypervolume-auth` Secret holds the key from `auth show-key`.
 
-### 8. What do the logs and the PVC say?
+### 7. What do the logs and the PVC say?
 
 With everything above confirmed, look at what happened to the volume itself. On the Kubernetes side, check the PVC and its events:
 

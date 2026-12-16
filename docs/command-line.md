@@ -59,7 +59,7 @@ Ctrl+C at the prompt clears the line. While a command runs, Ctrl+C behaves as it
 |---|---|
 | **Exit codes** | `0` success (including "No change" and "nothing to release"), `1` failure or refusal, `2` usage error (an unknown command or option, a missing value, or a missing `--confirm`). |
 | **Colour** | Output is coloured on a capable console. `--no-colour` (or `--no-color`) turns it off; it must come **before** the command, for example `.\HyperVolume.Agent.exe --no-colour pool list`. Colour is also off when output is redirected to a file, or when the `NO_COLOR` environment variable is set. |
-| **Audit log** | Commands that change something write a line to `audit-YYYYMMDD.log` in the agent's log folder: who ran what, on which host, and what changed. Pool keys never appear in it. View it with `logs --log audit`. |
+| **Audit log** | Commands that change something write a line to `audit-YYYYMMDD.log` in the agent's log folder: who ran what, on which host, and what changed. Two exceptions: `configure` isn't audited, and `auth init` doesn't record the user. Pool keys never appear in it. View it with `logs --log audit`. |
 | **VHDX root** | `pool`, `auth`, `volume`, `storage` and `logs level` need the VHDX root to be available (the folder and its `.hypervolume` marker readable). |
 
 ## Setup
@@ -98,7 +98,7 @@ With no options, `configure` creates `agent.json` with the defaults if it's miss
 .\HyperVolume.Agent.exe config validate <path>
 ```
 
-Prints every problem in the file at once. A file with `schemaVersion` is checked as a `cluster.json`, any other as an `agent.json`. Exit `0` valid, `1` invalid or unreadable.
+Prints every problem in the file at once. A file with an `Agent` or `Logging` section and no `schemaVersion` is checked as an `agent.json`, any other as a `cluster.json`. Exit `0` valid, `1` invalid or unreadable.
 
 ### storage
 
@@ -125,7 +125,7 @@ Hyper-V's own Defender exclusions only cover VHDX files during real-time scans, 
 | `add` | Adds the exclusion, reads Defender's list back to check it took, and records it in `defender.json` beside `agent.json`. Does nothing if the root is already excluded, or a parent folder is. After changing the VHDX root, run it again for the new one. |
 | `remove` | Removes only the exclusions HyperVolume recorded, never one an administrator added (not even a parent folder's). Does nothing if HyperVolume added none. |
 
-If Defender isn't installed, or isn't the active antivirus (for example passive mode beside another product), the command changes nothing, tells you to exclude the VHDX root in your antivirus product instead, and exits `0`. If Defender won't take the change (its settings are managed by Group Policy, Intune, Configuration Manager or Defender for Endpoint, or tamper protection blocks it), `add` and `remove` say so and exit `1`: add or remove the exclusion wherever Defender is managed. Exit codes are `0` done or nothing to do, `1` failure (also not elevated, or no VHDX root configured for `show` and `add`), `2` usage.
+If Defender isn't installed, or isn't the active antivirus (for example passive mode beside another product), the command changes nothing and exits `0`: `show` and `add` tell you to exclude the VHDX root in your antivirus product instead, and `remove` keeps its record of what HyperVolume added. If Defender won't take the change (its settings are managed by Group Policy, Intune, Configuration Manager or Defender for Endpoint, or tamper protection blocks it), `add` and `remove` say so and exit `1`: add or remove the exclusion wherever Defender is managed. Exit codes are `0` done or nothing to do, `1` failure (also not elevated, or no VHDX root configured for `show` and `add`), `2` usage.
 
 ## Managing pools
 
@@ -133,7 +133,7 @@ If Defender isn't installed, or isn't the active antivirus (for example passive 
 
 `pool` commands take the pool's name straight after the verb (`pool set prod-k3s --quota 500`); there's no `--pool` option here. To change the default pool, leave the name out (`pool set --quota 50`). Names are not case-sensitive (`Prod` is `prod`). `_default` and `default` are refused: leave the name out instead.
 
-Every `pool` command except `list` and `resolve` edits the shared `cluster.json`, which every host picks up within 30 seconds, and is audited. The file must have no comments, because the commands rewrite it.
+Every `pool` command except `list` and `resolve` edits the shared `cluster.json`, which every host picks up within 30 seconds by default (`ClusterConfigPollSeconds` in `agent.json`), and is audited. The file must have no comments, because the commands rewrite it.
 
 ### Commands
 
@@ -153,9 +153,9 @@ Every `pool` command except `list` and `resolve` edits the shared `cluster.json`
 
 | Option | Valid values |
 |---|---|
-| `--quota <GB>` | The pool's total size, in GiB of the volumes' maximum (virtual) size. `set` also takes `none` (no quota). |
-| `--max-volume <GB>` | The largest single volume, in GiB. `set` also takes `none`. |
-| `--max-volumes <n>` | The most volumes the pool may hold. `set` also takes `none`. |
+| `--quota <GB>` | The pool's total size, in GiB of the volumes' maximum (virtual) size, from 1 to 1048576. `set` also takes `none` (no quota). |
+| `--max-volume <GB>` | The largest single volume, in GiB, from 1 to 65536. `set` also takes `none`. |
+| `--max-volumes <n>` | The most volumes the pool may hold, from 1 to 1000000. `set` also takes `none`. |
 | `--pattern <p>` | `add` only, and can be repeated. A VM name pattern; `*` and `?` are wildcards, matched against the whole name, not case-sensitive. |
 | `--suspend` / `--resume` | Refuses new volumes and growing existing ones in the pool, or allows them again. Existing volumes keep working. `--resume` is for `set` only. |
 | `--description <text>` | A note for administrators, shown by `pool list`. `set` also takes `--clear-description`. |
