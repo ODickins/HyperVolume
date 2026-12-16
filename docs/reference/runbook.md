@@ -253,6 +253,52 @@ Simpler, when the claim still exists: start a pod on **that** node that mounts t
 it to be Running, then delete it. kubelet stages it again (the driver finds it already attached and formatted) and
 unstages and detaches it normally when the pod goes. Verified on kubeadm (2026-12-05).
 
+### A VHDX with no PV
+Rare: a node is lost between the agent creating a volume and the provisioner writing its PV, or someone deletes a PV
+whose reclaim policy was `Retain`. The VHDX then only takes space (no lease, attached nowhere); nothing reports it
+(an automatic report is deferred until requested). To find one, compare a host's `volume list` with the PVs:
+
+```powershell
+& $agent volume list --pool <pool>        # NAME, LEASE "none", ON <HOST> "-": candidates
+```
+
+```bash
+kubectl get pv -o jsonpath='{range .items[?(@.spec.csi.driver=="csi.hypervolume.io")]}{.spec.csi.volumeHandle}{"\n"}{end}'
+```
+
+A name in `volume list` that isn't the part after `/` in any volume handle, with no lease, is a leftover (skip any
+just created: a pending claim's PV appears seconds after its VHDX). Never delete the file by hand: give Kubernetes a PV
+for it with reclaim policy `Delete` and a claim reference that doesn't exist, so it is Released at once and the
+provisioner deletes it through the agent, whose usual checks (no lease, attached nowhere) still apply:
+
+```bash
+NAME=<pvc-…>                       # the leftover's name
+STORAGE=<storage ID>               # & $agent storage show
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: $NAME
+  annotations: {pv.kubernetes.io/provisioned-by: csi.hypervolume.io}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Delete
+  storageClassName: hypervolume-xfs
+  claimRef: {namespace: default, name: leftover-cleanup, uid: 00000000-0000-0000-0000-000000000000}
+  csi: {driver: csi.hypervolume.io, volumeHandle: $STORAGE/$NAME, fsType: xfs}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions: [{key: csi.hypervolume.io/storage, operator: In, values: ["$STORAGE"]}]
+EOF
+kubectl get pv "$NAME" -w                 # disappears within seconds
+```
+
+The driver logs `DeleteVolume <storage>/<name>: deleted` on one node (`already gone` on the others), and `volume list`
+no longer shows it. A refusal (`volumeInUse`) means it isn't a leftover after all: something holds it (`volume show`).
+Verified on MicroK8s (2026-12-16, rc.10).
+
 ## 4. Key rotation
 Normal rotation (old key accepted for 60 minutes):
 

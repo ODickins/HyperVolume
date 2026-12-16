@@ -193,6 +193,10 @@ Verified with VM `K3S` (`9fb76e3e-96b6-475b-b29f-fc92db5d87a1`), `pvc-test-1.vhd
   `attachedToCaller` from a live listing: with it the same race (unstage 5 s before the check, twice) reported nothing.
 - A disk attached on the host by hand (`Add-VMHardDiskDrive`) was reported 1 min after the driver started
   (`OrphanedVolume`, `hypervolume_csi_orphan_volumes 1`).
+- A VHDX with no PV (made by deleting a `Retain` PV) is removed through Kubernetes: a PV with reclaim `Delete`, the
+  `pv.kubernetes.io/provisioned-by: csi.hypervolume.io` annotation and a `claimRef` to a claim that doesn't exist (any
+  UID) is Released at once, and every node's provisioner calls DeleteVolume: one agent deletes it ("deleted"), the
+  others answer "already gone" (rc.10). Runbook §3 "A VHDX with no PV".
 - `sudo snap restart microk8s` restarts kubelet (kubelite) with volumes mounted: the pods keep running, and the new
   kubelet calls NodeStage again for each staged volume ("already staged").
 - Timings (2 vCPU / 3 GB node VMs): a pod moved to another node was Ready 4 s after its delete; online expansion (both
