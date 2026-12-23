@@ -54,21 +54,21 @@ check the flags used here still exist (`docker run --rm <image>@<digest> --help`
 release's `deploy/kubernetes/rbac.yaml`, and update `docs/reference/requirements.md`.
 
 ## The driver image
-`daemonset-node.yaml` and `deployment-resizer.yaml` name `ghcr.io/odickins/hypervolume-csi:0.1.0`; change it in one
+`daemonset-node.yaml` and `deployment-resizer.yaml` name `ghcr.io/odickins/hypervolume-csi:0.1.1`; change it in one
 place, `kustomization.yaml`:
 
 ```yaml
 images:
   - name: ghcr.io/odickins/hypervolume-csi
     newName: registry.example.com/storage/hypervolume-csi   # your registry
-    newTag: 0.1.0                                           # or dev, or a digest with `digest: sha256:…`
+    newTag: 0.1.1                                           # or dev, or a digest with `digest: sha256:…`
 ```
 
 Build it with `./build-csi.ps1 [-Registry <registry/namespace>] [-Push]` (requirements: Docker with buildx). Releases
 publish the image to GHCR (`docs/reference/releasing.md`), and each GitHub release attaches `hypervolume-csi-<version>.yaml`, this
 same set of objects rendered from the chart with the image pinned by digest (`kubectl apply -f` it). For a build of
 your own, push to a registry your nodes can pull from, or import
-the image on every node (`docker save ghcr.io/odickins/hypervolume-csi:0.1.0 | ssh <node> sudo ctr -n k8s.io images import -`;
+the image on every node (`docker save ghcr.io/odickins/hypervolume-csi:0.1.1 | ssh <node> sudo ctr -n k8s.io images import -`;
 on k3s `sudo k3s ctr images import -`).
 
 ## Container settings worth knowing

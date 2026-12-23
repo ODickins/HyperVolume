@@ -6,6 +6,27 @@ All notable changes to HyperVolume are listed here, newest first. The agent MSI 
 
 ## Version changes
 
+### 0.1.1
+
+A maintenance release: updated dependencies, with no functional changes.
+
+- Microsoft.Extensions.Hosting 11.0.0 -> 11.0.1
+- Microsoft.Extensions.Hosting.WindowsServices 11.0.0 -> 11.0.1
+- System.Diagnostics.EventLog 11.0.0 -> 11.0.1
+- Google.Protobuf 3.36.2 -> 3.37.1
+- Grpc.Tools 2.85.0 -> 2.86.0
+- Serilog 4.4.1 -> 4.4.2
+- Serilog.Extensions.Hosting 11.0.0 -> 11.0.1
+- Serilog.Sinks.Console 6.1.1 -> 6.1.2
+- Serilog.Sinks.EventLog 4.0.0 -> 5.0.0
+- Serilog.Sinks.File 7.0.0 -> 8.0.0
+- YamlDotNet 18.1.0 -> 18.1.2 (chart checks only)
+- coverlet.collector 6.0.4 -> 10.1.1 (tests only)
+- Microsoft.NET.Test.Sdk 17.14.1 -> 18.13.0 (tests only)
+- xunit.runner.visualstudio 3.1.5 -> 4.0.2 (tests only)
+- No package was held back.
+- Upgrade the agent and the CSI driver together, as usual.
+
 ### 0.1.0
 
 The first release, ready for production use. It is the same build as 0.1.0-rc.11, the last release candidate.

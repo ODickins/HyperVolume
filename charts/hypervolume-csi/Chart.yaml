@@ -5,8 +5,8 @@ description: >-
   Kubernetes node VMs by the HyperVolume agent on each Hyper-V host.
 type: application
 # version and appVersion are the product Version in Directory.Build.props (checked by test/chart/check-chart.sh).
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.1.1
+appVersion: "0.1.1"
 kubeVersion: ">=1.35.0-0"
 icon: https://raw.githubusercontent.com/ODickins/HyperVolume/main/docs/brand/hypervolume-icon.svg
 home: https://github.com/ODickins/HyperVolume

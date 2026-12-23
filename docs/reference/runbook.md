@@ -54,7 +54,7 @@ volume ID (`kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}'`) is `<st
 Install the MSI on every host that runs node VMs, with the **same** VHDX root path (on a CSV) everywhere:
 
 ```powershell
-msiexec /i HyperVolume.Agent-0.1.0.msi VHDROOT="C:\ClusterStorage\Volume1\hypervolume" /qn
+msiexec /i HyperVolume.Agent-0.1.1.msi VHDROOT="C:\ClusterStorage\Volume1\hypervolume" /qn
 Get-Service HyperVolumeAgent        # Running
 & $agent storage show              # the root's storage ID: the same on every host sharing the CSV
 ```
