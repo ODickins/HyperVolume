@@ -23,7 +23,7 @@ push to a registry your nodes can pull from:
 
 ```powershell
 docker login registry.example.com
-./build-csi.ps1 -Registry registry.example.com/storage -Push     # tags registry.example.com/storage/hypervolume-csi:0.1.0 and :dev
+./build-csi.ps1 -Registry registry.example.com/storage -Push     # tags registry.example.com/storage/hypervolume-csi:0.1.1 and :dev
 ```
 
 (Or build without `-Push` and import the image on every node: `docker save … | ssh <node> sudo ctr -n k8s.io images import -`,

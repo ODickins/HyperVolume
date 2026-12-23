@@ -3,7 +3,7 @@
 # Build from the repository root (the context must contain nuget.config, global.json and Directory.*.props):
 #   ./build-csi.ps1                      # or:
 #   docker buildx build --platform linux/amd64 -f src/HyperVolume.Csi/Dockerfile \
-#     --build-arg VERSION=0.1.0 --build-arg REVISION=$(git rev-parse HEAD) -t hypervolume-csi:dev .
+#     --build-arg VERSION=0.1.1 --build-arg REVISION=$(git rev-parse HEAD) -t hypervolume-csi:dev .
 #
 # Publish mode: Native AOT (linux-musl-x64): one statically compiled executable, no .NET runtime in the image, symbols
 # stripped into HyperVolume.Csi.dbg. The final stage is plain Alpine (for its xfsprogs/e2fsprogs/util-linux). AOT on musl

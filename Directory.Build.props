@@ -10,7 +10,7 @@
 
   <!-- Single source of truth for the product version: assemblies, agent handshake and MSI. -->
   <PropertyGroup>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
   </PropertyGroup>
 
   <PropertyGroup>
